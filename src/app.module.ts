@@ -3,9 +3,10 @@ import { APP_FILTER } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { HttpExceptionFilter, RequestIdMiddleware } from './common';
 import { AppConfigModule } from './config';
+import { HealthModule } from './health';
 
 @Module({
-  imports: [AppConfigModule],
+  imports: [AppConfigModule, HealthModule],
   controllers: [AppController],
   providers: [
     {
