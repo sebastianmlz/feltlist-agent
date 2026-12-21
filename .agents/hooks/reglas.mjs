@@ -1,26 +1,86 @@
-// Hook PreToolUse de agy para feltlist-agent:
-// - Siempre bloquea acceso a archivos .env / .env.* (excepto .env.example).
-// - Si el pedido nombra al implementador: permite solo sus herramientas y Context7.
-// - Si el pedido nombra al auditor: fuerza modo solo lectura.
+// Hook PreToolUse de Antigravity (agy) para feltlist-agent.
+// Aplica fronteras mecánicas por rol según docs/sdd.md y AGENTS.md:
+// - Siempre: bloquea lectura/escritura/mención de .env y .env.* (permite .env.example).
+// - planificador: solo escribe en specs/; MCPs context7 + engram (solo lectura).
+// - tester: solo escribe *.spec.ts, *.e2e-spec.ts y test/support/**; sin MCPs; sin git commit/push.
+// - implementador: bloquea edición de *.spec.ts / *.e2e-spec.ts; MCP context7; sin git commit/push.
+// - evaluador: solo lectura de archivos; comandos read-only o `pnpm test`; MCP engram.
+// - auditor: solo lectura estricta; comandos read-only; MCP context7.
+// Si el hook falla al parsear, responde deny por seguridad (agy dejaría pasar todo en caso de crash).
 
 const ENV_FILE = /(^|[\\/\s"'`=:(,;|&<>])\.env(?!\.example\b)(\.|\b|$)/i;
-
-const IMPLEMENTER = {
-  tools: new Set(["run_command", "read_file", "write_file", "edit_file", "manage_task"]),
-  mcpServers: new Set(["context7"]),
-};
-const AUDITOR = {
-  tools: new Set(["run_command", "read_file", "manage_task"]),
-  mcpServers: new Set(["context7"]),
-};
+const WRITE_TOOLS = new Set(["write_file", "edit_file"]);
+const GIT_MUTATING = /\bgit\s+(commit|push|switch|checkout|reset|rebase|merge|branch\s+-[dDmM])\b/i;
 
 const READ_ONLY_COMMAND =
   /^(git (diff|log|show|status|rev-parse|branch|ls-files|grep)\b|orca orchestration |(cat|type|head|tail|wc|ls|dir|rg|grep|findstr|sort|uniq|sed -n)\b)/i;
+const EVALUATOR_COMMAND =
+  /^(git (diff|log|show|status|rev-parse|branch|ls-files|grep)\b|pnpm (test|test:e2e)\b|orca orchestration |(cat|type|head|tail|wc|ls|dir|rg|grep|findstr)\b)/i;
+
+const ENGRAM_READ_TOOLS = new Set([
+  "mem_search",
+  "mem_context",
+  "mem_get_observation",
+  "mem_list_projects",
+  "mem_current_project",
+]);
+const ENGRAM_EVALUATOR_TOOLS = new Set([...ENGRAM_READ_TOOLS, "mem_save"]);
+
+const ROLES = {
+  planificador: {
+    tools: new Set(["read_file", "write_file", "edit_file", "call_mcp_tool"]),
+    mcpServers: new Set(["context7", "engram"]),
+    engramTools: ENGRAM_READ_TOOLS,
+    canWritePath: (p) => /(^|\/)specs\//i.test(normalizePath(p)),
+    writeDenyMsg: "El planificador solo puede escribir dentro de specs/.",
+  },
+  tester: {
+    tools: new Set(["run_command", "manage_task", "read_file", "write_file", "edit_file"]),
+    mcpServers: new Set(),
+    canWritePath: (p) =>
+      /\.(spec|e2e-spec)\.ts$/i.test(normalizePath(p)) ||
+      /(^|\/)test\/support\//i.test(normalizePath(p)),
+    writeDenyMsg: "El tester solo puede escribir archivos *.spec.ts, *.e2e-spec.ts o test/support/.",
+    blockGitMutating: true,
+  },
+  implementador: {
+    tools: new Set([
+      "run_command",
+      "manage_task",
+      "read_file",
+      "write_file",
+      "edit_file",
+      "call_mcp_tool",
+    ]),
+    mcpServers: new Set(["context7"]),
+    canWritePath: (p) => !/\.(spec|e2e-spec)\.ts$/i.test(normalizePath(p)),
+    writeDenyMsg: "El implementador no puede modificar archivos de test (*.spec.ts / *.e2e-spec.ts).",
+    blockGitMutating: true,
+  },
+  evaluador: {
+    tools: new Set(["run_command", "read_file", "call_mcp_tool"]),
+    mcpServers: new Set(["engram"]),
+    engramTools: ENGRAM_EVALUATOR_TOOLS,
+    commandRegex: EVALUATOR_COMMAND,
+    commandDenyMsg: "El evaluador solo corre comandos de lectura (git diff/log/status) o un pnpm test puntual.",
+  },
+  auditor: {
+    tools: new Set(["run_command", "read_file", "call_mcp_tool"]),
+    mcpServers: new Set(["context7"]),
+    commandRegex: READ_ONLY_COMMAND,
+    commandDenyMsg: "El auditor solo corre comandos de lectura (git diff, git log, cat...).",
+  },
+};
+
+function normalizePath(filePath) {
+  return String(filePath ?? "").replace(/\\/g, "/");
+}
 
 function roleOf(request) {
-  if (/^Rol:.*\.agents\/agents\/implementador\.md/m.test(request)) return IMPLEMENTER;
-  if (/\.codex\/roles\/auditor\.md/.test(request)) return AUDITOR;
-  return null;
+  const match = String(request ?? "").match(
+    /\.agents\/agents\/(planificador|tester|implementador|evaluador|auditor)\.md/i,
+  );
+  return match ? ROLES[match[1].toLowerCase()] : null;
 }
 
 function strings(value) {
@@ -30,14 +90,14 @@ function strings(value) {
   return [];
 }
 
-function readOnly(commandLine) {
+function matchesAllowedCommands(commandLine, regex) {
   const command = commandLine.replace(/\s2>(&1|nul|\/dev\/null)/gi, "");
   if (/>/.test(command)) return false;
   return command
     .split(/&&|\|\||[;|]/)
     .map((part) => part.trim())
     .filter(Boolean)
-    .every((part) => READ_ONLY_COMMAND.test(part));
+    .every((part) => regex.test(part));
 }
 
 function decide(input) {
@@ -45,15 +105,42 @@ function decide(input) {
   if (strings(args).some((text) => ENV_FILE.test(text))) {
     return "Los archivos .env* están bloqueados en este repo (AGENTS.md). Usa .env.example.";
   }
+
   const role = roleOf(input.lastUserInput ?? "");
   if (!role) return null;
+
+  if (!role.tools.has(name)) {
+    return `Tu rol no tiene permitida la herramienta ${name}.`;
+  }
+
   if (name === "call_mcp_tool") {
-    return role.mcpServers.has(args?.ServerName) ? null : `Tu rol no usa el MCP ${args?.ServerName}.`;
+    const server = args?.ServerName;
+    if (!role.mcpServers.has(server)) {
+      return `Tu rol no usa el MCP ${server}.`;
+    }
+    if (server === "engram" && role.engramTools && !role.engramTools.has(args?.ToolName)) {
+      return `Tu rol no tiene permitido ${args?.ToolName} en Engram.`;
+    }
+    return null;
   }
-  if (!role.tools.has(name)) return `Tu rol no usa la herramienta ${name}.`;
-  if (role === AUDITOR && name === "run_command" && !readOnly(String(args?.CommandLine ?? ""))) {
-    return "El auditor solo corre comandos de lectura (git diff, git log, cat...).";
+
+  if (WRITE_TOOLS.has(name) && role.canWritePath) {
+    const targetPath = args?.Path ?? args?.path ?? "";
+    if (!role.canWritePath(targetPath)) {
+      return role.writeDenyMsg;
+    }
   }
+
+  if (name === "run_command") {
+    const cmd = String(args?.CommandLine ?? "");
+    if (role.blockGitMutating && GIT_MUTATING.test(cmd)) {
+      return "Los commits, cambios de rama y push los ejecuta solo el Orquestador.";
+    }
+    if (role.commandRegex && !matchesAllowedCommands(cmd, role.commandRegex)) {
+      return role.commandDenyMsg;
+    }
+  }
+
   return null;
 }
 
