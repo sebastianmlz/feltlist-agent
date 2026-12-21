@@ -1,0 +1,20 @@
+name: Feature Request
+description: Propose a new feature or SDD capability for feltlist-agent
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal & Context
+      description: What problem does this solve and why now?
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Draft Acceptance Criteria
+      placeholder: |
+        - [ ] CA-1: ...
+        - [ ] CA-2: ...
+    validations:
+      required: true

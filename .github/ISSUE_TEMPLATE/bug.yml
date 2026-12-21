@@ -1,0 +1,23 @@
+name: Bug Report
+description: Report a defect in feltlist-agent
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce / Sample prompt
+      placeholder: "POST /playlists/generate with prompt: ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error payload / Request ID
+      description: Paste the error response (never paste API keys or .env contents).
