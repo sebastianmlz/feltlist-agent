@@ -46,4 +46,13 @@ describe('AppController (e2e)', () => {
       },
     });
   });
+
+  it('GET /health returns typed health payload', async () => {
+    const response = await request(app.getHttpServer()).get('/health').expect(200);
+    expect(response.body).toMatchObject({
+      status: 'ok',
+      version: expect.stringMatching(/^\d+\.\d+\.\d+/) as unknown,
+    });
+    expect(typeof (response.body as { uptimeSec: unknown }).uptimeSec).toBe('number');
+  });
 });
