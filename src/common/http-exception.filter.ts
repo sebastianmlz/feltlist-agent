@@ -1,0 +1,108 @@
+import { randomUUID } from 'node:crypto';
+import {
+  type ArgumentsHost,
+  Catch,
+  type ExceptionFilter,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { DomainException, type ErrorCode, type ErrorEnvelope } from './errors';
+import { REQUEST_ID_HEADER, type RequestWithId } from './request-id.middleware';
+
+interface MappedError {
+  status: number;
+  code: ErrorCode;
+  message: string;
+  details?: unknown;
+}
+
+function mapHttpStatusToCode(status: number): ErrorCode {
+  if (status === Number(HttpStatus.BAD_REQUEST)) return 'VALIDATION_ERROR';
+  if (status === Number(HttpStatus.NOT_FOUND)) return 'NOT_FOUND';
+  if (status === Number(HttpStatus.TOO_MANY_REQUESTS)) return 'RATE_LIMITED';
+  return 'INTERNAL_ERROR';
+}
+
+function mapException(exception: unknown): MappedError {
+  if (exception instanceof DomainException) {
+    return {
+      status: exception.getStatus(),
+      code: exception.code,
+      message: exception.message,
+      details: exception.details,
+    };
+  }
+
+  if (exception instanceof HttpException) {
+    const status = exception.getStatus();
+    const body = exception.getResponse();
+    const code = mapHttpStatusToCode(status);
+
+    if (typeof body === 'string') {
+      return { status, code, message: body };
+    }
+
+    if (body && typeof body === 'object') {
+      const record = body as { message?: string | string[] };
+      if (Array.isArray(record.message)) {
+        return {
+          status,
+          code,
+          message: 'Validation failed',
+          details: record.message,
+        };
+      }
+      if (typeof record.message === 'string') {
+        return { status, code, message: record.message };
+      }
+    }
+
+    return { status, code, message: exception.message };
+  }
+
+  return {
+    status: HttpStatus.INTERNAL_SERVER_ERROR,
+    code: 'INTERNAL_ERROR',
+    message: 'Internal server error',
+  };
+}
+
+@Catch()
+export class HttpExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(HttpExceptionFilter.name);
+
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const ctx = host.switchToHttp();
+    const req = ctx.getRequest<RequestWithId>();
+    const res = ctx.getResponse<Response>();
+
+    const requestId = req.requestId ?? randomUUID();
+    res.setHeader(REQUEST_ID_HEADER, requestId);
+
+    const mapped = mapException(exception);
+
+    if (mapped.status >= 500) {
+      this.logger.error(
+        JSON.stringify({
+          requestId,
+          code: mapped.code,
+          status: mapped.status,
+          error: exception instanceof Error ? exception.message : 'Unknown error',
+        }),
+      );
+    }
+
+    const payload: ErrorEnvelope = {
+      error: {
+        code: mapped.code,
+        message: mapped.message,
+        requestId,
+        ...(mapped.details !== undefined ? { details: mapped.details } : {}),
+      },
+    };
+
+    res.status(mapped.status).json(payload);
+  }
+}
