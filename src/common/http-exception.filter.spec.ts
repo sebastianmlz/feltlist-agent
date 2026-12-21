@@ -1,0 +1,102 @@
+import {
+  type ArgumentsHost,
+  BadRequestException,
+  HttpStatus,
+  NotFoundException,
+} from '@nestjs/common';
+import { describe, expect, it, vi } from 'vitest';
+import { DomainException } from './errors';
+import { HttpExceptionFilter } from './http-exception.filter';
+import { REQUEST_ID_HEADER } from './request-id.middleware';
+
+function createMockHost(requestId?: string) {
+  const setHeader = vi.fn();
+  const json = vi.fn();
+  const status = vi.fn().mockReturnValue({ json });
+
+  const host = {
+    switchToHttp: () => ({
+      getRequest: () => ({ requestId }),
+      getResponse: () => ({ setHeader, status }),
+    }),
+  } as unknown as ArgumentsHost;
+
+  return { host, setHeader, status, json };
+}
+
+describe('HttpExceptionFilter', () => {
+  it('maps DomainException preserving code, status, message and details', () => {
+    const filter = new HttpExceptionFilter();
+    const { host, setHeader, status, json } = createMockHost('req-123');
+
+    filter.catch(
+      new DomainException(
+        'LLM_QUOTA_EXCEEDED',
+        'Gemini daily quota exhausted',
+        HttpStatus.TOO_MANY_REQUESTS,
+        { retryAfterSec: 60 },
+      ),
+      host,
+    );
+
+    expect(setHeader).toHaveBeenCalledWith(REQUEST_ID_HEADER, 'req-123');
+    expect(status).toHaveBeenCalledWith(429);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'LLM_QUOTA_EXCEEDED',
+        message: 'Gemini daily quota exhausted',
+        requestId: 'req-123',
+        details: { retryAfterSec: 60 },
+      },
+    });
+  });
+
+  it('maps NestJS BadRequestException array messages to VALIDATION_ERROR with details', () => {
+    const filter = new HttpExceptionFilter();
+    const { host, status, json } = createMockHost('req-val');
+
+    filter.catch(new BadRequestException(['prompt must not be empty']), host);
+
+    expect(status).toHaveBeenCalledWith(400);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Validation failed',
+        requestId: 'req-val',
+        details: ['prompt must not be empty'],
+      },
+    });
+  });
+
+  it('maps NotFoundException to NOT_FOUND', () => {
+    const filter = new HttpExceptionFilter();
+    const { host, status, json } = createMockHost('req-404');
+
+    filter.catch(new NotFoundException('Route not found'), host);
+
+    expect(status).toHaveBeenCalledWith(404);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'NOT_FOUND',
+        message: 'Route not found',
+        requestId: 'req-404',
+      },
+    });
+  });
+
+  it('masks unexpected errors as generic INTERNAL_ERROR without leaking internals', () => {
+    const filter = new HttpExceptionFilter();
+    const { host, status, json } = createMockHost('req-500');
+
+    filter.catch(new Error('Sensitive DB connection string leaked'), host);
+
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Internal server error',
+        requestId: 'req-500',
+      },
+    });
+  });
+});
