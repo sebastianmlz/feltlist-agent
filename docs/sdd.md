@@ -1,50 +1,63 @@
-# Flujo SDD multi-provider (Orquestador-first)
+# Flujo SDD multi-provider (Antigravity + Codex vía Orca)
 
 ## Principio clave
 
-Cada feature arranca con una spec escrita y aprobada; el código viene después y se mide contra ella. En `feltlist-agent`, **el Orquestador es el único punto de entrada**: ya no hace falta hablar con el planificador en una sesión aparte y luego abrir otra para correr el flujo.
+Cada feature arranca con una spec escrita y aprobada; el código viene después y se mide contra ella. En `feltlist-agent`, **el Orquestador es el único punto de entrada** (`.agents/skills/flujo-sdd/SKILL.md`), corriendo sobre **Antigravity (`agy`) + Codex** vía Orca, sin depender de Claude Code CLI.
 
-## El equipo
+## El equipo y matriz de modelos
 
-| Rol | Provider / Modelo | Recibe | Entrega |
-| --- | --- | --- | --- |
-| **Orquestador** | Claude en Orca (sesión principal + 1 worker Sonnet por tarea) | Issue / pedido del usuario | Coordina todo el ciclo; no escribe código ni tests |
-| **Planificador** | Claude Opus (`planificador`) | Issue + contexto de Engram + preguntas al usuario | `requirements.md`, `design.md`, `tasks.md`, `metricas.md` |
-| **Auditor** | GPT-6.3 Astra (Codex, esfuerzo `high`, solo lectura) | Ruta a la spec o rama completa | Hallazgos por gravedad (no bloquea) |
-| **Tester** | Claude Sonnet (`tester`) | Ruta a una tarea + criterios de aceptación | Tests en rojo (Vitest / Supertest) |
-| **Implementador** | Gemini Neon (`medium` → `high` en 1er rechazo → Carbon en 2do rechazo) | Ruta a la tarea + ruta a los tests | Código que pasa los tests, refactorizado |
-| **Evaluador** | Claude Opus (`evaluador`) | Diff con checks en verde + spec | `aprobado` o `rechazado` + `observaciones` |
+| Rol | Provider (vía Orca) | Modelo y esfuerzo | Escalamiento / Fallback | Responsabilidad |
+| --- | --- | --- | --- | --- |
+| **Orquestador + Task Workers** | Antigravity | **Helium Medium** | `Neon Low` | Coordina flujo, ramas, checks, commits y PRs; nunca escribe código ni tests |
+| **Planificador** | Antigravity | **Neon High** | — | Convierte issue en `requirements.md`, `design.md`, `tasks.md`, `metricas.md` |
+| **Tester** | Antigravity | **Helium High** | `Neon Medium` (si falla test o es E2E complejo) | Escribe tests en rojo (Vitest / Supertest) desde los criterios |
+| **Implementador** | Codex | **GPT-6.3 Astra Medium** | 1er rechazo: `Astra High` · 2do: Antigravity `Neon High` | Implementa y refactoriza sin modificar los tests |
+| **Evaluador** | Antigravity | **Neon High** | — | Revisa el diff con checks en verde contra spec y calidad; guarda aprendizajes en Engram |
+| **Auditor (solo lectura)** | Antigravity | **Sonnet 5.5 Medium** | Spec: Codex económico (`-s read-only`) · Rama: `Neon High` | 3er provider independiente en spec y rama final (no bloquea) |
 
-## Ciclo completo de una feature (`/flujo-sdd <NNN-feature> [#issue]`)
+**Por qué esta matriz es óptima y económica:**
+- El trabajo más intensivo en tokens (**Implementador**) corre en **Codex**, descargando la cuota de Google AI Pro y garantizando separación de providers frente a Planificador y Evaluador (Gemini).
+- **Sonnet 5.5** (vía Google AI Pro) se reserva para el **Auditor**, que corre solo 1–2 veces por feature en modo solo lectura (muy pocos tokens, máximo valor cross-provider).
+- **Features chicas:** 2 a 4 tareas por feature, 2 a 4 archivos por tarea, para mantener contextos pequeños y costos bajos.
 
-1. **Planificación (si falta la spec):**
-   - El Orquestador lanza al **Planificador** con el issue de GitHub y las referencias de `docs/architecture.md`.
-   - Si hay dudas de diseño, el Planificador entrevista al usuario (o devuelve preguntas al Orquestador).
-   - Entrega `specs/NNN-<feature>/{requirements,design,tasks,metricas}.md`.
-2. **Auditoría de la spec:**
-   - El Orquestador corre al **Auditor** (Codex read-only) sobre `specs/NNN-<feature>/` y guarda `.sdd/auditoria-spec.md`.
-3. **✋ Gate 1 (Aprobación del usuario):**
-   - El usuario revisa la spec + hallazgos de auditoría y aprueba (o pide ajustes al Planificador).
-4. **Rama y commit de spec:**
-   - El Orquestador actualiza `main`, enlaza el issue `#N` en `tasks.md`, crea `feat/NNN-<slug>` y commitea `docs(<alcance>): add the spec`.
-5. **Ejecución por tarea (1 Task Worker limpio por tarea):**
-   - Por cada tarea pendiente en `tasks.md`, el Orquestador lanza un worker de Orca (`claude-sonnet-5-5`):
-     1. **Tester** escribe los tests en rojo desde `requirements.md` y `design.md`.
-     2. **Implementador** (worker de Antigravity con Gemini Neon `medium`) implementa y refactoriza sin modificar los tests.
-     3. **Checks:** el worker corre `pnpm lint`, `pnpm typecheck`, `pnpm test --reporter=dot` y `pnpm test:e2e`.
-     4. **Evaluador** revisa el diff completo contra la spec, la calidad del código y la fuerza de los tests.
-     5. Si es `aprobado`: marca `[x]` en `tasks.md`, actualiza `metricas.md`, hace commit (`feat(<alcance>): Tn ... [CA-x]`) y marca los CA cubiertos en el issue de GitHub.
-     6. Si es `rechazado` por código: reintenta subiendo esfuerzo (`Neon high`, luego `Carbon`, máximo 2 rechazos). Si es rechazado por un test débil, retoma al Tester sin contar como rechazo del implementador.
-6. **Auditoría de la rama:**
-   - Al terminar todas las tareas, el Orquestador lanza al **Auditor** sobre `git diff main...HEAD`.
-7. **✋ Gate 2 (Hallazgos y PR):**
-   - El usuario decide qué hallazgos/observaciones tomar en una tarea de cierre y cuáles convertir en issues de seguimiento.
-   - El Orquestador hace `git push`, abre el PR (`Closes #N`), espera el CI en verde y avisa al usuario para su revisión y merge (`--merge`).
+## Ciclo completo de una feature (`/flujo-sdd <NNN-feature> #issue`)
+
+1. **Planificación (si falta la spec):** Orquestador lanza al **Planificador** (`Neon High`) con el issue `#N`. Aplica `grilling` si hay dudas y entrega `specs/NNN-<feature>/{requirements,design,tasks,metricas}.md`.
+2. **Auditoría de la spec:** Orquestador lanza al **Auditor** (`Sonnet 5.5 Medium`, solo lectura) y guarda `.sdd/auditoria-spec.md`.
+3. **✋ Gate 1:** El usuario aprueba la spec + hallazgos de auditoría.
+4. **Rama y commit de spec:** Orquestador actualiza el checklist del issue `#N`, crea `feat/NNN-<slug>` y commitea `docs(<slug>): add the spec`.
+5. **1 Task Worker por tarea (`Helium Medium`):**
+   - **Tester** (`Helium High`) → tests en rojo.
+   - **Implementador** (`Astra Medium` → `Astra High` → `Neon High`) → código en verde y refactorizado.
+   - **Checks:** `pnpm lint`, `pnpm typecheck`, `pnpm test --reporter=dot`, `pnpm test:e2e`.
+   - **Evaluador** (`Neon High`) → aprueba o rechaza; guarda aprendizajes en Engram si aplica.
+   - **Commit atómico:** `feat(<slug>): Tn <descripción> [CA-x]` + actualiza checklist del issue.
+6. **Auditoría de la rama:** **Auditor** sobre `git diff main...HEAD` → `.sdd/auditoria-rama.md`.
+7. **✋ Gate 2 y PR:** Usuario decide qué hallazgos tomar; Orquestador hace `git push`, abre el PR (`Closes #N`), espera CI verde y entrega el PR para merge (`--merge`).
+
+## Skills y MCPs (específicos de backend)
+
+| Herramienta | Planificador | Tester | Implementador | Evaluador | Auditor |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| Skill `grilling` | ✓ | | | | |
+| Skill `systematic-debugging` | | | ✓ | | |
+| MCP **Context7** (NestJS, LangGraph, Zod, Vitest) | ✓ | | ✓ | | ✓ |
+| MCP **Engram** | Lectura | | | Lectura + `mem_save` | |
+
+## Fronteras mecánicas (`.agents/hooks/reglas.mjs`)
+
+El hook `PreToolUse` garantiza automáticamente:
+- Bloqueo total de `.env` y `.env.*` (permite `.env.example`) para todos los roles.
+- **Planificador:** solo escribe dentro de `specs/`; Engram en solo lectura.
+- **Tester:** solo escribe `*.spec.ts`, `*.e2e-spec.ts` y `test/support/**`; sin MCPs ni `git commit/push`.
+- **Implementador:** bloqueado de modificar `*.spec.ts` / `*.e2e-spec.ts`; sin `git commit/push`.
+- **Evaluador y Auditor:** solo lectura de archivos; comandos restringidos.
 
 ## Estructura de carpetas de agentes
 
-- `AGENTS.md` — reglas comunes, comandos y convenciones (lo leen Claude, Antigravity y Codex).
-- `CLAUDE.md` + `.claude/` — subagentes de Claude (`planificador`, `tester`, `evaluador`), skill `flujo-sdd` y `settings.json`.
-- `.agents/` — agente `implementador.md`, hooks de seguridad (`hooks.json` + `hooks/reglas.mjs`) y skills compartidas entre Antigravity y Codex.
-- `.codex/` — `config.toml` (Context7 activo, Engram apagado) y `roles/auditor.md`.
+- `AGENTS.md` — reglas comunes, comandos y convenciones (lo leen Antigravity y Codex).
+- `.agents/agents/` — roles de los 5 agentes (`planificador`, `tester`, `implementador`, `evaluador`, `auditor`).
+- `.agents/skills/` — `flujo-sdd`, `grilling` y `systematic-debugging` (compartidas entre Antigravity y Codex).
+- `.agents/hooks.json` + `.agents/hooks/reglas.mjs` — enforcement de seguridad y fronteras por rol.
+- `.codex/config.toml` — Context7 activo y Engram apagado en Codex.
 - `specs/` — plantillas (`_plantillas/`) y carpetas `NNN-<feature>/`.
