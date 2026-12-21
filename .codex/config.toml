@@ -1,0 +1,12 @@
+# Codex en feltlist-agent: auditor solo lectura (y opcionalmente implementador a prueba).
+# Solo se aplica si el proyecto es de confianza en la configuración de usuario de Codex.
+
+[mcp_servers.engram]
+enabled = false
+
+[plugins."engram@engram"]
+enabled = false
+
+[mcp_servers.context7]
+command = "cmd"
+args = ["/c", "npx", "-y", "@upstash/context7-mcp@4.9.6"]
