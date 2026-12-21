@@ -1,12 +1,16 @@
-# Codex en feltlist-agent: auditor solo lectura (y opcionalmente implementador a prueba).
+# Codex en feltlist-agent:
+# - Implementador principal (GPT-6.3 Astra Medium, escala a High en 1er rechazo).
+# - Fallback de auditoría de spec (solo lectura, `-s read-only`) si falta cuota de Sonnet 5.5.
 # Solo se aplica si el proyecto es de confianza en la configuración de usuario de Codex.
 
+# Engram viene de la configuración de usuario: apagado en Codex (solo Planificador lee y Evaluador escribe).
 [mcp_servers.engram]
 enabled = false
 
 [plugins."engram@engram"]
 enabled = false
 
+# Context7 para documentación vigente de NestJS, LangGraph JS, Zod y Vitest.
 [mcp_servers.context7]
 command = "cmd"
 args = ["/c", "npx", "-y", "@upstash/context7-mcp@4.9.6"]

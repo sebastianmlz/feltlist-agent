@@ -41,7 +41,7 @@ Una tarea está hecha cuando pasan `pnpm lint`, `pnpm typecheck`, `pnpm test` y 
 - No hagas `git push` ni reescribas la historia. La rama de la feature y los commits (uno por tarea) los hace el orquestador; ningún otro agente cambia de rama. Ramas, commits y PRs: `docs/git.md`.
 - No edites a mano `pnpm-lock.yaml` (usa `pnpm add`) ni `openapi/openapi.json` (usa `pnpm openapi:export`).
 - Toca solo los archivos de tu tarea. Si necesitas otro, dilo en `motivo`.
-- Este archivo y `CLAUDE.md` no cambian a mitad de una feature: invalidarían el caché de todos los agentes. El estado va en `tasks.md`, nunca acá.
+- Este archivo no cambia a mitad de una feature: invalidaría el caché de todos los agentes. El estado va en `tasks.md`, nunca acá.
 
 ## Flujo SDD
 
