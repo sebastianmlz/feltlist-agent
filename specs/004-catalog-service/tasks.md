@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Define constantes (`CATALOG_DEFAULT_CONCURRENCY`, `CATALOG_MIN_CONCURRENCY`, `CATALOG_MAX_CONCURRENCY`, `PREVIEW_SOURCES`, `CATALOG_PROVIDERS`, `UNRESOLVED_CATALOG_REASONS`, `DEEZER_ATTRIBUTION`, `ITUNES_ATTRIBUTION`) y contratos públicos (`CatalogTrackProposal`, `ResolvedCatalogTrack`, `UnresolvedCatalogProposal`, `CatalogResolutionStats`, `CatalogAttribution`, `CatalogResolveOptions`, `CatalogResolutionResult`). Implementa `normalizeConcurrency` y `mapWithConcurrency` sin dependencias externas con preservación de orden, límite estricto de tareas simultáneas y manejo limpio de errores; añade pruebas unitarias verificando lotes de 25 elementos, pico real de concurrencia (`> 1` y `<= limit`), entradas vacías, valores fuera de rango y propagación segura de errores.
 
-- [ ] **T2 — `CatalogService`: orquestación concurrente Deezer-first, deduplicación, fallback condicional a iTunes, stats y atribución**
+- [x] **T2 — `CatalogService`: orquestación concurrente Deezer-first, deduplicación, fallback condicional a iTunes, stats y atribución**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`
   - `complejidad:` media

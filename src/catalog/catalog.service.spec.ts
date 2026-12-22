@@ -1,0 +1,1244 @@
+import { HttpStatus, Logger } from '@nestjs/common';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DomainException } from '@/common/errors';
+import { AppConfigService, parseEnv } from '@/config';
+import { CatalogService } from './catalog.service';
+import { DEEZER_ATTRIBUTION, ITUNES_ATTRIBUTION, type CatalogTrackProposal } from './catalog.types';
+import type { DeezerClient } from './deezer.client';
+import {
+  DeezerClientError,
+  type DeezerSearchOptions,
+  type DeezerSearchQuery,
+  type DeezerTrack,
+} from './deezer.types';
+import type { ItunesClient } from './itunes.client';
+import type {
+  ItunesFallbackQuery,
+  ItunesFallbackResult,
+  ItunesSearchOptions,
+} from './itunes.types';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(ticks = 6): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+async function waitForCondition(predicate: () => boolean, maxTicks = 100): Promise<void> {
+  for (let i = 0; i < maxTicks; i += 1) {
+    if (predicate()) {
+      return;
+    }
+    await Promise.resolve();
+  }
+}
+
+const DEEZER_PREVIEW_URL =
+  'https://cdnt-preview.dzcdn.net/api/1/1/a/b/c/0/abc123.mp3?hdnea=exp=1760000000~hmac=deadbeef';
+const DEEZER_COVER_URL =
+  'https://e-cdns-images.dzcdn.net/images/cover/abc123/500x500-000000-80-0-0.jpg';
+const ITUNES_PREVIEW_URL =
+  'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/4b/2e/3c/mzaf_1234567890.plus.aac.p.m4a';
+const ITUNES_COVER_URL =
+  'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/e8/43/5f/e8435ffa/source/600x600bb.jpg';
+
+function createConfig(catalogConcurrency = 5): AppConfigService {
+  return new AppConfigService(
+    parseEnv({
+      CATALOG_CONCURRENCY: String(catalogConcurrency),
+    }),
+  );
+}
+
+function createDeezerTrack(overrides: Partial<DeezerTrack> = {}): DeezerTrack {
+  return {
+    deezerTrackId: '3135556',
+    isrc: 'GBDUW0000059',
+    title: 'Harder, Better, Faster, Stronger',
+    artist: 'Daft Punk',
+    album: 'Discovery',
+    durationSec: 224,
+    rank: 912345,
+    explicit: false,
+    previewUrl: DEEZER_PREVIEW_URL,
+    coverUrl: DEEZER_COVER_URL,
+    externalUrl: 'https://www.deezer.com/track/3135556',
+    ...overrides,
+  };
+}
+
+function createItunesFallback(
+  overrides: Partial<ItunesFallbackResult> = {},
+): ItunesFallbackResult {
+  return {
+    itunesTrackId: '1440811605',
+    title: 'Harder, Better, Faster, Stronger',
+    artist: 'Daft Punk',
+    album: 'Discovery',
+    durationSec: 224,
+    explicit: false,
+    previewUrl: ITUNES_PREVIEW_URL,
+    coverUrl: ITUNES_COVER_URL,
+    externalUrl: 'https://music.apple.com/us/album/discovery/697194953?i=697195443',
+    ...overrides,
+  };
+}
+
+function createNumberedBatch(count: number): Array<{
+  proposal: CatalogTrackProposal;
+  track: DeezerTrack;
+}> {
+  return Array.from({ length: count }, (_, index) => {
+    const number = index + 1;
+    const id = String(100000 + number);
+    const artist = `Artist ${String(number).padStart(2, '0')}`;
+    const title = `Track ${String(number).padStart(2, '0')}`;
+    return {
+      proposal: {
+        artist,
+        title,
+        reason: `Mood fit #${number}`,
+      },
+      track: createDeezerTrack({
+        deezerTrackId: id,
+        isrc: `USFL2600${String(number).padStart(4, '0')}`,
+        artist,
+        title,
+        album: `Album ${number}`,
+        durationSec: 180 + number,
+        rank: 500000 - number * 100,
+        previewUrl: `https://cdnt-preview.dzcdn.net/api/1/1/t/${number}.mp3?hdnea=exp=1760000000~hmac=${number}`,
+        coverUrl: `https://e-cdns-images.dzcdn.net/images/cover/${id}/500x500-000000-80-0-0.jpg`,
+        externalUrl: `https://www.deezer.com/track/${id}`,
+      }),
+    };
+  });
+}
+
+function createService(options?: {
+  catalogConcurrency?: number;
+  searchTracks?: (query: DeezerSearchQuery, options?: DeezerSearchOptions) => Promise<DeezerTrack[]>;
+  findFallback?: (
+    query: ItunesFallbackQuery,
+    options?: ItunesSearchOptions,
+  ) => Promise<ItunesFallbackResult | null>;
+}) {
+  const searchTracks = vi.fn(options?.searchTracks ?? (() => Promise.resolve([])));
+  const findFallback = vi.fn(options?.findFallback ?? (() => Promise.resolve(null)));
+  const deezerClient = { searchTracks } as unknown as DeezerClient;
+  const itunesClient = { findFallback } as unknown as ItunesClient;
+  const config = createConfig(options?.catalogConcurrency ?? 5);
+  const service = new CatalogService(deezerClient, itunesClient, config);
+
+  return { service, searchTracks, findFallback, config };
+}
+
+describe('CatalogService', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('CA-1: bounded concurrency and deterministic ordering', () => {
+    it('CA-1: resolves a 25-track batch with configured concurrency 5, peaking at 5 in flight and preserving input order', async () => {
+      const batch = createNumberedBatch(25);
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      const deferredByIndex = new Map<number, { deferred: Deferred<DeezerTrack[]>; track: DeezerTrack }>();
+      let callIndex = 0;
+      let inFlight = 0;
+      let maxInFlight = 0;
+
+      const { service, searchTracks, findFallback } = createService({
+        catalogConcurrency: 5,
+        searchTracks: async (query) => {
+          const idx = callIndex;
+          callIndex += 1;
+          const track = trackByKey.get(`${query.artist}::${query.title}`)!;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+
+          const deferred = createDeferred<DeezerTrack[]>();
+          deferredByIndex.set(idx, { deferred, track });
+          try {
+            return await deferred.promise;
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      });
+
+      const pending = service.resolveBatch(batch.map((item) => item.proposal));
+
+      await flushMicrotasks();
+      expect(inFlight).toBe(5);
+      expect(maxInFlight).toBe(5);
+
+      while (deferredByIndex.size > 0) {
+        // Resuelve las peticiones activas en orden inverso para forzar preservación determinista.
+        const active = [...deferredByIndex.entries()].sort(([a], [b]) => b - a);
+        for (const [idx, entry] of active) {
+          deferredByIndex.delete(idx);
+          entry.deferred.resolve([entry.track]);
+        }
+        await flushMicrotasks();
+        expect(inFlight).toBeLessThanOrEqual(5);
+      }
+
+      const result = await pending;
+
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBe(5);
+      expect(searchTracks).toHaveBeenCalledTimes(25);
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.tracks.map((track) => track.deezerTrackId)).toEqual(
+        batch.map((item) => item.track.deezerTrackId),
+      );
+      expect(result.tracks.map((track) => track.reason)).toEqual(
+        batch.map((item) => item.proposal.reason),
+      );
+      expect(result.unresolved).toEqual([]);
+      expect(result.stats).toEqual({
+        proposedCount: 25,
+        resolvedCount: 25,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it('CA-1: allows options.concurrency to override AppConfigService.catalogConcurrency', async () => {
+      const batch = createNumberedBatch(9);
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      const deferreds = new Map<number, { deferred: Deferred<DeezerTrack[]>; track: DeezerTrack }>();
+      let seq = 0;
+      let inFlight = 0;
+      let maxInFlight = 0;
+
+      const { service } = createService({
+        catalogConcurrency: 10,
+        searchTracks: async (query) => {
+          const id = seq++;
+          const track = trackByKey.get(`${query.artist}::${query.title}`)!;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          const deferred = createDeferred<DeezerTrack[]>();
+          deferreds.set(id, { deferred, track });
+          try {
+            return await deferred.promise;
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      });
+
+      const pending = service.resolveBatch(
+        batch.map((item) => item.proposal),
+        { concurrency: 3 },
+      );
+
+      await flushMicrotasks();
+      expect(maxInFlight).toBe(3);
+
+      while (deferreds.size > 0) {
+        const current = [...deferreds.entries()];
+        deferreds.clear();
+        for (const [, entry] of current) {
+          entry.deferred.resolve([entry.track]);
+        }
+        await flushMicrotasks();
+      }
+
+      const result = await pending;
+      expect(maxInFlight).toBe(3);
+      expect(result.tracks).toHaveLength(9);
+    });
+
+    it('CA-1: executes strictly sequentially when concurrency is 1', async () => {
+      const batch = createNumberedBatch(4);
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      let inFlight = 0;
+      let maxInFlight = 0;
+
+      const { service } = createService({
+        catalogConcurrency: 5,
+        searchTracks: async (query) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await Promise.resolve();
+          inFlight -= 1;
+          return [trackByKey.get(`${query.artist}::${query.title}`)!];
+        },
+      });
+
+      const result = await service.resolveBatch(
+        batch.map((item) => item.proposal),
+        { concurrency: 1 },
+      );
+
+      expect(maxInFlight).toBe(1);
+      expect(result.tracks).toHaveLength(4);
+    });
+
+    it('CA-1: caps active workers at proposal count when fewer items than concurrency limit', async () => {
+      const batch = createNumberedBatch(2);
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      const deferreds: Array<{ deferred: Deferred<DeezerTrack[]>; track: DeezerTrack }> = [];
+      let inFlight = 0;
+      let maxInFlight = 0;
+
+      const { service } = createService({
+        catalogConcurrency: 5,
+        searchTracks: async (query) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          const deferred = createDeferred<DeezerTrack[]>();
+          deferreds.push({ deferred, track: trackByKey.get(`${query.artist}::${query.title}`)! });
+          try {
+            return await deferred.promise;
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      });
+
+      const pending = service.resolveBatch(batch.map((item) => item.proposal));
+      await flushMicrotasks();
+
+      expect(inFlight).toBe(2);
+      expect(maxInFlight).toBeLessThanOrEqual(2);
+
+      for (const entry of deferreds.reverse()) {
+        entry.deferred.resolve([entry.track]);
+      }
+
+      const result = await pending;
+      expect(result.tracks.map((t) => t.deezerTrackId)).toEqual(
+        batch.map((item) => item.track.deezerTrackId),
+      );
+    });
+
+    it('CA-1: normalizes invalid and out-of-range concurrency values (0, -3, NaN, 99)', async () => {
+      const measureMax = async (count: number, concurrency: number, configLimit = 4) => {
+        const batch = createNumberedBatch(count);
+        const trackByKey = new Map(
+          batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+        );
+        const deferreds: Array<{ deferred: Deferred<DeezerTrack[]>; track: DeezerTrack }> = [];
+        let inFlight = 0;
+        let maxInFlight = 0;
+
+        const { service } = createService({
+          catalogConcurrency: configLimit,
+          searchTracks: async (query) => {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            const deferred = createDeferred<DeezerTrack[]>();
+            deferreds.push({ deferred, track: trackByKey.get(`${query.artist}::${query.title}`)! });
+            try {
+              return await deferred.promise;
+            } finally {
+              inFlight -= 1;
+            }
+          },
+        });
+
+        const pending = service.resolveBatch(
+          batch.map((item) => item.proposal),
+          { concurrency },
+        );
+
+        await flushMicrotasks();
+        while (deferreds.length > 0) {
+          const current = deferreds.splice(0, deferreds.length);
+          for (const entry of current) {
+            entry.deferred.resolve([entry.track]);
+          }
+          await flushMicrotasks();
+        }
+
+        await pending;
+        return maxInFlight;
+      };
+
+      expect(await measureMax(10, 0, 4)).toBe(4);
+      expect(await measureMax(10, -3, 4)).toBe(4);
+      expect(await measureMax(10, Number.NaN, 4)).toBe(4);
+      expect(await measureMax(25, 99, 4)).toBe(20);
+    });
+
+    it('CA-1: bounds Phase 2 (iTunes) concurrency and starts Phase 2 only after Phase 1 completes', async () => {
+      const batch = createNumberedBatch(10).map((item) => ({
+        proposal: item.proposal,
+        track: { ...item.track, previewUrl: null },
+      }));
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      const events: string[] = [];
+      let deezerInFlight = 0;
+      let itunesInFlight = 0;
+      let maxItunesInFlight = 0;
+      let itunesStartedWhileDeezerActive = false;
+      const itunesDeferreds: Array<{
+        deferred: Deferred<ItunesFallbackResult | null>;
+        query: ItunesFallbackQuery;
+      }> = [];
+
+      const { service } = createService({
+        catalogConcurrency: 5,
+        searchTracks: async (query) => {
+          deezerInFlight += 1;
+          events.push(`deezer-start:${query.title}`);
+          await Promise.resolve();
+          deezerInFlight -= 1;
+          events.push(`deezer-end:${query.title}`);
+          return [trackByKey.get(`${query.artist}::${query.title}`)!];
+        },
+        findFallback: async (query) => {
+          if (deezerInFlight > 0) {
+            itunesStartedWhileDeezerActive = true;
+          }
+          events.push(`itunes-start:${query.title}`);
+          itunesInFlight += 1;
+          maxItunesInFlight = Math.max(maxItunesInFlight, itunesInFlight);
+          const deferred = createDeferred<ItunesFallbackResult | null>();
+          itunesDeferreds.push({ deferred, query });
+          try {
+            return await deferred.promise;
+          } finally {
+            itunesInFlight -= 1;
+          }
+        },
+      });
+
+      const pending = service.resolveBatch(
+        batch.map((item) => item.proposal),
+        { concurrency: 3 },
+      );
+
+      await waitForCondition(() => itunesInFlight >= 3);
+      await flushMicrotasks();
+      expect(itunesStartedWhileDeezerActive).toBe(false);
+      expect(itunesInFlight).toBe(3);
+
+      while (itunesDeferreds.length > 0) {
+        const current = itunesDeferreds.splice(0, itunesDeferreds.length).reverse();
+        for (const entry of current) {
+          entry.deferred.resolve(
+            createItunesFallback({
+              artist: entry.query.artist,
+              title: entry.query.title,
+              previewUrl: `https://audio-ssl.mzstatic.com/preview/${encodeURIComponent(entry.query.title)}.m4a`,
+            }),
+          );
+        }
+        await flushMicrotasks();
+        expect(itunesInFlight).toBeLessThanOrEqual(3);
+      }
+
+      const result = await pending;
+      let lastDeezerEnd = -1;
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        if (events[i]?.startsWith('deezer-end:')) {
+          lastDeezerEnd = i;
+          break;
+        }
+      }
+      const firstItunesStart = events.findIndex((e) => e.startsWith('itunes-start:'));
+
+      expect(lastDeezerEnd).toBeGreaterThanOrEqual(0);
+      expect(firstItunesStart).toBeGreaterThan(lastDeezerEnd);
+      expect(maxItunesInFlight).toBeGreaterThan(1);
+      expect(maxItunesInFlight).toBeLessThanOrEqual(3);
+      expect(result.stats).toEqual({
+        proposedCount: 10,
+        resolvedCount: 10,
+        fallbackUsedCount: 10,
+        missingPreviewCount: 0,
+      });
+      expect(result.tracks.map((track) => track.deezerTrackId)).toEqual(
+        batch.map((item) => item.track.deezerTrackId),
+      );
+      expect(result.tracks.every((track) => track.previewSource === 'itunes')).toBe(true);
+    });
+
+    it('CA-1: forwards deezerOptions, itunesOptions, and matchOptions', async () => {
+      const candidate = createDeezerTrack({
+        artist: 'Radiohead',
+        title: 'Everything In Its Right Place',
+        previewUrl: null,
+      });
+      const { service, searchTracks, findFallback } = createService({
+        searchTracks: () => Promise.resolve([candidate]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: candidate.artist,
+              title: candidate.title,
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          ),
+      });
+
+      const deezerOptions: DeezerSearchOptions = { limit: 5, timeoutMs: 3000 };
+      const itunesOptions: ItunesSearchOptions = { limit: 4, timeoutMs: 2500 };
+
+      const result = await service.resolveBatch(
+        [{ artist: 'Radiohead', title: 'Everything In Right Place' }],
+        {
+          deezerOptions,
+          itunesOptions,
+          matchOptions: { minScore: 0.99, minArtistScore: 0.99, minTitleScore: 0.99 },
+        },
+      );
+
+      expect(searchTracks).toHaveBeenCalledWith(
+        { artist: 'Radiohead', title: 'Everything In Right Place' },
+        deezerOptions,
+      );
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.unresolved).toEqual([
+        {
+          proposal: { artist: 'Radiohead', title: 'Everything In Right Place' },
+          reason: 'no_match',
+        },
+      ]);
+
+      await service.resolveBatch(
+        [{ artist: 'Radiohead', title: 'Everything In Its Right Place' }],
+        { deezerOptions, itunesOptions },
+      );
+
+      expect(findFallback).toHaveBeenCalledWith(
+        {
+          artist: candidate.artist,
+          title: candidate.title,
+          previewUrl: null,
+          coverUrl: candidate.coverUrl,
+        },
+        itunesOptions,
+      );
+    });
+  });
+
+  describe('CA-2: strict conditional iTunes fallback and no-preview rule', () => {
+    it('CA-2: skips iTunes entirely when Deezer provides both previewUrl and coverUrl', async () => {
+      const deezerTrack = createDeezerTrack();
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger', reason: 'Energetic synth groove' },
+      ]);
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.tracks).toEqual([
+        {
+          isrc: deezerTrack.isrc,
+          deezerTrackId: deezerTrack.deezerTrackId,
+          title: deezerTrack.title,
+          artist: deezerTrack.artist,
+          album: deezerTrack.album,
+          durationSec: deezerTrack.durationSec,
+          explicit: deezerTrack.explicit,
+          popularityRank: deezerTrack.rank,
+          coverUrl: deezerTrack.coverUrl,
+          previewUrl: deezerTrack.previewUrl,
+          previewSource: 'deezer',
+          externalUrl: deezerTrack.externalUrl,
+          reason: 'Energetic synth groove',
+        },
+      ]);
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it('CA-2: fills missing previewUrl from iTunes while keeping Deezer coverUrl and externalUrl', async () => {
+      const deezerTrack = createDeezerTrack({ previewUrl: null, coverUrl: DEEZER_COVER_URL });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: ITUNES_PREVIEW_URL,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(findFallback).toHaveBeenCalledWith(
+        {
+          artist: deezerTrack.artist,
+          title: deezerTrack.title,
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        },
+        undefined,
+      );
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: ITUNES_PREVIEW_URL,
+        previewSource: 'itunes',
+        coverUrl: DEEZER_COVER_URL,
+        externalUrl: deezerTrack.externalUrl,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(result.attribution.itunes?.notice).toBe('provided courtesy of iTunes');
+    });
+
+    it('CA-2: fills missing coverUrl from iTunes while keeping Deezer previewUrl and previewSource="deezer"', async () => {
+      const deezerTrack = createDeezerTrack({
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: null,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: ITUNES_PREVIEW_URL,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: DEEZER_PREVIEW_URL,
+        previewSource: 'deezer',
+        coverUrl: ITUNES_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+
+    it('CA-2: keeps previewUrl=null and previewSource="none" when iTunes only supplies missing coverUrl', async () => {
+      const deezerTrack = createDeezerTrack({ previewUrl: null, coverUrl: null });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: null,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: ITUNES_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+
+    it('CA-2: fills both previewUrl and coverUrl from iTunes when Deezer lacks both', async () => {
+      const deezerTrack = createDeezerTrack({ previewUrl: '   ', coverUrl: '' });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: ITUNES_PREVIEW_URL,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: ITUNES_PREVIEW_URL,
+        previewSource: 'itunes',
+        coverUrl: ITUNES_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution.providers).toEqual(['deezer', 'itunes']);
+    });
+
+    it('CA-2: retains track with previewUrl=null and previewSource="none" without iTunes attribution when iTunes returns null', async () => {
+      const deezerTrack = createDeezerTrack({ previewUrl: null, coverUrl: DEEZER_COVER_URL });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () => Promise.resolve(null),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it('CA-2: ignores blank iTunes previewUrl and does not overwrite Deezer coverUrl or count fallback usage', async () => {
+      const deezerTrack = createDeezerTrack({ previewUrl: '   ', coverUrl: DEEZER_COVER_URL });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: '   ',
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+    });
+
+    it('CA-2: tolerates unexpected iTunes errors with Logger.warn and preserves the Deezer track', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const deezerTrack = createDeezerTrack({ previewUrl: null, coverUrl: DEEZER_COVER_URL });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () => Promise.reject(new Error('unexpected iTunes failure')),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(warnSpy).toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: deezerTrack.deezerTrackId,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+  });
+
+  describe('CA-3: deduplication before iTunes fallback', () => {
+    it('CA-3: deduplicates tracks sharing the same normalized ISRC without adding merged duplicates to unresolved', async () => {
+      const firstTrack = createDeezerTrack({
+        deezerTrackId: '100',
+        isrc: 'ar-bb0-90-00012',
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        album: 'Canción Animal',
+        rank: 700000,
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const secondTrack = createDeezerTrack({
+        deezerTrackId: '200',
+        isrc: 'ARBB09000012',
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        album: 'Obras Cumbres',
+        rank: 900000,
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(
+            query.title === 'De Música Ligera (2007 Remaster)' ? [secondTrack] : [firstTrack],
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Soda Stereo', title: 'De Música Ligera' },
+        { artist: 'Soda Stereo', title: 'De Música Ligera (2007 Remaster)' },
+      ]);
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]?.deezerTrackId).toBe('200');
+      expect(result.unresolved).toEqual([]);
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+    });
+
+    it('CA-3: deduplicates remaster vs original by artist::title before Phase 2, keeping the Deezer-preview winner with 0 iTunes calls', async () => {
+      const remasterWithoutPreview = createDeezerTrack({
+        deezerTrackId: '501',
+        isrc: 'GBUM71109999',
+        artist: 'Queen',
+        title: 'Bohemian Rhapsody - 2011 Remaster',
+        album: 'A Night At The Opera (2011 Remaster)',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const originalWithPreview = createDeezerTrack({
+        deezerTrackId: '502',
+        isrc: 'GBUM71029604',
+        artist: 'Queen',
+        title: 'Bohemian Rhapsody',
+        album: 'A Night At The Opera',
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(
+            query.title.includes('2011 Remaster')
+              ? [remasterWithoutPreview]
+              : [originalWithPreview],
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Queen', title: 'Bohemian Rhapsody (2011 Remaster)' },
+        { artist: 'Queen', title: 'Bohemian Rhapsody' },
+      ]);
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: '502',
+        previewUrl: DEEZER_PREVIEW_URL,
+        previewSource: 'deezer',
+      });
+      expect(result.unresolved).toEqual([]);
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+    });
+
+    it('CA-3: invokes iTunes only once when duplicate proposals resolve to the same preview-less song', async () => {
+      const trackA = createDeezerTrack({
+        deezerTrackId: '601',
+        isrc: 'USRC17607839',
+        artist: 'Fleetwood Mac',
+        title: 'Dreams',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const trackB = createDeezerTrack({
+        deezerTrackId: '602',
+        isrc: 'usrc-1760-7839',
+        artist: 'Fleetwood Mac',
+        title: 'Dreams - 2004 Remaster',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(query.title.includes('2004') ? [trackB] : [trackA]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Fleetwood Mac',
+              title: 'Dreams',
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Fleetwood Mac', title: 'Dreams' },
+        { artist: 'Fleetwood Mac', title: 'Dreams (2004 Remaster)' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]?.previewSource).toBe('itunes');
+      expect(result.unresolved).toEqual([]);
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+    });
+
+    it('CA-3: preserves distinct conditional variants (studio vs En Vivo)', async () => {
+      const studioTrack = createDeezerTrack({
+        deezerTrackId: '701',
+        isrc: 'ARBB09000012',
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        album: 'Canción Animal',
+      });
+      const liveTrack = createDeezerTrack({
+        deezerTrackId: '702',
+        isrc: 'ARBB09700199',
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera (En Vivo)',
+        album: 'El Último Concierto',
+      });
+
+      const { service } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(query.title.includes('En Vivo') ? [liveTrack] : [studioTrack]),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Soda Stereo', title: 'De Música Ligera' },
+        { artist: 'Soda Stereo', title: 'De Música Ligera (En Vivo)' },
+      ]);
+
+      expect(result.tracks).toHaveLength(2);
+      expect(result.tracks.map((track) => track.deezerTrackId)).toEqual(['701', '702']);
+      expect(result.unresolved).toEqual([]);
+      expect(result.stats.resolvedCount).toBe(2);
+    });
+  });
+
+  describe('CA-4: stats, attribution, unresolved reasons, and error resilience', () => {
+    it('CA-4: returns empty result without calling providers for an empty batch', async () => {
+      const { service, searchTracks, findFallback } = createService();
+
+      const result = await service.resolveBatch([]);
+
+      expect(searchTracks).not.toHaveBeenCalled();
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        tracks: [],
+        unresolved: [],
+        stats: {
+          proposedCount: 0,
+          resolvedCount: 0,
+          fallbackUsedCount: 0,
+          missingPreviewCount: 0,
+        },
+        attribution: {
+          providers: [],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it('CA-4: omits reason property when the proposal does not include one and preserves it when defined', async () => {
+      const trackA = createDeezerTrack({ deezerTrackId: '1', isrc: 'ISRC1', artist: 'A', title: 'One' });
+      const trackB = createDeezerTrack({ deezerTrackId: '2', isrc: 'ISRC2', artist: 'B', title: 'Two' });
+
+      const { service } = createService({
+        searchTracks: (query) => Promise.resolve(query.artist === 'A' ? [trackA] : [trackB]),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'A', title: 'One', reason: 'Opens with warm guitar chords' },
+        { artist: 'B', title: 'Two' },
+      ]);
+
+      expect(result.tracks[0]?.reason).toBe('Opens with warm guitar chords');
+      expect(result.tracks[1]?.reason).toBeUndefined();
+      expect('reason' in result.tracks[1]!).toBe(false);
+    });
+
+    it('CA-4: handles mixed batch with invalid_proposal, not_found, no_match, deezer_error, and resolved track in original order', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const validTrack = createDeezerTrack({
+        deezerTrackId: '801',
+        isrc: 'GBAYE0601498',
+        artist: 'Coldplay',
+        title: 'Clocks',
+      });
+      const karaokeCandidate = createDeezerTrack({
+        deezerTrackId: '802',
+        isrc: 'USKAR0000001',
+        artist: 'Karaoke Tribute Band',
+        title: 'Bohemian Rhapsody (Karaoke Version)',
+        previewUrl: null,
+      });
+
+      const proposals: CatalogTrackProposal[] = [
+        { artist: '   ', title: 'Blank Artist' },
+        { artist: 'Ghost Artist', title: 'Nonexistent Track' },
+        { artist: 'Coldplay', title: 'Clocks', reason: 'Iconic piano riff' },
+        { artist: 'Queen', title: 'Bohemian Rhapsody' },
+        { artist: 'Blur', title: 'Song 2' },
+        { artist: 'Valid Artist', title: '   ' },
+      ];
+
+      const { service, searchTracks, findFallback } = createService({
+        searchTracks: (query) => {
+          if (query.artist === 'Ghost Artist') return Promise.resolve([]);
+          if (query.artist === 'Coldplay') return Promise.resolve([validTrack]);
+          if (query.artist === 'Queen') return Promise.resolve([karaokeCandidate]);
+          if (query.artist === 'Blur') {
+            return Promise.reject(new DeezerClientError('TIMEOUT', 'Deezer request timed out'));
+          }
+          return Promise.resolve([]);
+        },
+      });
+
+      const result = await service.resolveBatch(proposals);
+
+      expect(searchTracks).toHaveBeenCalledTimes(4);
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: '801',
+        previewSource: 'deezer',
+        reason: 'Iconic piano riff',
+      });
+      expect(result.unresolved).toEqual([
+        { proposal: proposals[0], reason: 'invalid_proposal' },
+        { proposal: proposals[1], reason: 'not_found' },
+        { proposal: proposals[3], reason: 'no_match' },
+        { proposal: proposals[4], reason: 'deezer_error' },
+        { proposal: proposals[5], reason: 'invalid_proposal' },
+      ]);
+      expect(result.stats).toEqual({
+        proposedCount: 6,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+    });
+
+    it('CA-4: throws DomainException CATALOG_UNAVAILABLE (503) when 100% of valid Deezer searches fail', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.reject(
+            query.artist === 'Artist A'
+              ? new DeezerClientError('RATE_LIMITED', 'Deezer quota exceeded', { statusCode: 429 })
+              : new DeezerClientError('NETWORK_ERROR', 'ECONNRESET'),
+          ),
+      });
+
+      let caught: unknown;
+      try {
+        await service.resolveBatch([
+          { artist: '   ', title: 'Ignored Invalid' },
+          { artist: 'Artist A', title: 'Track A' },
+          { artist: 'Artist B', title: 'Track B' },
+        ]);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(caught).toBeInstanceOf(DomainException);
+      const domainError = caught as DomainException;
+      expect(domainError.code).toBe('CATALOG_UNAVAILABLE');
+      expect(domainError.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+      expect(domainError.details).toEqual({
+        attemptedCount: 2,
+        failedCount: 2,
+      });
+    });
+
+    it('CA-4: does not throw CATALOG_UNAVAILABLE when at least one valid Deezer search responds (even with empty results)', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service } = createService({
+        searchTracks: (query) =>
+          query.artist === 'Failing Artist'
+            ? Promise.reject(new DeezerClientError('TIMEOUT', 'Timed out'))
+            : Promise.resolve([]),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Failing Artist', title: 'Track 1' },
+        { artist: 'Empty Artist', title: 'Track 2' },
+      ]);
+
+      expect(result.tracks).toEqual([]);
+      expect(result.unresolved).toEqual([
+        { proposal: { artist: 'Failing Artist', title: 'Track 1' }, reason: 'deezer_error' },
+        { proposal: { artist: 'Empty Artist', title: 'Track 2' }, reason: 'not_found' },
+      ]);
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 0,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: [],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+    });
+
+    it('CA-4: does not call providers or throw CATALOG_UNAVAILABLE when all proposals are invalid', async () => {
+      const { service, searchTracks, findFallback } = createService();
+      const proposals: CatalogTrackProposal[] = [
+        { artist: '', title: 'Missing Artist' },
+        { artist: 'Missing Title', title: '   ' },
+      ];
+
+      const result = await service.resolveBatch(proposals);
+
+      expect(searchTracks).not.toHaveBeenCalled();
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        tracks: [],
+        unresolved: [
+          { proposal: proposals[0], reason: 'invalid_proposal' },
+          { proposal: proposals[1], reason: 'invalid_proposal' },
+        ],
+        stats: {
+          proposedCount: 2,
+          resolvedCount: 0,
+          fallbackUsedCount: 0,
+          missingPreviewCount: 0,
+        },
+        attribution: {
+          providers: [],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+      });
+    });
+
+    it('CA-4: does not mutate the input proposals array or proposal objects', async () => {
+      const proposal = Object.freeze({
+        artist: 'Daft Punk',
+        title: 'Harder, Better, Faster, Stronger',
+        reason: 'Classic electronic track',
+      });
+      const proposals = Object.freeze([proposal]);
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([createDeezerTrack()]),
+      });
+
+      const result = await service.resolveBatch(proposals);
+
+      expect(result.tracks).toHaveLength(1);
+      expect(proposals).toHaveLength(1);
+      expect(proposals[0]).toBe(proposal);
+    });
+  });
+});
