@@ -1,7 +1,31 @@
 import { describe, expect, it } from 'vitest';
+import { DeezerClient } from './deezer.client';
+import { parseDeezerSearchResponse } from './deezer.schema';
 import type { DeezerTrack } from './deezer.types';
-import { compareTrackQuality, scoreTrackCandidate, selectBestTrackMatch } from './track-matcher';
-import type { TrackMatchCandidate } from './track-matcher.types';
+import * as catalog from './index';
+import {
+  compareTrackQuality,
+  deduplicateTracks,
+  scoreTrackCandidate,
+  selectBestTrackMatch,
+} from './track-matcher';
+import {
+  CONDITIONAL_VARIANT_TAGS,
+  DEFAULT_MIN_ARTIST_SCORE,
+  DEFAULT_MIN_MATCH_SCORE,
+  DEFAULT_MIN_TITLE_SCORE,
+  JUNK_VARIANT_TAGS,
+  type DeduplicableTrack,
+  type TrackMatchCandidate,
+} from './track-matcher.types';
+import {
+  buildTrackFallbackKey,
+  extractTrackVariants,
+  normalizeArtist,
+  normalizeIsrc,
+  normalizeTitle,
+  normalizeTrackText,
+} from './track-normalizer';
 
 function makeDeezerTrack(overrides: Partial<DeezerTrack> = {}): DeezerTrack {
   return {
@@ -675,5 +699,439 @@ describe('selectBestTrackMatch', () => {
         minScore: 0.75,
       }),
     ).not.toBeNull();
+  });
+});
+
+describe('deduplicateTracks', () => {
+  it('CA-3: returns a new empty array when given an empty list', () => {
+    const input: DeezerTrack[] = [];
+    const result = deduplicateTracks(input);
+
+    expect(result).toEqual([]);
+    expect(result).not.toBe(input);
+  });
+
+  it('CA-3: deduplicates tracks sharing the same normalized isrc regardless of casing, hyphens, or spaces', () => {
+    const first = makeDeezerTrack({
+      deezerTrackId: '1',
+      isrc: 'us-qx9-13-00108',
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+      previewUrl: null,
+      coverUrl: 'https://example.com/cover-1.jpg',
+      rank: 100,
+    });
+    const unrelated = makeDeezerTrack({
+      deezerTrackId: '2',
+      isrc: 'GBAYE0601498',
+      artist: 'Radiohead',
+      title: 'Creep',
+    });
+    const duplicate = makeDeezerTrack({
+      deezerTrackId: '3',
+      isrc: ' USQX91300108 ',
+      artist: 'Different Label Credit',
+      title: 'Get Lucky (Album Edit)',
+      previewUrl: 'https://example.com/preview-3.mp3',
+      coverUrl: null,
+      rank: 50,
+    });
+
+    const result = deduplicateTracks([first, unrelated, duplicate]);
+
+    expect(result).toHaveLength(2);
+    expect(result[0]).toBe(duplicate);
+    expect(result[1]).toBe(unrelated);
+  });
+
+  it('CA-3: deduplicates tracks by normalized artist::title even when ISRCs differ (original vs remaster)', () => {
+    const original = makeDeezerTrack({
+      deezerTrackId: '10',
+      isrc: 'GBUM71029604',
+      artist: 'The Beatles',
+      title: 'Come Together',
+      previewUrl: null,
+      rank: 400,
+    });
+    const other = makeDeezerTrack({
+      deezerTrackId: '20',
+      isrc: 'USAT21800001',
+      artist: 'Oasis',
+      title: 'Live Forever',
+    });
+    const remaster = makeDeezerTrack({
+      deezerTrackId: '30',
+      isrc: 'GBUM71900099',
+      artist: 'Beatles (feat. Session Choir)',
+      title: 'Come Together - 2009 Remaster',
+      previewUrl: 'https://example.com/remaster.mp3',
+      rank: 100,
+    });
+
+    const result = deduplicateTracks([original, other, remaster]);
+
+    expect(result).toHaveLength(2);
+    expect(result[0]).toBe(remaster);
+    expect(result[1]).toBe(other);
+  });
+
+  it('CA-3: deduplicates pairs where one track has an isrc and the other has isrc: null without merging fields', () => {
+    const withIsrcNoPreview = makeDeezerTrack({
+      deezerTrackId: '1',
+      isrc: 'GBUM71029604',
+      artist: 'Queen',
+      title: 'Bohemian Rhapsody',
+      previewUrl: null,
+      coverUrl: 'https://example.com/cover.jpg',
+      album: 'A Night at the Opera',
+      rank: 900,
+    });
+    const noIsrcWithPreview = makeDeezerTrack({
+      deezerTrackId: '2',
+      isrc: null,
+      artist: 'Queen',
+      title: 'Bohemian Rhapsody (Radio Edit)',
+      previewUrl: 'https://example.com/preview.mp3',
+      coverUrl: null,
+      album: '',
+      rank: 10,
+    });
+
+    const forward = deduplicateTracks([withIsrcNoPreview, noIsrcWithPreview]);
+    expect(forward).toHaveLength(1);
+    expect(forward[0]).toBe(noIsrcWithPreview);
+    expect(forward[0]?.isrc).toBeNull();
+    expect(forward[0]?.coverUrl).toBeNull();
+    expect(forward[0]?.album).toBe('');
+
+    const reverse = deduplicateTracks([noIsrcWithPreview, withIsrcNoPreview]);
+    expect(reverse).toHaveLength(1);
+    expect(reverse[0]).toBe(noIsrcWithPreview);
+    expect(reverse[0]?.isrc).toBeNull();
+    expect(reverse[0]?.deezerTrackId).toBe('2');
+  });
+
+  it('CA-3: consolidates transitive bridge duplicates into the earliest seen slot', () => {
+    const slotZero = makeDeezerTrack({
+      deezerTrackId: 'a',
+      isrc: 'ISRC-AAA',
+      artist: 'Artist A',
+      title: 'Song One',
+      previewUrl: null,
+      coverUrl: null,
+      rank: 10,
+    });
+    const middleUnrelated = makeDeezerTrack({
+      deezerTrackId: 'x',
+      isrc: 'ISRC-XXX',
+      artist: 'Unrelated Artist',
+      title: 'Unrelated Song',
+    });
+    const slotTwo = makeDeezerTrack({
+      deezerTrackId: 'b',
+      isrc: 'ISRC-BBB',
+      artist: 'Artist B',
+      title: 'Song Two',
+      previewUrl: null,
+      coverUrl: null,
+      rank: 20,
+    });
+    const bridge = makeDeezerTrack({
+      deezerTrackId: 'bridge',
+      isrc: 'isrc-aaa',
+      artist: 'Artist B',
+      title: 'Song Two (Remastered)',
+      previewUrl: null,
+      coverUrl: null,
+      rank: 30,
+    });
+    const followUp = makeDeezerTrack({
+      deezerTrackId: 'follow',
+      isrc: 'ISRC-BBB',
+      artist: 'Another Alias',
+      title: 'Another Title',
+      previewUrl: 'https://example.com/follow.mp3',
+      coverUrl: null,
+      rank: 5,
+    });
+
+    const result = deduplicateTracks([slotZero, middleUnrelated, slotTwo, bridge, followUp]);
+
+    expect(result).toHaveLength(2);
+    expect(result[0]).toBe(followUp);
+    expect(result[1]).toBe(middleUnrelated);
+
+    // When the earliest slot already has the highest quality, it remains winner after bridge consolidation
+    const bestSlotZero = makeDeezerTrack({
+      deezerTrackId: 'best-a',
+      isrc: 'ISRC-AAA',
+      artist: 'Artist A',
+      title: 'Song One',
+      previewUrl: 'https://example.com/best.mp3',
+      coverUrl: 'https://example.com/best.jpg',
+      rank: 999,
+    });
+    const weakerBridge = makeDeezerTrack({
+      deezerTrackId: 'weak-bridge',
+      isrc: 'ISRC-AAA',
+      artist: 'Artist B',
+      title: 'Song Two',
+      previewUrl: null,
+      coverUrl: null,
+      rank: 1,
+    });
+    const tiedFollowUp = makeDeezerTrack({
+      deezerTrackId: 'late-b',
+      isrc: 'ISRC-BBB',
+      artist: 'Artist C',
+      title: 'Song Three',
+      previewUrl: 'https://example.com/late.mp3',
+      coverUrl: 'https://example.com/late.jpg',
+      rank: 999,
+    });
+
+    const keepEarliest = deduplicateTracks([
+      bestSlotZero,
+      middleUnrelated,
+      slotTwo,
+      weakerBridge,
+      tiedFollowUp,
+    ]);
+    expect(keepEarliest).toHaveLength(2);
+    expect(keepEarliest[0]).toBe(bestSlotZero);
+    expect(keepEarliest[1]).toBe(middleUnrelated);
+  });
+
+  it('CA-3: chooses the single winner by strict quality priority and preserves first seen on ties', () => {
+    const base = {
+      isrc: 'USQX91300108',
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+    };
+
+    const previewWinner = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'preview-win',
+      previewUrl: 'https://example.com/p.mp3',
+      coverUrl: null,
+      isrc: null,
+      album: '',
+      rank: 0,
+    });
+    const noPreview = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'no-preview',
+      previewUrl: null,
+      coverUrl: 'https://example.com/c.jpg',
+      album: 'RAM',
+      rank: 9999,
+    });
+    expect(deduplicateTracks([noPreview, previewWinner])).toEqual([previewWinner]);
+
+    const coverWinner = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'cover-win',
+      previewUrl: null,
+      coverUrl: 'https://example.com/c.jpg',
+      isrc: null,
+      album: '',
+      rank: 0,
+    });
+    const noCover = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'no-cover',
+      previewUrl: null,
+      coverUrl: '   ',
+      album: 'RAM',
+      rank: 9999,
+    });
+    expect(deduplicateTracks([noCover, coverWinner])).toEqual([coverWinner]);
+
+    const isrcWinner = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'isrc-win',
+      previewUrl: null,
+      coverUrl: null,
+      isrc: 'USQX91300108',
+      album: '',
+      rank: 0,
+    });
+    const noIsrc = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'no-isrc',
+      previewUrl: null,
+      coverUrl: null,
+      isrc: null,
+      album: 'RAM',
+      rank: 9999,
+    });
+    expect(deduplicateTracks([noIsrc, isrcWinner])).toEqual([isrcWinner]);
+
+    const albumWinner = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'album-win',
+      previewUrl: null,
+      coverUrl: null,
+      album: 'Random Access Memories',
+      rank: 0,
+    });
+    const noAlbum = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'no-album',
+      previewUrl: null,
+      coverUrl: null,
+      album: '  ',
+      rank: 9999,
+    });
+    expect(deduplicateTracks([noAlbum, albumWinner])).toEqual([albumWinner]);
+
+    const firstTie = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'tie-1',
+      previewUrl: 'https://example.com/1.mp3',
+      rank: 500,
+    });
+    const secondTie = makeDeezerTrack({
+      ...base,
+      deezerTrackId: 'tie-2',
+      previewUrl: 'https://example.com/2.mp3',
+      rank: 500,
+    });
+    const tieResult = deduplicateTracks([firstTie, secondTie]);
+    expect(tieResult).toHaveLength(1);
+    expect(tieResult[0]).toBe(firstTie);
+  });
+
+  it('CA-3: supports popularityRank and sanitizes negative or non-finite ranks to 0', () => {
+    const low: DeduplicableTrack = {
+      isrc: 'USQX91300108',
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+      popularityRank: 100,
+    };
+    const high: DeduplicableTrack = {
+      isrc: 'USQX91300108',
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+      popularityRank: 800,
+    };
+    const nanRank: DeduplicableTrack = {
+      isrc: 'USQX91300108',
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+      popularityRank: Number.NaN,
+    };
+    const negRank: DeduplicableTrack = {
+      isrc: 'USQX91300108',
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+      popularityRank: -500,
+    };
+    const infRank: DeduplicableTrack = {
+      isrc: 'USQX91300108',
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+      popularityRank: Number.POSITIVE_INFINITY,
+    };
+
+    expect(deduplicateTracks([low, high])).toEqual([high]);
+
+    const invalidFirst = deduplicateTracks([nanRank, negRank, infRank]);
+    expect(invalidFirst).toHaveLength(1);
+    expect(invalidFirst[0]).toBe(nanRank);
+
+    const positiveBeatsInvalid = deduplicateTracks([nanRank, infRank, low]);
+    expect(positiveBeatsInvalid).toHaveLength(1);
+    expect(positiveBeatsInvalid[0]).toBe(low);
+  });
+
+  it('CA-3: preserves tracks without isrc or valid fallback key without merging them together', () => {
+    const blankArtist = makeDeezerTrack({
+      deezerTrackId: '1',
+      isrc: null,
+      artist: '   ',
+      title: 'Mystery',
+    });
+    const blankTitle = makeDeezerTrack({
+      deezerTrackId: '2',
+      isrc: null,
+      artist: 'Someone',
+      title: '!!!',
+    });
+    const validIsrcBlankArtist = makeDeezerTrack({
+      deezerTrackId: '3',
+      isrc: 'US1234567890',
+      artist: '',
+      title: '',
+      previewUrl: null,
+    });
+    const sameIsrcBlankArtistBetter = makeDeezerTrack({
+      deezerTrackId: '4',
+      isrc: 'us-1234-56-7890',
+      artist: '',
+      title: '',
+      previewUrl: 'https://example.com/p.mp3',
+    });
+
+    const result = deduplicateTracks([
+      blankArtist,
+      blankTitle,
+      validIsrcBlankArtist,
+      sameIsrcBlankArtistBetter,
+    ]);
+
+    expect(result).toHaveLength(3);
+    expect(result[0]).toBe(blankArtist);
+    expect(result[1]).toBe(blankTitle);
+    expect(result[2]).toBe(sameIsrcBlankArtistBetter);
+  });
+
+  it('CA-3: does not mutate the input array or any track object', () => {
+    const first = Object.freeze(
+      makeDeezerTrack({
+        deezerTrackId: '1',
+        previewUrl: null,
+        rank: 10,
+      }),
+    );
+    const second = Object.freeze(
+      makeDeezerTrack({
+        deezerTrackId: '2',
+        previewUrl: 'https://example.com/better.mp3',
+        rank: 20,
+      }),
+    );
+    const input = Object.freeze([first, second]);
+
+    const result = deduplicateTracks(input);
+
+    expect(result).not.toBe(input);
+    expect(result).toEqual([second]);
+    expect(input).toEqual([first, second]);
+  });
+});
+
+describe('catalog barrel exports', () => {
+  it('CA-4: re-exports the public matcher, normalizer, constants, and Deezer API from src/catalog/index.ts', () => {
+    expect(catalog.DEFAULT_MIN_MATCH_SCORE).toBe(DEFAULT_MIN_MATCH_SCORE);
+    expect(catalog.DEFAULT_MIN_ARTIST_SCORE).toBe(DEFAULT_MIN_ARTIST_SCORE);
+    expect(catalog.DEFAULT_MIN_TITLE_SCORE).toBe(DEFAULT_MIN_TITLE_SCORE);
+    expect(catalog.JUNK_VARIANT_TAGS).toBe(JUNK_VARIANT_TAGS);
+    expect(catalog.CONDITIONAL_VARIANT_TAGS).toBe(CONDITIONAL_VARIANT_TAGS);
+
+    expect(catalog.normalizeTrackText).toBe(normalizeTrackText);
+    expect(catalog.normalizeArtist).toBe(normalizeArtist);
+    expect(catalog.normalizeTitle).toBe(normalizeTitle);
+    expect(catalog.normalizeIsrc).toBe(normalizeIsrc);
+    expect(catalog.buildTrackFallbackKey).toBe(buildTrackFallbackKey);
+    expect(catalog.extractTrackVariants).toBe(extractTrackVariants);
+
+    expect(catalog.compareTrackQuality).toBe(compareTrackQuality);
+    expect(catalog.scoreTrackCandidate).toBe(scoreTrackCandidate);
+    expect(catalog.selectBestTrackMatch).toBe(selectBestTrackMatch);
+    expect(catalog.deduplicateTracks).toBe(deduplicateTracks);
+
+    expect(catalog.DeezerClient).toBe(DeezerClient);
+    expect(catalog.parseDeezerSearchResponse).toBe(parseDeezerSearchResponse);
   });
 });

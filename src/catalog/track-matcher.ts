@@ -2,6 +2,7 @@ import {
   DEFAULT_MIN_ARTIST_SCORE,
   DEFAULT_MIN_MATCH_SCORE,
   DEFAULT_MIN_TITLE_SCORE,
+  type DeduplicableTrack,
   type TrackMatchCandidate,
   type TrackMatchOptions,
   type TrackMatchResult,
@@ -9,6 +10,7 @@ import {
   type TrackScoreBreakdown,
 } from './track-matcher.types';
 import {
+  buildTrackFallbackKey,
   extractTrackVariants,
   normalizeArtist,
   normalizeIsrc,
@@ -139,4 +141,47 @@ export function selectBestTrackMatch<T extends TrackMatchCandidate>(
     best = { candidate, index, breakdown };
   }
   return best;
+}
+
+export function deduplicateTracks<T extends DeduplicableTrack>(tracks: readonly T[]): T[] {
+  const byIsrc = new Map<string, number>();
+  const byFallback = new Map<string, number>();
+  const parents = tracks.map((_, index) => index);
+
+  function root(index: number): number {
+    let parent = parents[index]!;
+    while (parent !== index) {
+      const grandparent = parents[parent]!;
+      parents[index] = grandparent;
+      index = parent;
+      parent = grandparent;
+    }
+    return index;
+  }
+
+  function link(keys: Map<string, number>, key: string | null, index: number): void {
+    if (key === null) return;
+    const previous = keys.get(key);
+    if (previous === undefined) {
+      keys.set(key, index);
+      return;
+    }
+    const a = root(previous);
+    const b = root(index);
+    parents[Math.max(a, b)] = Math.min(a, b);
+  }
+
+  for (const [index, track] of tracks.entries()) {
+    link(byIsrc, normalizeIsrc(track.isrc), index);
+    link(byFallback, buildTrackFallbackKey(track.artist, track.title), index);
+  }
+
+  // Resolver los puentes antes de comparar conserva el orden original incluso en empates.
+  const winners = new Map<number, T>();
+  for (const [index, track] of tracks.entries()) {
+    const group = root(index);
+    const winner = winners.get(group);
+    if (!winner || compareTrackQuality(track, winner) > 0) winners.set(group, track);
+  }
+  return [...winners.values()];
 }

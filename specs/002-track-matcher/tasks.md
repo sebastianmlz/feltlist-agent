@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Implementa `compareTrackQuality`, `scoreTrackCandidate` y `selectBestTrackMatch` con similitud híbrida (Levenshtein + Dice sobre tokens), penalización obligatoria para variantes junk, penalización condicional para variantes no-estudio, pisos mínimos por campo, rechazo limpio (`null`) por baja confianza y desempate determinista por calidad de metadatos, cubriendo candidatos compatibles con Deezer e iTunes.
 
-- [ ] **T3 — Deduplicación por ISRC y `artist::title` y exportación en barrel de `catalog`**
+- [x] **T3 — Deduplicación por ISRC y `artist::title` y exportación en barrel de `catalog`**
   - `cubre:` CA-3, CA-4
   - `archivos:` `src/catalog/track-matcher.ts`, `src/catalog/track-matcher.spec.ts`, `src/catalog/index.ts`
   - `complejidad:` baja
