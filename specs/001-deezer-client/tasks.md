@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Define los contratos públicos (`DeezerTrack`, `DeezerSearchQuery`, `DeezerSearchOptions`, constantes, tokens DI `DEEZER_FETCH_TOKEN`/`DEEZER_BASE_URL_TOKEN` y `DeezerClientError`), implementa los esquemas Zod v4 y `parseDeezerSearchResponse` para normalizar metadatos/ISRC/portadas/previews, clasificar payloads `{ error }` de Deezer y descartar ítems malformados sin abortar resultados válidos.
 
-- [ ] **T2 — Cliente HTTP `DeezerClient` con query plana, `AbortController` y barrel de `catalog`**
+- [x] **T2 — Cliente HTTP `DeezerClient` con query plana, `AbortController` y barrel de `catalog`**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/catalog/deezer.client.ts`, `src/catalog/deezer.client.spec.ts`, `src/catalog/index.ts`
   - `complejidad:` media
