@@ -17,7 +17,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Añade `allowExplicit?: boolean` a `ItunesSearchOptions`. Cuando `options.allowExplicit === false`, `ItunesClient.findFallback` descarta candidatos marcados con `explicit === true` tras `filterRequestedVersion` y activa `preferClean: true` en `selectBestTrackMatch` para priorizar `explicit === false` (`notExplicit`/`cleaned`) sobre `explicit === null`. Si solo existen candidatos explícitos, retorna `null` sin adjuntar preview ni portada explícitos; sin la opción o con `allowExplicit: true`, mantiene intacto el comportamiento actual. Añade pruebas unitarias offline en `itunes.client.spec.ts` cubriendo pares positivos y opuestos.
 
-- [ ] **T3 — Opción `allowExplicit` en `CatalogService` e integración offline completa**
+- [x] **T3 — Opción `allowExplicit` en `CatalogService` e integración offline completa**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/catalog/catalog.types.ts`, `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`, `src/catalog/catalog.module.spec.ts`
   - `complejidad:` media

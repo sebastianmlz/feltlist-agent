@@ -884,4 +884,320 @@ describe('CatalogModule & catalog barrel', () => {
       expect('itunes' in result.attribution).toBe(false);
     });
   });
+
+  describe('clean version preference (allowExplicit) end-to-end offline', () => {
+    const HUMBLE_EXPLICIT_PREVIEW =
+      'https://cdnt-preview.dzcdn.net/api/1/1/h/u/m/0/humble-explicit.mp3?hdnea=exp=1760000000~hmac=exp1';
+    const STILL_DRE_EXPLICIT_PREVIEW =
+      'https://cdnt-preview.dzcdn.net/api/1/1/d/r/e/0/still-dre-explicit.mp3?hdnea=exp=1760000000~hmac=exp2';
+    const SICKO_EXPLICIT_PREVIEW =
+      'https://cdnt-preview.dzcdn.net/api/1/1/s/i/c/0/sicko-explicit.mp3?hdnea=exp=1760000000~hmac=exp3';
+    const HUMBLE_CLEAN_ITUNES_PREVIEW =
+      'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/11/22/33/mzaf_humble_clean.plus.aac.p.m4a';
+    const HUMBLE_EXPLICIT_ITUNES_PREVIEW =
+      'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/99/88/77/mzaf_humble_explicit.plus.aac.p.m4a';
+    const STILL_DRE_EXPLICIT_ITUNES_PREVIEW =
+      'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/88/77/66/mzaf_dre_explicit.plus.aac.p.m4a';
+
+    function createCleanPrefFetchMocks() {
+      const deezerFetch = vi.fn<FetchLike>((input) => {
+        const q = toRequestUrl(input).searchParams.get('q') ?? '';
+        if (q === 'Kendrick Lamar HUMBLE.') {
+          return Promise.resolve(
+            jsonResponse({
+              data: [
+                createRawDeezerTrack({
+                  id: 6001,
+                  isrc: 'USUM71703085',
+                  title: 'HUMBLE.',
+                  artist: { name: 'Kendrick Lamar' },
+                  album: {
+                    title: 'DAMN.',
+                    cover_xl:
+                      'https://e-cdns-images.dzcdn.net/images/cover/6001/1000x1000-000000-80-0-0.jpg',
+                  },
+                  duration: 177,
+                  rank: 980000,
+                  explicit_lyrics: true,
+                  preview: HUMBLE_EXPLICIT_PREVIEW,
+                  link: 'https://www.deezer.com/track/6001',
+                }),
+                createRawDeezerTrack({
+                  id: 6002,
+                  isrc: 'USUM71703086',
+                  title: 'HUMBLE. (Clean)',
+                  artist: { name: 'Kendrick Lamar' },
+                  album: {
+                    title: 'DAMN.',
+                    cover_xl:
+                      'https://e-cdns-images.dzcdn.net/images/cover/6002/1000x1000-000000-80-0-0.jpg',
+                  },
+                  duration: 177,
+                  rank: 620000,
+                  explicit_lyrics: false,
+                  preview: null,
+                  link: 'https://www.deezer.com/track/6002',
+                }),
+              ],
+              total: 2,
+            }),
+          );
+        }
+
+        if (q === 'Dr. Dre Still D.R.E.') {
+          return Promise.resolve(
+            jsonResponse({
+              data: [
+                createRawDeezerTrack({
+                  id: 6003,
+                  isrc: 'USIR19905121',
+                  title: 'Still D.R.E.',
+                  artist: { name: 'Dr. Dre' },
+                  album: {
+                    title: '2001',
+                    cover_xl:
+                      'https://e-cdns-images.dzcdn.net/images/cover/6003/1000x1000-000000-80-0-0.jpg',
+                  },
+                  duration: 270,
+                  rank: 950000,
+                  explicit_lyrics: true,
+                  preview: STILL_DRE_EXPLICIT_PREVIEW,
+                  link: 'https://www.deezer.com/track/6003',
+                }),
+                createRawDeezerTrack({
+                  id: 6004,
+                  isrc: 'USIR19905122',
+                  title: 'Still D.R.E. (Clean)',
+                  artist: { name: 'Dr. Dre & Snoop Dogg' },
+                  album: {
+                    title: '2001',
+                    cover_xl:
+                      'https://e-cdns-images.dzcdn.net/images/cover/6004/1000x1000-000000-80-0-0.jpg',
+                  },
+                  duration: 270,
+                  rank: 420000,
+                  explicit_lyrics: false,
+                  preview: null,
+                  link: 'https://www.deezer.com/track/6004',
+                }),
+              ],
+              total: 2,
+            }),
+          );
+        }
+
+        if (q === 'Travis Scott SICKO MODE') {
+          return Promise.resolve(
+            jsonResponse({
+              data: [
+                createRawDeezerTrack({
+                  id: 6005,
+                  isrc: 'USSM11806660',
+                  title: 'SICKO MODE',
+                  artist: { name: 'Travis Scott' },
+                  album: {
+                    title: 'ASTROWORLD',
+                    cover_xl:
+                      'https://e-cdns-images.dzcdn.net/images/cover/6005/1000x1000-000000-80-0-0.jpg',
+                  },
+                  duration: 312,
+                  rank: 920000,
+                  explicit_lyrics: true,
+                  preview: SICKO_EXPLICIT_PREVIEW,
+                  link: 'https://www.deezer.com/track/6005',
+                }),
+              ],
+              total: 1,
+            }),
+          );
+        }
+
+        throw new Error(`Unexpected Deezer query: ${q}`);
+      });
+
+      const itunesFetch = vi.fn<FetchLike>((input) => {
+        const term = toRequestUrl(input).searchParams.get('term') ?? '';
+        if (term === 'Kendrick Lamar HUMBLE.') {
+          return Promise.resolve(
+            jsonResponse({
+              resultCount: 2,
+              results: [
+                createRawItunesTrack({
+                  trackId: 7001,
+                  trackName: 'HUMBLE.',
+                  artistName: 'Kendrick Lamar',
+                  collectionName: 'DAMN.',
+                  trackExplicitness: 'explicit',
+                  previewUrl: HUMBLE_EXPLICIT_ITUNES_PREVIEW,
+                }),
+                createRawItunesTrack({
+                  trackId: 7002,
+                  trackName: 'HUMBLE. (Clean)',
+                  artistName: 'Kendrick Lamar',
+                  collectionName: 'DAMN.',
+                  trackExplicitness: 'cleaned',
+                  previewUrl: HUMBLE_CLEAN_ITUNES_PREVIEW,
+                }),
+              ],
+            }),
+          );
+        }
+
+        if (term === 'Dr. Dre & Snoop Dogg Still D.R.E.') {
+          return Promise.resolve(
+            jsonResponse({
+              resultCount: 1,
+              results: [
+                createRawItunesTrack({
+                  trackId: 7003,
+                  trackName: 'Still D.R.E.',
+                  artistName: 'Dr. Dre',
+                  collectionName: '2001',
+                  trackExplicitness: 'explicit',
+                  previewUrl: STILL_DRE_EXPLICIT_ITUNES_PREVIEW,
+                }),
+              ],
+            }),
+          );
+        }
+
+        throw new Error(`Unexpected iTunes term: ${term}`);
+      });
+
+      return { deezerFetch, itunesFetch };
+    }
+
+    const batchProposals: CatalogTrackProposal[] = [
+      { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+      { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+      { artist: 'Travis Scott', title: 'SICKO MODE' },
+    ];
+
+    it('CA-1, CA-2, CA-4: prefers clean Deezer versions, picks clean iTunes previews, blocks explicit-only iTunes previews, and retains explicit-only Deezer tracks with allowExplicit false', async () => {
+      const { deezerFetch, itunesFetch } = createCleanPrefFetchMocks();
+      const OfflineFetchModule = createOfflineFetchModule({ deezerFetch, itunesFetch });
+      moduleRef = await Test.createTestingModule({
+        imports: [AppConfigModule, OfflineFetchModule, CatalogModule],
+      })
+        .overrideProvider(APP_ENV_TOKEN)
+        .useValue(parseEnv({ NODE_ENV: 'test', CATALOG_CONCURRENCY: '1' }))
+        .compile();
+
+      const service = moduleRef.get(CatalogService);
+      const result = await service.resolveBatch(batchProposals, {
+        concurrency: 1,
+        allowExplicit: false,
+      });
+
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+      expect(deezerFetch).toHaveBeenCalledTimes(3);
+      expect(itunesFetch).toHaveBeenCalledTimes(2);
+      expect(result.tracks).toHaveLength(3);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: '6002',
+        explicit: false,
+        previewUrl: HUMBLE_CLEAN_ITUNES_PREVIEW,
+        previewSource: 'itunes',
+      });
+      expect(result.tracks[1]).toMatchObject({
+        deezerTrackId: '6004',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      expect(result.tracks[2]).toMatchObject({
+        deezerTrackId: '6005',
+        explicit: true,
+        previewUrl: SICKO_EXPLICIT_PREVIEW,
+        previewSource: 'deezer',
+      });
+      expect(result.unresolved).toEqual([]);
+      expect(result.stats).toEqual({
+        proposedCount: 3,
+        resolvedCount: 3,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+
+    it('CA-4: omits iTunes attribution and fallbackUsedCount when only explicit iTunes previews exist for a clean track', async () => {
+      const { deezerFetch, itunesFetch } = createCleanPrefFetchMocks();
+      const OfflineFetchModule = createOfflineFetchModule({ deezerFetch, itunesFetch });
+      moduleRef = await Test.createTestingModule({
+        imports: [AppConfigModule, OfflineFetchModule, CatalogModule],
+      })
+        .overrideProvider(APP_ENV_TOKEN)
+        .useValue(parseEnv({ NODE_ENV: 'test', CATALOG_CONCURRENCY: '1' }))
+        .compile();
+
+      const service = moduleRef.get(CatalogService);
+      const result = await service.resolveBatch([{ artist: 'Dr. Dre', title: 'Still D.R.E.' }], {
+        allowExplicit: false,
+      });
+
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+      expect(deezerFetch).toHaveBeenCalledTimes(1);
+      expect(itunesFetch).toHaveBeenCalledTimes(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: '6004',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it.each([
+      { label: 'allowExplicit omitted', options: { concurrency: 1 } },
+      { label: 'allowExplicit true', options: { concurrency: 1, allowExplicit: true } },
+    ])(
+      'CA-3: keeps selecting the higher-ranked explicit Deezer tracks without calling iTunes when $label',
+      async ({ options }) => {
+        const { deezerFetch, itunesFetch } = createCleanPrefFetchMocks();
+        const OfflineFetchModule = createOfflineFetchModule({ deezerFetch, itunesFetch });
+        moduleRef = await Test.createTestingModule({
+          imports: [AppConfigModule, OfflineFetchModule, CatalogModule],
+        })
+          .overrideProvider(APP_ENV_TOKEN)
+          .useValue(parseEnv({ NODE_ENV: 'test', CATALOG_CONCURRENCY: '1' }))
+          .compile();
+
+        const service = moduleRef.get(CatalogService);
+        const result = await service.resolveBatch(batchProposals, options);
+
+        expect(globalFetchSpy).not.toHaveBeenCalled();
+        expect(deezerFetch).toHaveBeenCalledTimes(3);
+        expect(itunesFetch).not.toHaveBeenCalled();
+        expect(result.tracks.map((track) => track.deezerTrackId)).toEqual(['6001', '6003', '6005']);
+        expect(result.tracks.every((track) => track.explicit === true)).toBe(true);
+        expect(result.tracks.every((track) => track.previewSource === 'deezer')).toBe(true);
+        expect(result.stats).toEqual({
+          proposedCount: 3,
+          resolvedCount: 3,
+          fallbackUsedCount: 0,
+          missingPreviewCount: 0,
+        });
+        expect(result.attribution).toEqual({
+          providers: ['deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+        });
+        expect('itunes' in result.attribution).toBe(false);
+      },
+    );
+  });
 });

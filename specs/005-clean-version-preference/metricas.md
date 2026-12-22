@@ -6,7 +6,7 @@
 | --- | --- | :-: | --- | --- |
 | T1 | codex gpt-6.3-astra (medium) | 0 | ninguno | |
 | T2 | codex gpt-6.3-astra (medium) | 0 | ninguno | |
-| T3 | codex gpt-6.3-astra (medium) | 0 | ninguno | |
+| T3 | codex gpt-6.3-astra (medium) | 0 | tester → gemini-4-neon (medium) | 2 errores puntuales en tests corregidos antes del evaluador |
 
 ## Auditorías
 

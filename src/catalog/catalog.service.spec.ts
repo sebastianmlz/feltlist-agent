@@ -1558,4 +1558,525 @@ describe('CatalogService', () => {
       });
     });
   });
+
+  describe('clean version preference (allowExplicit)', () => {
+    const HUMBLE_EXPLICIT_PREVIEW =
+      'https://cdnt-preview.dzcdn.net/api/1/1/h/u/m/0/humble-explicit.mp3?hdnea=exp=1760000000~hmac=exp1';
+    const HUMBLE_CLEAN_PREVIEW =
+      'https://cdnt-preview.dzcdn.net/api/1/1/h/u/m/0/humble-clean.mp3?hdnea=exp=1760000000~hmac=cln1';
+    const STILL_DRE_EXPLICIT_PREVIEW =
+      'https://cdnt-preview.dzcdn.net/api/1/1/d/r/e/0/still-dre-explicit.mp3?hdnea=exp=1760000000~hmac=exp2';
+    const CLEAN_ITUNES_PREVIEW =
+      'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/11/22/33/mzaf_clean.plus.aac.p.m4a';
+    const EXPLICIT_ITUNES_PREVIEW =
+      'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/99/88/77/mzaf_explicit.plus.aac.p.m4a';
+
+    const humbleExplicit = createDeezerTrack({
+      deezerTrackId: 'humble-exp',
+      isrc: 'USUM71703085',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      album: 'DAMN.',
+      durationSec: 177,
+      rank: 980000,
+      explicit: true,
+      previewUrl: HUMBLE_EXPLICIT_PREVIEW,
+      coverUrl: DEEZER_COVER_URL,
+      externalUrl: 'https://www.deezer.com/track/humble-exp',
+    });
+    const humbleClean = createDeezerTrack({
+      deezerTrackId: 'humble-cln',
+      isrc: 'USUM71703086',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Clean)',
+      album: 'DAMN.',
+      durationSec: 177,
+      rank: 620000,
+      explicit: false,
+      previewUrl: HUMBLE_CLEAN_PREVIEW,
+      coverUrl: DEEZER_COVER_URL,
+      externalUrl: 'https://www.deezer.com/track/humble-cln',
+    });
+    const stillDreExplicit = createDeezerTrack({
+      deezerTrackId: 'dre-exp',
+      isrc: 'USIR19905121',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E.',
+      album: '2001',
+      durationSec: 270,
+      rank: 950000,
+      explicit: true,
+      previewUrl: STILL_DRE_EXPLICIT_PREVIEW,
+      coverUrl: DEEZER_COVER_URL,
+      externalUrl: 'https://www.deezer.com/track/dre-exp',
+    });
+    const stillDreClean = createDeezerTrack({
+      deezerTrackId: 'dre-cln',
+      isrc: 'USIR19905122',
+      artist: 'Dr. Dre & Snoop Dogg',
+      title: 'Still D.R.E. (Clean)',
+      album: '2001',
+      durationSec: 270,
+      rank: 420000,
+      explicit: false,
+      previewUrl: null,
+      coverUrl: DEEZER_COVER_URL,
+      externalUrl: 'https://www.deezer.com/track/dre-cln',
+    });
+
+    it('CA-1: prefers clean Deezer versions for HUMBLE. and Still D.R.E. when allowExplicit is false even if explicit has higher rank, better score, is first, or has previewUrl', async () => {
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(
+            query.title === 'HUMBLE.'
+              ? [humbleExplicit, humbleClean]
+              : [stillDreExplicit, stillDreClean],
+          ),
+        findFallback: () => Promise.resolve(null),
+      });
+
+      const result = await service.resolveBatch(
+        [
+          { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+          { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+        ],
+        { allowExplicit: false },
+      );
+
+      expect(result.tracks).toHaveLength(2);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: HUMBLE_CLEAN_PREVIEW,
+        previewSource: 'deezer',
+      });
+      expect(result.tracks[1]).toMatchObject({
+        deezerTrackId: 'dre-cln',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      expect(result.unresolved).toEqual([]);
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(findFallback).toHaveBeenCalledWith(
+        {
+          artist: 'Dr. Dre & Snoop Dogg',
+          title: 'Still D.R.E. (Clean)',
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        },
+        { allowExplicit: false },
+      );
+    });
+
+    it('CA-1: keeps the clean version during deduplication when duplicate proposals resolve to explicit and clean tracks with allowExplicit false', async () => {
+      const humbleCleanNoPreview = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: null,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(
+            query.title.includes('Clean') ? [humbleCleanNoPreview] : [humbleExplicit],
+          ),
+        findFallback: () => Promise.resolve(null),
+      });
+
+      const result = await service.resolveBatch(
+        [
+          { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+          { artist: 'Kendrick Lamar', title: 'HUMBLE. (Clean)' },
+        ],
+        { allowExplicit: false },
+      );
+
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(findFallback).toHaveBeenCalledWith(
+        {
+          artist: 'Kendrick Lamar',
+          title: 'HUMBLE. (Clean)',
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        },
+        { allowExplicit: false },
+      );
+    });
+
+    it('CA-1: enforces preferClean true over matchOptions.preferClean false while keeping other matchOptions fields when allowExplicit is false', async () => {
+      const collabOnly = createDeezerTrack({
+        deezerTrackId: 'collab-only',
+        isrc: 'USIR19905129',
+        artist: 'Dr. Dre & Snoop Dogg',
+        title: 'Still D.R.E. (Clean)',
+        explicit: false,
+        previewUrl: null,
+      });
+      const { service } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(query.title === 'HUMBLE.' ? [humbleExplicit, humbleClean] : [collabOnly]),
+      });
+
+      const result = await service.resolveBatch(
+        [
+          { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+          { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+        ],
+        {
+          allowExplicit: false,
+          matchOptions: { preferClean: false, minArtistScore: 0.95 },
+        },
+      );
+
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]?.deezerTrackId).toBe('humble-cln');
+      expect(result.tracks[0]?.explicit).toBe(false);
+      expect(result.unresolved).toEqual([
+        { proposal: { artist: 'Dr. Dre', title: 'Still D.R.E.' }, reason: 'no_match' },
+      ]);
+    });
+
+    it('CA-2: returns the explicit track with explicit=true when only explicit exists in Deezer and allowExplicit is false', async () => {
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([humbleExplicit]),
+      });
+
+      const result = await service.resolveBatch(
+        [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
+        { allowExplicit: false },
+      );
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-exp',
+        explicit: true,
+        previewUrl: HUMBLE_EXPLICIT_PREVIEW,
+        previewSource: 'deezer',
+      });
+      expect(result.unresolved).toEqual([]);
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+    });
+
+    it('CA-2: rejects clean karaoke, cover, and unrequested live variants and returns the legitimate explicit studio track when allowExplicit is false', async () => {
+      const cleanKaraoke = createDeezerTrack({
+        deezerTrackId: 'humble-karaoke',
+        title: 'HUMBLE. (Karaoke Version)',
+        artist: 'Kendrick Lamar',
+        explicit: false,
+      });
+      const cleanCover = createDeezerTrack({
+        deezerTrackId: 'humble-cover',
+        title: 'HUMBLE. (Piano Cover)',
+        artist: 'Kendrick Lamar',
+        explicit: false,
+      });
+      const cleanLive = createDeezerTrack({
+        deezerTrackId: 'humble-live',
+        title: 'HUMBLE. (Live)',
+        artist: 'Kendrick Lamar',
+        explicit: false,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanKaraoke, cleanCover, cleanLive, humbleExplicit]),
+      });
+
+      const result = await service.resolveBatch(
+        [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
+        { allowExplicit: false },
+      );
+
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-exp',
+        explicit: true,
+      });
+      expect(result.unresolved).toEqual([]);
+    });
+
+    it('CA-2: keeps explicit=true and refuses an explicit iTunes fallback when an explicit-only Deezer track lacks previewUrl and allowExplicit is false', async () => {
+      const explicitNoPreview = createDeezerTrack({
+        ...humbleExplicit,
+        previewUrl: null,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([explicitNoPreview]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE.',
+              explicit: true,
+              previewUrl: EXPLICIT_ITUNES_PREVIEW,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch(
+        [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
+        { allowExplicit: false },
+      );
+
+      expect(findFallback).toHaveBeenCalledWith(
+        {
+          artist: 'Kendrick Lamar',
+          title: 'HUMBLE.',
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        },
+        { allowExplicit: false },
+      );
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-exp',
+        explicit: true,
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it.each([
+      { label: 'allowExplicit omitted', baseOptions: {} },
+      { label: 'allowExplicit true', baseOptions: { allowExplicit: true } },
+    ])(
+      'CA-3: preserves explicit selection, deduplication, fallback application, and unwrapped itunesOptions when $label',
+      async ({ baseOptions }) => {
+        const cleanNoPreview = createDeezerTrack({ ...humbleClean, previewUrl: null });
+        const explicitNoPreview = createDeezerTrack({
+          ...stillDreExplicit,
+          previewUrl: null,
+        });
+        const itunesOptions: ItunesSearchOptions = { limit: 4, timeoutMs: 2500 };
+
+        const { service, findFallback } = createService({
+          searchTracks: (query) => {
+            if (query.title === 'HUMBLE.') return Promise.resolve([humbleExplicit, humbleClean]);
+            if (query.title === 'HUMBLE. (Clean)') return Promise.resolve([cleanNoPreview]);
+            return Promise.resolve([explicitNoPreview, stillDreClean]);
+          },
+          findFallback: () =>
+            Promise.resolve(
+              createItunesFallback({
+                artist: 'Dr. Dre',
+                title: 'Still D.R.E.',
+                explicit: true,
+                previewUrl: EXPLICIT_ITUNES_PREVIEW,
+              }),
+            ),
+        });
+
+        const withOptions = await service.resolveBatch(
+          [
+            { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+            { artist: 'Kendrick Lamar', title: 'HUMBLE. (Clean)' },
+            { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+          ],
+          { ...baseOptions, itunesOptions },
+        );
+
+        expect(withOptions.tracks).toHaveLength(2);
+        expect(withOptions.tracks[0]).toMatchObject({
+          deezerTrackId: 'humble-exp',
+          explicit: true,
+          previewSource: 'deezer',
+        });
+        expect(withOptions.tracks[1]).toMatchObject({
+          deezerTrackId: 'dre-exp',
+          explicit: true,
+          previewUrl: EXPLICIT_ITUNES_PREVIEW,
+          previewSource: 'itunes',
+        });
+        expect(withOptions.stats).toEqual({
+          proposedCount: 3,
+          resolvedCount: 2,
+          fallbackUsedCount: 1,
+          missingPreviewCount: 0,
+        });
+        expect(withOptions.attribution).toEqual({
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        });
+        expect(findFallback).toHaveBeenCalledTimes(1);
+        expect(findFallback.mock.calls[0]?.[1]).toBe(itunesOptions);
+
+        const { service: noOptsService, findFallback: noOptsFallback } = createService({
+          searchTracks: () => Promise.resolve([explicitNoPreview]),
+          findFallback: () => Promise.resolve(null),
+        });
+
+        await noOptsService.resolveBatch(
+          [{ artist: 'Dr. Dre', title: 'Still D.R.E.' }],
+          baseOptions,
+        );
+        expect(noOptsFallback).toHaveBeenCalledWith(
+          {
+            artist: 'Dr. Dre',
+            title: 'Still D.R.E.',
+            previewUrl: null,
+            coverUrl: DEEZER_COVER_URL,
+          },
+          undefined,
+        );
+      },
+    );
+
+    it('CA-4: forwards allowExplicit false while preserving other itunesOptions fields', async () => {
+      const itunesOptions: ItunesSearchOptions = {
+        limit: 4,
+        timeoutMs: 2500,
+        allowExplicit: true,
+      };
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([stillDreClean]),
+        findFallback: () => Promise.resolve(null),
+      });
+
+      await service.resolveBatch(
+        [{ artist: 'Dr. Dre', title: 'Still D.R.E.' }],
+        { allowExplicit: false, itunesOptions },
+      );
+
+      expect(findFallback).toHaveBeenCalledWith(
+        {
+          artist: 'Dr. Dre & Snoop Dogg',
+          title: 'Still D.R.E. (Clean)',
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        },
+        { limit: 4, timeoutMs: 2500, allowExplicit: false },
+      );
+    });
+
+    it('CA-4: defensively discards an explicit iTunes fallback result for both previewUrl and coverUrl when allowExplicit is false', async () => {
+      const cleanMissingPreview = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const cleanMissingCover = createDeezerTrack({
+        ...stillDreClean,
+        previewUrl: STILL_DRE_EXPLICIT_PREVIEW,
+        coverUrl: null,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(query.title === 'HUMBLE.' ? [cleanMissingPreview] : [cleanMissingCover]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              explicit: true,
+              previewUrl: EXPLICIT_ITUNES_PREVIEW,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch(
+        [
+          { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+          { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+        ],
+        { allowExplicit: false },
+      );
+
+      expect(findFallback).toHaveBeenCalledTimes(2);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.tracks[1]).toMatchObject({
+        deezerTrackId: 'dre-cln',
+        explicit: false,
+        previewUrl: STILL_DRE_EXPLICIT_PREVIEW,
+        previewSource: 'deezer',
+        coverUrl: null,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 2,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it.each([
+      { label: 'explicit=false', explicit: false },
+      { label: 'explicit=null', explicit: null },
+    ])(
+      'CA-4: applies iTunes fallback with $label when allowExplicit is false',
+      async ({ explicit }) => {
+        const cleanNoPreview = createDeezerTrack({
+          ...humbleClean,
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        });
+        const { service } = createService({
+          searchTracks: () => Promise.resolve([cleanNoPreview]),
+          findFallback: () =>
+            Promise.resolve(
+              createItunesFallback({
+                artist: 'Kendrick Lamar',
+                title: 'HUMBLE. (Clean)',
+                explicit,
+                previewUrl: CLEAN_ITUNES_PREVIEW,
+              }),
+            ),
+        });
+
+        const result = await service.resolveBatch(
+          [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
+          { allowExplicit: false },
+        );
+
+        expect(result.tracks[0]).toMatchObject({
+          deezerTrackId: 'humble-cln',
+          explicit: false,
+          previewUrl: CLEAN_ITUNES_PREVIEW,
+          previewSource: 'itunes',
+          coverUrl: DEEZER_COVER_URL,
+        });
+        expect(result.stats).toEqual({
+          proposedCount: 1,
+          resolvedCount: 1,
+          fallbackUsedCount: 1,
+          missingPreviewCount: 0,
+        });
+        expect(result.attribution).toEqual({
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        });
+      },
+    );
+  });
 });
