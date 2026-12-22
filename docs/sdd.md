@@ -13,18 +13,18 @@ Cada feature arranca con una spec escrita y aprobada; el código viene después 
 | **Tester** | Antigravity | **Helium High** | `Neon Medium` (si falla test o es E2E complejo) | Escribe tests en rojo (Vitest / Supertest) desde los criterios |
 | **Implementador** | Codex | **GPT-6.3 Astra Medium** | 1er rechazo: `Astra High` · 2do: Antigravity `Neon High` | Implementa y refactoriza sin modificar los tests |
 | **Evaluador** | Antigravity | **Neon High** | — | Revisa el diff con checks en verde contra spec y calidad; guarda aprendizajes en Engram |
-| **Auditor (solo lectura)** | Antigravity | **Sonnet 5.5 Medium** | Spec: Codex económico (`-s read-only`) · Rama: `Neon High` | 3er provider independiente en spec y rama final (no bloquea) |
+| **Auditor (solo lectura)** | Antigravity | **Sonnet 5.5 Low** (default) | `Medium` en features grandes/críticas · Fallback: Codex económico (spec) / `gemini-4-neon` High (rama) | 3er provider independiente al final de la rama (spec opcional, no bloquea) |
 
 **Por qué esta matriz es óptima y económica:**
 - El trabajo más intensivo en tokens (**Implementador**) corre en **Codex**, descargando la cuota de Google AI Pro y garantizando separación de providers frente a Planificador y Evaluador (Gemini).
-- **Sonnet 5.5** (vía Google AI Pro) se reserva para el **Auditor**, que corre solo 1–2 veces por feature en modo solo lectura (muy pocos tokens, máximo valor cross-provider).
+- **Sonnet 5.5** (vía Google AI Pro) se reserva para el **Auditor**, que por defecto corre **1 sola vez por feature** (en la rama final, `--effort low`) para cuidar la cuota semanal manteniendo valor cross-provider.
 - **Features chicas:** 2 a 4 tareas por feature, 2 a 4 archivos por tarea, para mantener contextos pequeños y costos bajos.
 
 ## Ciclo completo de una feature (`/flujo-sdd <NNN-feature> #issue`)
 
 1. **Planificación (si falta la spec):** Orquestador lanza al **Planificador** (`Neon High`) con el issue `#N`. Aplica `grilling` si hay dudas y entrega `specs/NNN-<feature>/{requirements,design,tasks,metricas}.md`.
-2. **Auditoría de la spec:** Orquestador lanza al **Auditor** (`Sonnet 5.5 Medium`, solo lectura) y guarda `.sdd/auditoria-spec.md`.
-3. **✋ Gate 1:** El usuario aprueba la spec + hallazgos de auditoría.
+2. **Auditoría de la spec (opcional):** Para ahorrar cuota se hace 1 sola auditoría al final. Si el usuario la pide, el Orquestador lanza al **Auditor** (`Sonnet 5.5 Low`, solo lectura) y guarda `.sdd/auditoria-spec.md`.
+3. **✋ Gate 1:** El usuario aprueba la spec (y selecciona hallazgos si hubo auditoría).
 4. **Rama y commit de spec:** Orquestador actualiza el checklist del issue `#N`, crea `feat/NNN-<slug>` y commitea `docs(<slug>): add the spec`.
 5. **1 Task Worker por tarea (`Helium Medium`):**
    - **Tester** (`Helium High`) → tests en rojo.
@@ -32,8 +32,8 @@ Cada feature arranca con una spec escrita y aprobada; el código viene después 
    - **Checks:** `pnpm lint`, `pnpm typecheck`, `pnpm test --reporter=dot`, `pnpm test:e2e`.
    - **Evaluador** (`Neon High`) → aprueba o rechaza; guarda aprendizajes en Engram si aplica.
    - **Commit atómico:** `feat(<slug>): Tn <descripción> [CA-x]` + actualiza checklist del issue.
-6. **Auditoría de la rama:** **Auditor** sobre `git diff main...HEAD` → `.sdd/auditoria-rama.md`.
-7. **✋ Gate 2 y PR:** Usuario decide qué hallazgos tomar; Orquestador hace `git push`, abre el PR (`Closes #N`), espera CI verde y entrega el PR para merge (`--merge`).
+6. **Auditoría de la rama:** **Auditor** (`Sonnet 5.5 Low`, o `Medium` en features grandes/críticas) sobre `git diff main...HEAD` → `.sdd/auditoria-rama.md`. Cada hallazgo y observación incluye `como esta` + `propuesta`.
+7. **✋ Gate 2 y PR:** El usuario selecciona qué hallazgos/observaciones tomar (con preguntas interactivas); Orquestador hace `git push`, abre el PR (`Closes #N`), espera CI verde y entrega el PR para merge (`--merge`).
 
 ## Skills y MCPs (específicos de backend)
 
