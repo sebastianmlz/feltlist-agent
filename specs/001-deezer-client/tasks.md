@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Tipos de dominio, `DeezerClientError` y parser Zod de respuestas Deezer**
+- [x] **T1 — Tipos de dominio, `DeezerClientError` y parser Zod de respuestas Deezer**
   - `cubre:` CA-2, CA-3, CA-4
   - `archivos:` `src/catalog/deezer.types.ts`, `src/catalog/deezer.schema.ts`, `src/catalog/deezer.schema.spec.ts`
   - `complejidad:` baja
