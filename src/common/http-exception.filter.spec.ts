@@ -2,9 +2,11 @@ import {
   type ArgumentsHost,
   BadRequestException,
   HttpStatus,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppConfigService } from '@/config';
 import { DomainException } from './errors';
 import { HttpExceptionFilter } from './http-exception.filter';
 import { REQUEST_ID_HEADER } from './request-id.middleware';
@@ -24,9 +26,17 @@ function createMockHost(requestId?: string) {
   return { host, setHeader, status, json };
 }
 
+function createFilter(isProduction = false) {
+  return new HttpExceptionFilter({ isProduction } as AppConfigService);
+}
+
 describe('HttpExceptionFilter', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('maps DomainException preserving code, status, message and details', () => {
-    const filter = new HttpExceptionFilter();
+    const filter = createFilter();
     const { host, setHeader, status, json } = createMockHost('req-123');
 
     filter.catch(
@@ -52,7 +62,7 @@ describe('HttpExceptionFilter', () => {
   });
 
   it('maps NestJS BadRequestException array messages to VALIDATION_ERROR with details', () => {
-    const filter = new HttpExceptionFilter();
+    const filter = createFilter();
     const { host, status, json } = createMockHost('req-val');
 
     filter.catch(new BadRequestException(['prompt must not be empty']), host);
@@ -69,7 +79,7 @@ describe('HttpExceptionFilter', () => {
   });
 
   it('maps NotFoundException to NOT_FOUND', () => {
-    const filter = new HttpExceptionFilter();
+    const filter = createFilter();
     const { host, status, json } = createMockHost('req-404');
 
     filter.catch(new NotFoundException('Route not found'), host);
@@ -85,7 +95,7 @@ describe('HttpExceptionFilter', () => {
   });
 
   it('masks unexpected errors as generic INTERNAL_ERROR without leaking internals', () => {
-    const filter = new HttpExceptionFilter();
+    const filter = createFilter();
     const { host, status, json } = createMockHost('req-500');
 
     filter.catch(new Error('Sensitive DB connection string leaked'), host);
@@ -98,5 +108,21 @@ describe('HttpExceptionFilter', () => {
         requestId: 'req-500',
       },
     });
+  });
+
+  it.each([
+    { env: 'outside production', isProduction: false },
+    { env: 'in production', isProduction: true },
+  ])('logs unexpected errors with the right stack policy $env', ({ isProduction }) => {
+    const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const { host, json } = createMockHost('req-stack');
+    const error = new Error('boom');
+
+    createFilter(isProduction).catch(error, host);
+
+    const entry = JSON.parse(String(logError.mock.calls[0]?.[0])) as Record<string, unknown>;
+    expect(entry).toMatchObject({ requestId: 'req-stack', status: 500, error: 'boom' });
+    expect(entry.stack).toBe(isProduction ? undefined : error.stack);
+    expect(JSON.stringify(json.mock.calls)).not.toContain('boom');
   });
 });
