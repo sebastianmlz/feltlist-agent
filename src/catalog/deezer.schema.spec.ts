@@ -256,6 +256,7 @@ describe('parseDeezerSearchResponse', () => {
       data: [
         createRawTrack({ id: 10, title: 'Valid First' }),
         createRawTrack({ id: 0, title: 'Invalid Zero Id' }),
+        createRawTrack({ id: '0', title: 'Invalid Zero String Id' }),
         createRawTrack({ id: 'abc', title: 'Invalid Alpha Id' }),
         createRawTrack({ id: 11, title: '   ' }),
         createRawTrack({ id: 12, artist: {} }),

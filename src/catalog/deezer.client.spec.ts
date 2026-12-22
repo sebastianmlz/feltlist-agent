@@ -327,6 +327,49 @@ describe('DeezerClient', () => {
     expect(deezerError.cause).toBe(transportError);
   });
 
+  it('CA-3: throws TIMEOUT when abort fires while reading response.json()', async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const abortError = new DOMException('The operation was aborted', 'AbortError');
+    let capturedSignal: AbortSignal | null | undefined;
+    const fetchFn = vi.fn<FetchLike>((_input, init) => {
+      capturedSignal = init?.signal;
+      const response = createJsonResponse({ data: [] });
+      vi.spyOn(response, 'json').mockImplementation(
+        () =>
+          new Promise<unknown>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (signal?.aborted) {
+              reject(abortError);
+              return;
+            }
+            signal?.addEventListener('abort', () => reject(abortError), { once: true });
+          }),
+      );
+      return Promise.resolve(response);
+    });
+    const client = new DeezerClient(createConfig(1200), fetchFn);
+
+    const errorPromise = captureRejectedError(
+      client.searchTracks({ artist: 'Daft Punk', title: 'One More Time' }),
+    );
+
+    await vi.advanceTimersByTimeAsync(1199);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const error = await errorPromise;
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(error).toBeInstanceOf(DeezerClientError);
+    const deezerError = error as DeezerClientError;
+    expect(deezerError.reason).toBe('TIMEOUT');
+    expect(deezerError.cause).toBe(abortError);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('CA-3: throws NETWORK_ERROR with cause on non-abort fetch rejection without retrying', async () => {
     const networkFailure = new TypeError('fetch failed');
     const fetchFn = vi.fn<FetchLike>().mockRejectedValue(networkFailure);
@@ -474,6 +517,33 @@ describe('DeezerClient', () => {
     await defaultBaseClient.searchTracks({ artist: 'Daft Punk', title: 'Discovery' });
     expect(getFirstFetchCall(defaultBaseFetch).url.origin).toBe(DEEZER_DEFAULT_BASE_URL);
     await defaultBaseModule.close();
+  });
+
+  it('CA-4: falls back to globalThis.fetch when DEEZER_FETCH_TOKEN is omitted', async () => {
+    const globalFetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(createJsonResponse({ data: [createRawTrack()] }));
+    const moduleRef = await Test.createTestingModule({
+      providers: [DeezerClient, { provide: AppConfigService, useValue: createConfig(3000) }],
+    }).compile();
+
+    try {
+      const client = moduleRef.get(DeezerClient);
+      const tracks = await client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' });
+
+      expect(tracks).toHaveLength(1);
+      expect(globalFetchSpy).toHaveBeenCalledTimes(1);
+      const call = globalFetchSpy.mock.calls[0];
+      if (!call) {
+        throw new Error('Expected globalThis.fetch to have been called');
+      }
+      const calledUrl = call[0] instanceof Request ? new URL(call[0].url) : new URL(String(call[0]));
+      expect(`${calledUrl.origin}${calledUrl.pathname}`).toBe(`${DEEZER_DEFAULT_BASE_URL}/search`);
+      expect(calledUrl.searchParams.get('q')).toBe('Daft Punk Discovery');
+      expect(calledUrl.searchParams.get('limit')).toBe(String(DEEZER_DEFAULT_SEARCH_LIMIT));
+    } finally {
+      await moduleRef.close();
+    }
   });
 
   it('CA-4: re-exports public catalog API from src/catalog/index.ts', () => {

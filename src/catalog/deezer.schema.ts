@@ -27,7 +27,7 @@ const requiredText = z.string().trim().min(1);
 const nonnegativeInteger = z.number().int().nonnegative();
 
 const deezerRawTrackSchema = z.object({
-  id: z.union([z.number().int().positive(), z.string().regex(/^\d+$/)]),
+  id: z.union([z.number().int().positive(), z.string().regex(/^0*[1-9]\d*$/)]),
   isrc: z.string().trim().nullish(),
   title: requiredText,
   artist: z.object({ name: requiredText }),
