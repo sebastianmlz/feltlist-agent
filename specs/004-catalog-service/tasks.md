@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Tipos del servicio de catálogo y ejecutor de concurrencia acotada**
+- [x] **T1 — Tipos del servicio de catálogo y ejecutor de concurrencia acotada**
   - `cubre:` CA-1, CA-4, CA-5
   - `archivos:` `src/catalog/catalog.types.ts`, `src/catalog/concurrency.ts`, `src/catalog/concurrency.spec.ts`
   - `complejidad:` baja

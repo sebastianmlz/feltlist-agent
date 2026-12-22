@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
-| T1 | pendiente | 0 | ninguno | |
+| T1 | codex gpt-6.3-astra (medium) | 0 | ninguno | aprobado en 1er intento; observaciones: ninguna |
 | T2 | pendiente | 0 | ninguno | |
 | T3 | pendiente | 0 | ninguno | |
 
