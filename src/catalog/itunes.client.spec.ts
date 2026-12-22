@@ -623,8 +623,7 @@ describe('ItunesClient', () => {
         trackId: 3010,
         artistName: 'Bob Marley',
         trackName: 'Three Little Birds',
-        previewUrl:
-          'https://video-ssl.mzstatic.com/itunes-assets/Video115/v4/aa/bb/cc/sample.m4v',
+        previewUrl: 'https://video-ssl.mzstatic.com/itunes-assets/Video115/v4/aa/bb/cc/sample.m4v',
       });
       const matchWithPreview = createRawItunesSong({
         trackId: 3011,
@@ -1155,7 +1154,9 @@ describe('ItunesClient', () => {
       const futureClock = createFakeClock(futureBase);
       const futureFetch = vi
         .fn<FetchLike>()
-        .mockResolvedValueOnce(createRateLimitedResponse(new Date(futureBase + 25_000).toUTCString()))
+        .mockResolvedValueOnce(
+          createRateLimitedResponse(new Date(futureBase + 25_000).toUTCString()),
+        )
         .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
       const futureClient = new ItunesClient(
         createConfig(),
@@ -1441,7 +1442,9 @@ describe('ItunesClient', () => {
         }
         const calledUrl =
           call[0] instanceof Request ? new URL(call[0].url) : new URL(String(call[0]));
-        expect(`${calledUrl.origin}${calledUrl.pathname}`).toBe(`${ITUNES_DEFAULT_BASE_URL}/search`);
+        expect(`${calledUrl.origin}${calledUrl.pathname}`).toBe(
+          `${ITUNES_DEFAULT_BASE_URL}/search`,
+        );
         expect(calledUrl.searchParams.get('term')).toBe('Bob Marley Three Little Birds');
         expect(calledUrl.searchParams.get('media')).toBe('music');
         expect(calledUrl.searchParams.get('entity')).toBe('song');
