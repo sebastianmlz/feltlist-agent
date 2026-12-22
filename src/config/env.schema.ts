@@ -7,7 +7,7 @@ const envSchema = z
     NODE_ENV: z.enum(NODE_ENVS).default('development'),
     PORT: z.coerce.number().int().min(1).max(65535).default(3001),
     GEMINI_API_KEY: z.string().trim().default(''),
-    GEMINI_MODEL: z.string().trim().min(1).default('gemini-2.5-flash'),
+    GEMINI_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
     CORS_ORIGINS: z
       .string()
       .default('http://localhost:3000')
