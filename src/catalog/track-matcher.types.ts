@@ -1,0 +1,78 @@
+export const DEFAULT_MIN_MATCH_SCORE = 0.75;
+export const DEFAULT_MIN_ARTIST_SCORE = 0.5;
+export const DEFAULT_MIN_TITLE_SCORE = 0.55;
+
+export const JUNK_VARIANT_TAGS = ['karaoke', 'tribute', 'cover', 'lullaby', 'eight_bit'] as const;
+
+export type JunkVariantTag = (typeof JUNK_VARIANT_TAGS)[number];
+
+export const CONDITIONAL_VARIANT_TAGS = [
+  'live',
+  'acoustic',
+  'remix',
+  'instrumental',
+  'sped_up',
+  'slowed',
+] as const;
+
+export type ConditionalVariantTag = (typeof CONDITIONAL_VARIANT_TAGS)[number];
+export type TrackVariantTag = JunkVariantTag | ConditionalVariantTag;
+
+export interface ExtractedTrackVariants {
+  junk: readonly JunkVariantTag[];
+  conditional: readonly ConditionalVariantTag[];
+}
+
+export interface TrackProposal {
+  artist: string;
+  title: string;
+}
+
+export interface TrackMatchCandidate {
+  artist: string;
+  title: string;
+  album?: string;
+  durationSec?: number;
+  rank?: number;
+  popularityRank?: number;
+  previewUrl?: string | null;
+  coverUrl?: string | null;
+  isrc?: string | null;
+}
+
+export interface TrackMatchOptions {
+  /** Umbral mínimo de puntuación combinada [0..1] (default: 0.75). */
+  minScore?: number;
+  /** Piso mínimo de similitud de artista [0..1] (default: 0.5). */
+  minArtistScore?: number;
+  /** Piso mínimo de similitud de título [0..1] (default: 0.55). */
+  minTitleScore?: number;
+}
+
+export interface TrackScoreBreakdown {
+  artistScore: number;
+  titleScore: number;
+  penalty: number;
+  score: number;
+  matched: boolean;
+  junkVariants: readonly JunkVariantTag[];
+  unexpectedVariants: readonly ConditionalVariantTag[];
+  missingRequestedVariants: readonly ConditionalVariantTag[];
+}
+
+export interface TrackMatchResult<T extends TrackMatchCandidate> {
+  candidate: T;
+  index: number;
+  breakdown: TrackScoreBreakdown;
+}
+
+export interface DeduplicableTrack {
+  isrc: string | null;
+  artist: string;
+  title: string;
+  album?: string;
+  rank?: number;
+  popularityRank?: number;
+  previewUrl?: string | null;
+  coverUrl?: string | null;
+}

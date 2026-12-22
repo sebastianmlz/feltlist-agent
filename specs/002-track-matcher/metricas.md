@@ -19,3 +19,4 @@
 
 | Tarea | Observación | ¿Se tomó? |
 | --- | --- | :-: |
+| T1 | En `src/catalog/track-normalizer.ts`, `EDITION` solo contempla `(?:\d{4} )?remaster(?:ed)?(?: \d{4})?`; propuesta: tolerar modificadores opcionales como `digital`, `version` o `edition`. | no |

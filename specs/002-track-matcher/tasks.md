@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Tipos del matcher, normalización de texto/ISRC y detección de variantes**
+- [x] **T1 — Tipos del matcher, normalización de texto/ISRC y detección de variantes**
   - `cubre:` CA-1, CA-4
   - `archivos:` `src/catalog/track-matcher.types.ts`, `src/catalog/track-normalizer.ts`, `src/catalog/track-normalizer.spec.ts`
   - `complejidad:` baja
