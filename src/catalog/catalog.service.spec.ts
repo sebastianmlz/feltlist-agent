@@ -1747,10 +1747,9 @@ describe('CatalogService', () => {
         searchTracks: () => Promise.resolve([humbleExplicit]),
       });
 
-      const result = await service.resolveBatch(
-        [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
-        { allowExplicit: false },
-      );
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
 
       expect(findFallback).not.toHaveBeenCalled();
       expect(result.tracks).toHaveLength(1);
@@ -1792,10 +1791,9 @@ describe('CatalogService', () => {
         searchTracks: () => Promise.resolve([cleanKaraoke, cleanCover, cleanLive, humbleExplicit]),
       });
 
-      const result = await service.resolveBatch(
-        [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
-        { allowExplicit: false },
-      );
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
 
       expect(result.tracks).toHaveLength(1);
       expect(result.tracks[0]).toMatchObject({
@@ -1823,10 +1821,9 @@ describe('CatalogService', () => {
           ),
       });
 
-      const result = await service.resolveBatch(
-        [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
-        { allowExplicit: false },
-      );
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
 
       expect(findFallback).toHaveBeenCalledWith(
         {
@@ -1953,10 +1950,10 @@ describe('CatalogService', () => {
         findFallback: () => Promise.resolve(null),
       });
 
-      await service.resolveBatch(
-        [{ artist: 'Dr. Dre', title: 'Still D.R.E.' }],
-        { allowExplicit: false, itunesOptions },
-      );
+      await service.resolveBatch([{ artist: 'Dr. Dre', title: 'Still D.R.E.' }], {
+        allowExplicit: false,
+        itunesOptions,
+      });
 
       expect(findFallback).toHaveBeenCalledWith(
         {

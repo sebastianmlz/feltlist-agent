@@ -1076,40 +1076,37 @@ describe('ItunesClient', () => {
     it.each([
       { label: 'allowExplicit omitted', options: undefined },
       { label: 'allowExplicit: true', options: { allowExplicit: true } },
-    ])(
-      'CA-3: keeps selecting an earlier explicit candidate when $label',
-      async ({ options }) => {
-        const explicitSong = createRawItunesSong({
-          trackId: 5050,
-          artistName: 'Kendrick Lamar',
-          trackName: 'HUMBLE.',
-          collectionName: 'DAMN.',
-          previewUrl: EXPLICIT_PREVIEW_M4A,
-          trackExplicitness: 'explicit',
-        });
-        const cleanSong = createRawItunesSong({
-          trackId: 5051,
-          artistName: 'Kendrick Lamar',
-          trackName: 'HUMBLE. (Clean)',
-          collectionName: 'DAMN.',
-          previewUrl: CLEAN_PREVIEW_M4A,
-          trackExplicitness: 'cleaned',
-        });
-        const fetchFn = vi
-          .fn<FetchLike>()
-          .mockResolvedValue(createItunesResponse([explicitSong, cleanSong]));
-        const client = new ItunesClient(createConfig(), fetchFn);
+    ])('CA-3: keeps selecting an earlier explicit candidate when $label', async ({ options }) => {
+      const explicitSong = createRawItunesSong({
+        trackId: 5050,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE.',
+        collectionName: 'DAMN.',
+        previewUrl: EXPLICIT_PREVIEW_M4A,
+        trackExplicitness: 'explicit',
+      });
+      const cleanSong = createRawItunesSong({
+        trackId: 5051,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE. (Clean)',
+        collectionName: 'DAMN.',
+        previewUrl: CLEAN_PREVIEW_M4A,
+        trackExplicitness: 'cleaned',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([explicitSong, cleanSong]));
+      const client = new ItunesClient(createConfig(), fetchFn);
 
-        const result = await client.findFallback(
-          { artist: 'Kendrick Lamar', title: 'HUMBLE.', previewUrl: null, coverUrl: null },
-          options,
-        );
+      const result = await client.findFallback(
+        { artist: 'Kendrick Lamar', title: 'HUMBLE.', previewUrl: null, coverUrl: null },
+        options,
+      );
 
-        expect(result?.itunesTrackId).toBe('5050');
-        expect(result?.explicit).toBe(true);
-        expect(result?.previewUrl).toBe(EXPLICIT_PREVIEW_M4A);
-      },
-    );
+      expect(result?.itunesTrackId).toBe('5050');
+      expect(result?.explicit).toBe(true);
+      expect(result?.previewUrl).toBe(EXPLICIT_PREVIEW_M4A);
+    });
 
     it.each([
       { label: 'allowExplicit omitted', options: undefined },
