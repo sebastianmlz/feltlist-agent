@@ -12,6 +12,7 @@ const ENV_FILE = /(^|[\\/\s"'`=:(,;|&<>])\.env(?!\.example\b)(\.|\b|$)/i;
 const WRITE_TOOLS = new Set(["write_file", "edit_file"]);
 const GIT_MUTATING = /\bgit\s+(commit|push|switch|checkout|reset|rebase|merge|branch\s+-[dDmM])\b/i;
 
+const PLANNER_COMMAND = /^(gh issue view\b|orca orchestration )/i;
 const READ_ONLY_COMMAND =
   /^(git (diff|log|show|status|rev-parse|branch|ls-files|grep)\b|orca orchestration |(cat|type|head|tail|wc|ls|dir|rg|grep|findstr|sort|uniq|sed -n)\b)/i;
 const EVALUATOR_COMMAND =
@@ -28,11 +29,13 @@ const ENGRAM_EVALUATOR_TOOLS = new Set([...ENGRAM_READ_TOOLS, "mem_save"]);
 
 const ROLES = {
   planificador: {
-    tools: new Set(["read_file", "write_file", "edit_file", "call_mcp_tool"]),
+    tools: new Set(["run_command", "read_file", "write_file", "edit_file", "call_mcp_tool"]),
     mcpServers: new Set(["context7", "engram"]),
     engramTools: ENGRAM_READ_TOOLS,
     canWritePath: (p) => /(^|\/)specs\//i.test(normalizePath(p)),
     writeDenyMsg: "El planificador solo puede escribir dentro de specs/.",
+    commandRegex: PLANNER_COMMAND,
+    commandDenyMsg: "El planificador solo puede ejecutar gh issue view y orca orchestration.",
   },
   tester: {
     tools: new Set(["run_command", "manage_task", "read_file", "write_file", "edit_file"]),
@@ -90,10 +93,51 @@ function strings(value) {
   return [];
 }
 
+function stripQuotedContent(command) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    const next = command[i + 1];
+    if (quote === "'") {
+      if (ch === "'" && next === "'") {
+        out += "  ";
+        i += 1;
+      } else if (ch === "'") {
+        quote = null;
+        out += ch;
+      } else {
+        out += " ";
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && next) {
+        out += "  ";
+        i += 1;
+      } else if (ch === "`" || (ch === "$" && next === "(")) {
+        return null;
+      } else if (ch === '"') {
+        quote = null;
+        out += ch;
+      } else {
+        out += " ";
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    }
+    out += ch;
+  }
+  return quote === null ? out : null;
+}
+
 function matchesAllowedCommands(commandLine, regex) {
   const command = commandLine.replace(/\s2>(&1|nul|\/dev\/null)/gi, "");
-  if (/>/.test(command)) return false;
-  return command
+  const unquoted = stripQuotedContent(command);
+  if (unquoted === null || />/.test(unquoted)) return false;
+  return unquoted
     .split(/&&|\|\||[;|]/)
     .map((part) => part.trim())
     .filter(Boolean)
