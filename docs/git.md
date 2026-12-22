@@ -35,7 +35,7 @@ Sin `Co-Authored-By` de ningún agente.
 ## PRs
 
 1. `git push -u origin <rama>` y `gh pr create` con título estilo commit, resumen, link a la spec, criterios cubiertos, cómo se probó y `Closes #N`.
-2. El CI (`lint`, `typecheck`, `test`, `test:e2e`, `build`) debe estar en verde.
+2. El CI (`lint`, `typecheck`, `test`, `test:e2e`, `build`) debe estar en verde. Excepción: en PRs de solo documentación (`*.md`, `docs/`, `specs/`, plantillas de issues) el CI no corre, así que no hay checks que esperar.
 3. Revisa el diff tú antes de mergear.
 4. Mergear con **Create a merge commit** (nunca squash) para conservar los commits atómicos por tarea en `main`.
 5. Limpieza local tras mergear: `git switch main && git pull --ff-only && git fetch --prune && git branch -d <rama>`.

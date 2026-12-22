@@ -1,10 +1,21 @@
 name: CI
 
 on:
+  # Skipped when every changed file is documentation. Keep both lists in sync.
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'specs/**'
+      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'specs/**'
+      - '.github/ISSUE_TEMPLATE/**'
 
 permissions:
   contents: read
