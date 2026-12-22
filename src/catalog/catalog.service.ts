@@ -15,7 +15,7 @@ import { DeezerClient } from './deezer.client';
 import { DeezerClientError, type DeezerTrack } from './deezer.types';
 import { ItunesClient } from './itunes.client';
 import { needsItunesFallback, type ItunesFallbackResult } from './itunes.types';
-import { deduplicateTracks, selectBestTrackMatch } from './track-matcher';
+import { deduplicateTracks, filterRequestedVersion, selectBestTrackMatch } from './track-matcher';
 import type { TrackMatchResult } from './track-matcher.types';
 
 function normalizeUrl(url: string | null | undefined): string | null {
@@ -126,7 +126,11 @@ export class CatalogService {
     if (!candidates.length) return { proposal, reason: 'not_found' };
     let match: TrackMatchResult<DeezerTrack> | null = null;
     try {
-      match = selectBestTrackMatch(query, candidates, options.matchOptions);
+      match = selectBestTrackMatch(
+        query,
+        filterRequestedVersion(query, candidates),
+        options.matchOptions,
+      );
     } catch (error) {
       this.logger.warn(`Track matching failed for ${artist} - ${title}: ${String(error)}`);
     }

@@ -116,6 +116,26 @@ describe('Spanish and Portuguese variants', () => {
     },
   );
 
+  it.each([
+    ['Crimen', 'Crimen En Vivo en Monterrey'],
+    ['Ojos Así', 'Ojos Así En Vivo'],
+    ['Entre dos tierras', 'Entre dos tierras (Directo)'],
+    ['19 Días y 500 Noches', '19 Días y 500 Noches En Directo'],
+    ['En la Ciudad de la Furia', 'En la Ciudad de la Furia MTV Unplugged'],
+  ])('CA-1: recognizes the live version of %s in %s', (studio, live) => {
+    expect(extractTrackVariants({ title: live }).conditional).toEqual(['live']);
+    expect(normalizeTitle(live)).toBe(normalizeTitle(studio));
+    expect(matches(['Artist', `${studio} (En Vivo)`, 'Artist', live])).toBe(true);
+    expect(matches(['Artist', studio, 'Artist', live])).toBe(false);
+  });
+
+  it.each(['En Vivo', 'Directo', 'Directo al Corazón', 'Vivo en Directo Contigo', 'Long Live'])(
+    'CA-1: does not treat the song name %s as live',
+    (title) => {
+      expect(extractTrackVariants({ title }).conditional).toEqual([]);
+    },
+  );
+
   it('CA-1: treats (Acústico) and (Versión Acústica) as acoustic', () => {
     expect(extractTrackVariants({ title: 'Flaca (Acústico)' }).conditional).toEqual(['acoustic']);
     expect(extractTrackVariants({ title: 'Flaca - Versión Acústica' }).conditional).toEqual([

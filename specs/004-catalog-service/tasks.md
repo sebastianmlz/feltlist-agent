@@ -28,3 +28,9 @@
   - `archivos:` `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`, `src/catalog/catalog.module.spec.ts`
   - `complejidad:` baja
   - Qué cambia y por qué: (H1) En `searchDeezer`, capturar únicamente `DeezerClientError` como `deezer_error` (re-lanzar errores inesperados para no enmascarar bugs con `503 CATALOG_UNAVAILABLE`). (H2) Envolver `selectBestTrackMatch` dentro de `try/catch` por propuesta para que un fallo puntual registre `Logger.warn` y pase a `unresolved` (`'no_match'`) sin abortar el lote. (H3) Validar `typeof proposal.artist === 'string'` y `typeof proposal.title === 'string'` antes de `.trim()`. (O1) Incluir `error.reason` en `Logger.warn` cuando sea `DeezerClientError`. (O2) Normalizar `previewUrl` y `coverUrl` con `trim() || null` en `searchDeezer` y `completeTrack`. (O3) Eliminar la opción sin uso `maxRequestsPerWindow` de `createOfflineFetchModule` en `catalog.module.spec.ts`. Añadir tests unitarios tanto para los nuevos casos de error/validación como para los casos válidos que deben seguir pasando.
+
+- [x] **T5 — Corrección posterior al merge: versión pedida y búsqueda en iTunes (#62)**
+  - `cubre:` CA-2, CA-3, CA-4
+  - `archivos:` `src/catalog/catalog.service.ts`, `src/catalog/itunes.client.ts`, `src/catalog/track-matcher.ts`, `src/catalog/track-normalizer.ts` y sus specs
+  - `complejidad:` media
+  - Qué cambia y por qué: (1) Pedir `En Vivo`/`Remix` podía devolver la versión de estudio y, si el lote ya la tenía, la propuesta desaparecía al deduplicar; ahora queda como `no_match`. (2) El normalizador reconoce `Crimen En Vivo en Monterrey`, `... En Directo`, `... MTV Unplugged` sin delimitar y `(Directo)`, para no rechazar versiones en vivo auténticas. (3) iTunes se busca sin etiquetas de remaster o edición (`buildSearchTitle`). Límite conocido: `Live` o `Directo` sueltos al final del título no se reconocen, porque también forman parte de nombres de canciones (`Long Live`).

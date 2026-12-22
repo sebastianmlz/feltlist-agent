@@ -796,6 +796,27 @@ describe('ItunesClient', () => {
     });
   });
 
+  describe('search term without edition labels (T5)', () => {
+    it.each([
+      ['De Música Ligera Remasterizado 2007', 'De Música Ligera'],
+      ['Here Comes The Sun (Remastered 2009)', 'Here Comes The Sun'],
+      ['Heroes - 2017 Remaster', 'Heroes'],
+      ['Heroes - Remastered 2017', 'Heroes'],
+      ['De Música Ligera (En Vivo)', 'De Música Ligera (En Vivo)'],
+      ['Levitating (Remix)', 'Levitating (Remix)'],
+      ['Stay (With Me)', 'Stay (With Me)'],
+      ['Song 2 - Part 1', 'Song 2 - Part 1'],
+      ['Remastered 2009', 'Remastered 2009'],
+    ])('CA-1: searches %s as %s', async (title, expected) => {
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      await client.findFallback({ artist: 'Artist', title });
+
+      expect(getFirstFetchCall(fetchFn).url.searchParams.get('term')).toBe(`Artist ${expected}`);
+    });
+  });
+
   describe('silent degradation on external failures', () => {
     it('CA-4: warns and returns null without retrying on HTTP 429', async () => {
       const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);

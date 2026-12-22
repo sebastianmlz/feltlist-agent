@@ -195,7 +195,7 @@ Contrato de comportamiento de `resolveBatch`:
    - Llama `this.deezerClient.searchTracks({ artist, title }, options?.deezerOptions)`.
    - Ante error (ej. `DeezerClientError`): registra `this.logger.warn(...)` con artista, título y motivo/mensaje, y marca la propuesta como `unresolved` (`'deezer_error'`).
    - Ante `candidates.length === 0`: marca como `unresolved` (`'not_found'`).
-   - Ejecuta `selectBestTrackMatch({ artist, title }, candidates, options?.matchOptions)`. Si retorna `null`, marca como `unresolved` (`'no_match'`).
+   - Descarta con `filterRequestedVersion` los candidatos sin la variante condicional pedida (el matcher de `002` solo les resta `0.10`) y ejecuta `selectBestTrackMatch({ artist, title }, ..., options?.matchOptions)` sobre el resto. Si retorna `null`, marca como `unresolved` (`'no_match'`).
    - Si hay match, proyecta `DeezerTrack` a un registro con `popularityRank: candidate.rank`, `previewSource: candidate.previewUrl?.trim() ? 'deezer' : 'none'` y `reason` solo si vino definido en la propuesta.
 5. Si el 100% de las propuestas válidas falló con error de Deezer (`deezerErrorCount === validProposals.length`), lanza `new DomainException('CATALOG_UNAVAILABLE', 'Music catalog provider (Deezer) is currently unavailable', HttpStatus.SERVICE_UNAVAILABLE, { attemptedCount: validProposals.length, failedCount: deezerErrorCount })`.
 6. Reconstruye `unresolved` respetando el orden original de `proposals`.

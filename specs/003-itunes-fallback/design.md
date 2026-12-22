@@ -173,10 +173,10 @@ Contrato de comportamiento de `findFallback`:
    - Elimina de la ventana deslizante los timestamps `<= now - windowMs`.
    - Si `timestamps.length >= maxRequestsPerWindow` → `logger.warn(...)` y retorna `null`.
    - Registra `timestamps.push(now)` sincrónicamente antes del `await fetchFn(...)`.
-4. Construye `GET <baseUrl sin '/' final>/search` con `URLSearchParams({ term: `${artist} ${title}`, media: 'music', entity: 'song', limit: String(limit) })` y ejecuta una única solicitud con `AbortController` (`options?.timeoutMs` o `config.httpTimeoutMs`), limpiando el timer siempre en `finally`.
+4. Construye `GET <baseUrl sin '/' final>/search` con `URLSearchParams({ term: `${artist} ${buildSearchTitle(title)}`, media: 'music', entity: 'song', limit: String(limit) })` y ejecuta una única solicitud con `AbortController` (`options?.timeoutMs` o `config.httpTimeoutMs`), limpiando el timer siempre en `finally`.
 5. Ante `response.status === 429`: calcula el cooldown desde `Retry-After` (segundos o HTTP-date acotado a `[1_000, 300_000]` ms; default `defaultCooldownMs`), actualiza `cooldownUntil`, llama `logger.warn(...)` y retorna `null`.
 6. Ante `!response.ok`, error de `response.json()`, timeout/abort, error de red o `parseItunesSearchResponse(payload) === null`: llama `logger.warn(...)` y retorna `null` sin lanzar.
-7. Descarta los candidatos cuyo `scoreTrackCandidate(...).missingRequestedVariants` no esté vacío: la grabación ya está elegida y otra versión no puede prestarle su preview ni su portada. El matcher de `002` no cambia (allí la variante ausente solo resta `0.10`).
+7. Descarta con `filterRequestedVersion` los candidatos sin la variante pedida: la grabación ya está elegida y otra versión no puede prestarle su preview ni su portada. El matcher de `002` no cambia (allí la variante ausente solo resta `0.10`).
 8. Si falta `previewUrl`, ejecuta `selectBestTrackMatch` sobre los candidatos con `previewUrl`. Si no hay match (o no faltaba) y falta `coverUrl`, lo ejecuta sobre los candidatos con `coverUrl`. Ambas pasadas usan `options?.matchOptions`. Si no hay match, retorna `null`; si hay match, devuelve `ItunesFallbackResult` con los campos del candidato ganador.
 
 ### Códigos de error

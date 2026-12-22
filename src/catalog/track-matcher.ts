@@ -183,6 +183,18 @@ export function scoreTrackCandidate(
   };
 }
 
+/** Descarta otras grabaciones: un estudio no reemplaza al live, remix o acústico pedido. */
+export function filterRequestedVersion<T extends TrackMatchCandidate>(
+  proposal: TrackProposal,
+  candidates: readonly T[],
+): T[] {
+  const requested = extractTrackVariants(proposal).conditional;
+  return candidates.filter((candidate) => {
+    const { conditional } = extractTrackVariants(candidate);
+    return requested.every((tag) => conditional.includes(tag));
+  });
+}
+
 export function selectBestTrackMatch<T extends TrackMatchCandidate>(
   proposal: TrackProposal,
   candidates: readonly T[],
