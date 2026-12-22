@@ -39,6 +39,8 @@ export interface TrackMatchCandidate {
   previewUrl?: string | null;
   coverUrl?: string | null;
   isrc?: string | null;
+  /** Sin marca de contenido explícito si es null o se omite. */
+  explicit?: boolean | null;
 }
 
 export interface TrackMatchOptions {
@@ -48,6 +50,13 @@ export interface TrackMatchOptions {
   minArtistScore?: number;
   /** Piso mínimo de similitud de título [0..1] (default: 0.85). */
   minTitleScore?: number;
+  /** Prioriza versiones limpias, luego sin marca y por último explícitas entre coincidencias válidas. */
+  preferClean?: boolean;
+}
+
+export interface TrackDeduplicateOptions {
+  /** Prioriza versiones limpias, luego sin marca y por último explícitas antes de comparar calidad. */
+  preferClean?: boolean;
 }
 
 export interface TrackScoreBreakdown {
@@ -76,4 +85,5 @@ export interface DeduplicableTrack {
   popularityRank?: number;
   previewUrl?: string | null;
   coverUrl?: string | null;
+  explicit?: boolean | null;
 }

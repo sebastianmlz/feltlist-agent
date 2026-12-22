@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Preferencia de versión limpia en `track-matcher` (`selectBestTrackMatch` y `deduplicateTracks`)**
+- [x] **T1 — Preferencia de versión limpia en `track-matcher` (`selectBestTrackMatch` y `deduplicateTracks`)**
   - `cubre:` CA-1, CA-2, CA-3
   - `archivos:` `src/catalog/track-matcher.types.ts`, `src/catalog/track-matcher.ts`, `src/catalog/track-matcher.spec.ts`
   - `complejidad:` baja

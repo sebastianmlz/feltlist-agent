@@ -16,6 +16,7 @@ import {
   DEFAULT_MIN_TITLE_SCORE,
   JUNK_VARIANT_TAGS,
   type DeduplicableTrack,
+  type TrackDeduplicateOptions,
   type TrackMatchCandidate,
 } from './track-matcher.types';
 import {
@@ -782,6 +783,301 @@ describe('selectBestTrackMatch', () => {
     expect(result?.candidate).toBe(exactArtist);
     expect(result?.index).toBe(1);
   });
+
+  it('CA-1: prefers clean version over explicit for HUMBLE. when preferClean is true even if explicit has higher rank and is first', () => {
+    const explicit = makeDeezerTrack({
+      deezerTrackId: 'humble-explicit',
+      isrc: 'USUM71703085',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      album: 'DAMN.',
+      rank: 980000,
+      explicit: true,
+    });
+    const clean = makeDeezerTrack({
+      deezerTrackId: 'humble-clean',
+      isrc: 'USUM71703086',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Clean)',
+      album: 'DAMN.',
+      rank: 620000,
+      explicit: false,
+    });
+
+    const result = selectBestTrackMatch(
+      { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+      [explicit, clean],
+      { preferClean: true },
+    );
+
+    expect(result).not.toBeNull();
+    expect(result?.candidate).toBe(clean);
+    expect(result?.index).toBe(1);
+    expect(result?.candidate.explicit).toBe(false);
+    expect(result?.breakdown.score).toBe(1);
+  });
+
+  it('CA-1: prefers clean collaborator match over higher-scoring explicit with previewUrl for Still D.R.E. when preferClean is true', () => {
+    const explicit = makeDeezerTrack({
+      deezerTrackId: 'still-dre-explicit',
+      isrc: 'USIR19905121',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E.',
+      album: '2001',
+      rank: 950000,
+      explicit: true,
+      previewUrl: 'https://cdns-preview.dzcdn.net/stream/still-dre-explicit.mp3',
+    });
+    const clean = makeDeezerTrack({
+      deezerTrackId: 'still-dre-clean',
+      isrc: 'USIR19905122',
+      artist: 'Dr. Dre & Snoop Dogg',
+      title: 'Still D.R.E. (Clean)',
+      album: '2001',
+      rank: 420000,
+      explicit: false,
+      previewUrl: null,
+    });
+
+    const result = selectBestTrackMatch(
+      { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+      [explicit, clean],
+      { preferClean: true },
+    );
+
+    expect(result).not.toBeNull();
+    expect(result?.candidate).toBe(clean);
+    expect(result?.index).toBe(1);
+    expect(result?.candidate.explicit).toBe(false);
+    expect(result?.breakdown.matched).toBe(true);
+    expect(result?.breakdown.score).toBeLessThan(1);
+  });
+
+  it('CA-1: orders cleanliness tiers false > null/undefined > true when preferClean is true', () => {
+    const explicit: TrackMatchCandidate = {
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      previewUrl: 'https://example.com/explicit.mp3',
+      rank: 999999,
+      explicit: true,
+    };
+    const unknownNull: TrackMatchCandidate = {
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      previewUrl: 'https://example.com/unknown.mp3',
+      rank: 800000,
+      explicit: null,
+    };
+    const unknownUndefined: TrackMatchCandidate = {
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      previewUrl: null,
+      rank: 700000,
+    };
+    const clean: TrackMatchCandidate = {
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Clean)',
+      previewUrl: null,
+      rank: 100000,
+      explicit: false,
+    };
+
+    const cleanVsNull = selectBestTrackMatch(
+      { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+      [unknownNull, clean],
+      { preferClean: true },
+    );
+    expect(cleanVsNull?.candidate).toBe(clean);
+    expect(cleanVsNull?.index).toBe(1);
+
+    const nullVsExplicit = selectBestTrackMatch(
+      { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+      [explicit, unknownNull],
+      { preferClean: true },
+    );
+    expect(nullVsExplicit?.candidate).toBe(unknownNull);
+    expect(nullVsExplicit?.index).toBe(1);
+
+    const undefinedVsExplicit = selectBestTrackMatch(
+      { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+      [explicit, unknownUndefined],
+      { preferClean: true },
+    );
+    expect(undefinedVsExplicit?.candidate).toBe(unknownUndefined);
+    expect(undefinedVsExplicit?.index).toBe(1);
+
+    const nullVsUndefined = selectBestTrackMatch(
+      { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+      [unknownUndefined, unknownNull],
+      { preferClean: true },
+    );
+    expect(nullVsUndefined?.candidate).toBe(unknownNull);
+    expect(nullVsUndefined?.index).toBe(1);
+  });
+
+  it('CA-1: breaks ties among multiple valid clean candidates by score then metadata quality', () => {
+    const cleanCollabWithPreview = makeDeezerTrack({
+      deezerTrackId: 'clean-collab',
+      artist: 'Dr. Dre & Snoop Dogg',
+      title: 'Still D.R.E. (Clean)',
+      explicit: false,
+      previewUrl: 'https://cdns-preview.dzcdn.net/stream/clean-collab.mp3',
+      rank: 900000,
+    });
+    const cleanExactNoPreview = makeDeezerTrack({
+      deezerTrackId: 'clean-exact-no-preview',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E. (Clean)',
+      explicit: false,
+      previewUrl: null,
+      rank: 100000,
+    });
+    const cleanExactWithPreview = makeDeezerTrack({
+      deezerTrackId: 'clean-exact-preview',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E. (Clean Version)',
+      explicit: false,
+      previewUrl: 'https://cdns-preview.dzcdn.net/stream/clean-exact.mp3',
+      rank: 200000,
+    });
+
+    const byScore = selectBestTrackMatch(
+      { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+      [cleanCollabWithPreview, cleanExactNoPreview],
+      { preferClean: true },
+    );
+    expect(byScore?.candidate).toBe(cleanExactNoPreview);
+    expect(byScore?.index).toBe(1);
+
+    const byQuality = selectBestTrackMatch(
+      { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+      [cleanExactNoPreview, cleanExactWithPreview],
+      { preferClean: true },
+    );
+    expect(byQuality?.candidate).toBe(cleanExactWithPreview);
+    expect(byQuality?.index).toBe(1);
+  });
+
+  it('CA-2: returns the explicit candidate when it is the only valid match even with preferClean true', () => {
+    const onlyExplicit = makeDeezerTrack({
+      deezerTrackId: 'humble-only-explicit',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      explicit: true,
+    });
+
+    const result = selectBestTrackMatch(
+      { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+      [onlyExplicit],
+      { preferClean: true },
+    );
+
+    expect(result).not.toBeNull();
+    expect(result?.candidate).toBe(onlyExplicit);
+    expect(result?.index).toBe(0);
+    expect(result?.candidate.explicit).toBe(true);
+    expect(result?.breakdown.matched).toBe(true);
+  });
+
+  it('CA-2: rejects clean junk or unrequested live variants and selects the legitimate explicit studio track', () => {
+    const cleanKaraoke = makeDeezerTrack({
+      deezerTrackId: 'clean-karaoke',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Karaoke Version)',
+      explicit: false,
+    });
+    const cleanCover = makeDeezerTrack({
+      deezerTrackId: 'clean-cover',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Piano Cover)',
+      explicit: false,
+    });
+    const cleanLive = makeDeezerTrack({
+      deezerTrackId: 'clean-live',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Live)',
+      explicit: false,
+    });
+    const explicitStudio = makeDeezerTrack({
+      deezerTrackId: 'explicit-studio',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      explicit: true,
+    });
+
+    const result = selectBestTrackMatch(
+      { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+      [cleanKaraoke, cleanCover, cleanLive, explicitStudio],
+      { preferClean: true },
+    );
+
+    expect(result).not.toBeNull();
+    expect(result?.candidate).toBe(explicitStudio);
+    expect(result?.index).toBe(3);
+    expect(result?.candidate.explicit).toBe(true);
+  });
+
+  it('CA-3: preserves existing selection favoring higher rank/score/preview explicit tracks when preferClean is omitted or false', () => {
+    const humbleExplicit = makeDeezerTrack({
+      deezerTrackId: 'humble-explicit',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      rank: 980000,
+      explicit: true,
+    });
+    const humbleClean = makeDeezerTrack({
+      deezerTrackId: 'humble-clean',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Clean)',
+      rank: 620000,
+      explicit: false,
+    });
+
+    expect(
+      selectBestTrackMatch({ artist: 'Kendrick Lamar', title: 'HUMBLE.' }, [
+        humbleExplicit,
+        humbleClean,
+      ])?.candidate,
+    ).toBe(humbleExplicit);
+    expect(
+      selectBestTrackMatch(
+        { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+        [humbleExplicit, humbleClean],
+        { preferClean: false },
+      )?.candidate,
+    ).toBe(humbleExplicit);
+
+    const stillDreExplicit = makeDeezerTrack({
+      deezerTrackId: 'still-dre-explicit',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E.',
+      rank: 950000,
+      explicit: true,
+      previewUrl: 'https://cdns-preview.dzcdn.net/stream/still-dre-explicit.mp3',
+    });
+    const stillDreClean = makeDeezerTrack({
+      deezerTrackId: 'still-dre-clean',
+      artist: 'Dr. Dre & Snoop Dogg',
+      title: 'Still D.R.E. (Clean)',
+      rank: 420000,
+      explicit: false,
+      previewUrl: null,
+    });
+
+    expect(
+      selectBestTrackMatch({ artist: 'Dr. Dre', title: 'Still D.R.E.' }, [
+        stillDreExplicit,
+        stillDreClean,
+      ])?.candidate,
+    ).toBe(stillDreExplicit);
+    expect(
+      selectBestTrackMatch(
+        { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+        [stillDreExplicit, stillDreClean],
+        { preferClean: false },
+      )?.candidate,
+    ).toBe(stillDreExplicit);
+  });
 });
 
 describe('deduplicateTracks', () => {
@@ -1262,6 +1558,120 @@ describe('deduplicateTracks', () => {
       previewUrl: 'https://example.com/shared.mp3',
     });
     expect(deduplicateTracks([sameIsrcStudio, sameIsrcLive])).toEqual([sameIsrcLive]);
+  });
+
+  it('CA-1: preserves the clean duplicate over a higher-quality explicit duplicate while keeping first-seen slot order when preferClean is true', () => {
+    const explicit = makeDeezerTrack({
+      deezerTrackId: 'humble-explicit',
+      isrc: 'USUM71703085',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      rank: 980000,
+      explicit: true,
+      previewUrl: 'https://cdns-preview.dzcdn.net/stream/humble-explicit.mp3',
+    });
+    const unrelated = makeDeezerTrack({
+      deezerTrackId: 'other',
+      isrc: 'GBAYE0601498',
+      artist: 'Radiohead',
+      title: 'Creep',
+      explicit: false,
+    });
+    const clean = makeDeezerTrack({
+      deezerTrackId: 'humble-clean',
+      isrc: 'USUM71703086',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Clean)',
+      rank: 620000,
+      explicit: false,
+      previewUrl: null,
+    });
+
+    const options: TrackDeduplicateOptions = { preferClean: true };
+    const result = deduplicateTracks([explicit, unrelated, clean], options);
+
+    expect(result).toHaveLength(2);
+    expect(result[0]).toBe(clean);
+    expect(result[1]).toBe(unrelated);
+  });
+
+  it('CA-1: ranks deduplication cleanliness tiers false > null/undefined > true and breaks clean ties by quality', () => {
+    const explicit: DeduplicableTrack = {
+      isrc: 'USIR19905121',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E.',
+      explicit: true,
+      previewUrl: 'https://example.com/explicit.mp3',
+      rank: 950000,
+    };
+    const unknown: DeduplicableTrack = {
+      isrc: 'USIR19905123',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E. (Radio Edit)',
+      explicit: null,
+      previewUrl: 'https://example.com/unknown.mp3',
+      rank: 800000,
+    };
+    const cleanNoPreview: DeduplicableTrack = {
+      isrc: 'USIR19905122',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E. (Clean)',
+      explicit: false,
+      previewUrl: null,
+      rank: 200000,
+    };
+    const cleanWithPreview: DeduplicableTrack = {
+      isrc: 'USIR19905124',
+      artist: 'Dr. Dre',
+      title: 'Still D.R.E. (Clean Version)',
+      explicit: false,
+      previewUrl: 'https://example.com/clean.mp3',
+      rank: 300000,
+    };
+
+    expect(deduplicateTracks([explicit, unknown], { preferClean: true })).toEqual([unknown]);
+    expect(deduplicateTracks([unknown, cleanNoPreview], { preferClean: true })).toEqual([
+      cleanNoPreview,
+    ]);
+    expect(
+      deduplicateTracks([explicit, unknown, cleanNoPreview, cleanWithPreview], {
+        preferClean: true,
+      }),
+    ).toEqual([cleanWithPreview]);
+  });
+
+  it('CA-3: keeps the higher-quality explicit duplicate when preferClean is omitted or false', () => {
+    const explicit = makeDeezerTrack({
+      deezerTrackId: 'humble-explicit',
+      isrc: 'USUM71703085',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE.',
+      rank: 980000,
+      explicit: true,
+      previewUrl: 'https://cdns-preview.dzcdn.net/stream/humble-explicit.mp3',
+    });
+    const unrelated = makeDeezerTrack({
+      deezerTrackId: 'other',
+      isrc: 'GBAYE0601498',
+      artist: 'Radiohead',
+      title: 'Creep',
+      explicit: false,
+    });
+    const clean = makeDeezerTrack({
+      deezerTrackId: 'humble-clean',
+      isrc: 'USUM71703086',
+      artist: 'Kendrick Lamar',
+      title: 'HUMBLE. (Clean)',
+      rank: 620000,
+      explicit: false,
+      previewUrl: null,
+    });
+
+    expect(deduplicateTracks([explicit, unrelated, clean])).toEqual([explicit, unrelated]);
+    expect(deduplicateTracks([explicit, unrelated, clean], { preferClean: false })).toEqual([
+      explicit,
+      unrelated,
+    ]);
   });
 });
 
