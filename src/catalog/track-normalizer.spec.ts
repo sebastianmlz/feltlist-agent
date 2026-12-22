@@ -30,8 +30,8 @@ import {
 describe('track-matcher.types', () => {
   it('CA-4: exposes documented threshold constants and variant tag lists', () => {
     expect(DEFAULT_MIN_MATCH_SCORE).toBe(0.75);
-    expect(DEFAULT_MIN_ARTIST_SCORE).toBe(0.5);
-    expect(DEFAULT_MIN_TITLE_SCORE).toBe(0.55);
+    expect(DEFAULT_MIN_ARTIST_SCORE).toBe(0.75);
+    expect(DEFAULT_MIN_TITLE_SCORE).toBe(0.85);
     expect(JUNK_VARIANT_TAGS).toEqual(['karaoke', 'tribute', 'cover', 'lullaby', 'eight_bit']);
     expect(CONDITIONAL_VARIANT_TAGS).toEqual([
       'live',
@@ -40,6 +40,7 @@ describe('track-matcher.types', () => {
       'instrumental',
       'sped_up',
       'slowed',
+      'demo',
     ]);
   });
 
@@ -48,7 +49,7 @@ describe('track-matcher.types', () => {
       'karaoke' | 'tribute' | 'cover' | 'lullaby' | 'eight_bit'
     >();
     expectTypeOf<ConditionalVariantTag>().toEqualTypeOf<
-      'live' | 'acoustic' | 'remix' | 'instrumental' | 'sped_up' | 'slowed'
+      'live' | 'acoustic' | 'remix' | 'instrumental' | 'sped_up' | 'slowed' | 'demo'
     >();
     expectTypeOf<TrackVariantTag>().toEqualTypeOf<JunkVariantTag | ConditionalVariantTag>();
 

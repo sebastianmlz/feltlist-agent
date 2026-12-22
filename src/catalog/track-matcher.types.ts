@@ -1,6 +1,6 @@
 export const DEFAULT_MIN_MATCH_SCORE = 0.75;
-export const DEFAULT_MIN_ARTIST_SCORE = 0.5;
-export const DEFAULT_MIN_TITLE_SCORE = 0.55;
+export const DEFAULT_MIN_ARTIST_SCORE = 0.75;
+export const DEFAULT_MIN_TITLE_SCORE = 0.85;
 
 export const JUNK_VARIANT_TAGS = ['karaoke', 'tribute', 'cover', 'lullaby', 'eight_bit'] as const;
 
@@ -13,6 +13,7 @@ export const CONDITIONAL_VARIANT_TAGS = [
   'instrumental',
   'sped_up',
   'slowed',
+  'demo',
 ] as const;
 
 export type ConditionalVariantTag = (typeof CONDITIONAL_VARIANT_TAGS)[number];
@@ -43,9 +44,9 @@ export interface TrackMatchCandidate {
 export interface TrackMatchOptions {
   /** Umbral mínimo de puntuación combinada [0..1] (default: 0.75). */
   minScore?: number;
-  /** Piso mínimo de similitud de artista [0..1] (default: 0.5). */
+  /** Piso mínimo de similitud de artista [0..1] (default: 0.75). */
   minArtistScore?: number;
-  /** Piso mínimo de similitud de título [0..1] (default: 0.55). */
+  /** Piso mínimo de similitud de título [0..1] (default: 0.85). */
   minTitleScore?: number;
 }
 

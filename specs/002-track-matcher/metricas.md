@@ -8,6 +8,7 @@
 | T2 | Codex GPT-6.3 Astra Medium | 0 | ninguno | |
 | T3 | Codex GPT-6.3 Astra Medium | 0 | ninguno | |
 | T4 | Codex GPT-6.3 Astra Medium | 0 | ninguno | Cierre de auditoría (#1, #2, #3) y observación T1 (`EDITION`). |
+| T5 | Claude Opus 5.6 | 0 | ninguno | Fuera del flujo de agentes, a pedido del usuario: corrige una regresión de T4 detectada después del merge. |
 
 ## Auditorías
 

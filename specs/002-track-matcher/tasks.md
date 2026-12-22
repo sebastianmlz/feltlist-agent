@@ -28,3 +28,9 @@
   - `archivos:` `src/catalog/track-normalizer.ts`, `src/catalog/track-normalizer.spec.ts`, `src/catalog/track-matcher.ts`, `src/catalog/track-matcher.spec.ts`
   - `complejidad:` media
   - Qué cambia y por qué: (1) En `track-matcher.ts`, evita falsos positivos de artista con tokens extra (`Queen` vs `Queen Latifah`, `Prince` vs `Prince Royce`) exigiendo un piso/penalización más estricto en `artistScore` y añade sus tests. (2) En `track-normalizer.ts`, incluye las variantes condicionales (`live`, `acoustic`, `remix`, `instrumental`, `sped_up`, `slowed`) en `buildTrackFallbackKey` (`artist::title::<variantes>`) para no fusionar estudio con live/remix al deduplicar (manteniendo remasters benignos en la misma clave). (3) En `stripCredits`, protege bloques `(With ...)` en títulos legítimos (ej. `Stay (With Me)`, `(With Or Without You)`) quitando `with` solo en artistas o créditos finales no ambiguos, con tests de falso positivo. (4) En `EDITION`, tolera modificadores opcionales (`digital`, `version`, `edition`) con test.
+
+- [x] **T5 — Corrección posterior al merge: falsos rechazos y falsos positivos del matcher**
+  - `cubre:` CA-1, CA-2, CA-3, CA-4
+  - `archivos:` `src/catalog/track-matcher.ts`, `src/catalog/track-matcher.types.ts`, `src/catalog/track-normalizer.ts`, `src/catalog/track-normalizer.spec.ts`, `src/catalog/track-matcher-regressions.spec.ts`
+  - `complejidad:` media
+  - Qué cambia y por qué: T4 rechazaba artistas con banda o colaboradores (`Bob Marley` / `Bob Marley & The Wailers`). Se comparan integrantes completos, se exige más similitud de título y de artista, se distinguen partes, se reconocen variantes en español/portugués y `demo`, y se preservan letras no latinas, títulos de símbolos y álbumes homónimos.
