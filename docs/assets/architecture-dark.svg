@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 510" role="img" aria-labelledby="t d">
+  <title id="t">FeltList Agent playlist graph</title>
+  <desc id="d">A prompt goes through plan_and_propose, resolve_catalog and validate_and_fit. If songs are missing, fill_gaps runs once and returns to resolve_catalog. Otherwise assemble_response builds the playlist JSON.</desc>
+  <!-- The light and dark files differ only in the variables below. -->
+  <style>
+    svg { --ink: #e8f1ee; --soft: #a9bbb6; --line: #8aa09a; --det: #1d3530; --detStitch: #4f8274; --llm: #9c2b55; --llmStitch: #dd86a6; --llmSoft: #ffdce8; --accent: #f08bb0; --io: #141c1b; --ioLine: #51655f; --c1: #c9487a; --c2: #e0a030; --c3: #3f9b89; --c4: #7488cc; }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+    .name, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace; }
+    .name { font-size: 16px; font-weight: 700; }
+    .mono { font-size: 14px; }
+    .tag { font-size: 13px; font-weight: 600; }
+    .body { font-size: 15px; }
+    .head { font-size: 16px; font-weight: 600; fill: var(--ink); }
+    .note { font-size: 14px; fill: var(--soft); }
+    .det { fill: var(--det); }
+    .det-ink { fill: var(--ink); }
+    .det-soft { fill: var(--soft); }
+    .llm { fill: var(--llm); }
+    .llm-ink { fill: #fff; }
+    .llm-soft { fill: var(--llmSoft); }
+    .det-stitch, .llm-stitch { fill: none; stroke-width: 1.5; stroke-dasharray: 6 4; stroke-linecap: round; }
+    .det-stitch { stroke: var(--detStitch); }
+    .llm-stitch { stroke: var(--llmStitch); }
+    .io { fill: var(--io); stroke: var(--ioLine); stroke-width: 1.5; }
+    .edge { fill: none; stroke: var(--line); stroke-width: 2; }
+    .retry { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 8 5; stroke-linecap: round; }
+    .retry-note { font-size: 14px; font-weight: 600; fill: var(--accent); }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="var(--line)"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--accent)"/></marker>
+  </defs>
+
+  <!-- Request -->
+  <rect class="io" x="12" y="12" width="200" height="76" rx="14"/>
+  <text class="head" x="30" y="43">POST mood prompt</text>
+  <text class="note mono" x="30" y="67" textLength="164" lengthAdjust="spacingAndGlyphs">/playlists/generate</text>
+
+  <!-- Music catalogs -->
+  <rect class="io" x="248" y="12" width="94" height="76" rx="14"/>
+  <text class="head" x="295" y="43" text-anchor="middle">Deezer</text>
+  <text class="note" x="295" y="66" text-anchor="middle">search</text>
+  <rect class="io" x="354" y="12" width="94" height="76" rx="14"/>
+  <text class="head" x="401" y="43" text-anchor="middle">iTunes</text>
+  <text class="note" x="401" y="66" text-anchor="middle">fallback</text>
+
+  <!-- Edges -->
+  <path class="edge" d="M112 88V137" marker-end="url(#a)"/>
+  <path class="edge" d="M295 91V137" marker-start="url(#a)" marker-end="url(#a)"/>
+  <path class="edge" d="M401 91V137" marker-start="url(#a)" marker-end="url(#a)"/>
+  <path class="edge" d="M212 220H246" marker-end="url(#a)"/>
+  <path class="edge" d="M448 220H482" marker-end="url(#a)"/>
+  <path class="edge" d="M684 220H786" marker-end="url(#a)"/>
+  <text class="note" x="734" y="189" text-anchor="middle">all set, or</text>
+  <text class="note" x="734" y="207" text-anchor="middle">retry used</text>
+  <path class="edge" d="M888 300V375" marker-end="url(#a)"/>
+  <path class="retry" d="M620 303V420Q620 436 604 436H570" marker-end="url(#r)"/>
+  <path class="retry" d="M362 436H328Q312 436 312 420V304" marker-end="url(#r)"/>
+  <text class="retry-note" x="634" y="345">songs or time missing,</text>
+  <text class="retry-note" x="634" y="364">one retry only</text>
+
+  <!-- Graph nodes -->
+  <g transform="translate(12 140)">
+    <rect class="llm" width="200" height="160" rx="14"/>
+    <rect class="llm-stitch" x="6" y="6" width="188" height="148" rx="9"/>
+    <text class="tag llm-soft" x="18" y="32">Gemini, call 1</text>
+    <text class="name llm-ink" x="18" y="56">plan_and_propose</text>
+    <text class="body llm-soft" x="18" y="84">Reads the constraints</text>
+    <text class="body llm-soft" x="18" y="104">and proposes songs</text>
+    <text class="body llm-soft" x="18" y="124">with a 40% buffer</text>
+  </g>
+  <g transform="translate(248 140)">
+    <rect class="det" width="200" height="160" rx="14"/>
+    <rect class="det-stitch" x="6" y="6" width="188" height="148" rx="9"/>
+    <text class="tag det-soft" x="18" y="32">No LLM</text>
+    <text class="name det-ink" x="18" y="56">resolve_catalog</text>
+    <text class="body det-soft" x="18" y="84">Matches each song to</text>
+    <text class="body det-soft" x="18" y="104">a real track, then</text>
+    <text class="body det-soft" x="18" y="124">dedupes by ISRC</text>
+  </g>
+  <g transform="translate(484 140)">
+    <rect class="det" width="200" height="160" rx="14"/>
+    <rect class="det-stitch" x="6" y="6" width="188" height="148" rx="9"/>
+    <text class="tag det-soft" x="18" y="32">No LLM</text>
+    <text class="name det-ink" x="18" y="56">validate_and_fit</text>
+    <text class="body det-soft" x="18" y="84">Fits length or count,</text>
+    <text class="body det-soft" x="18" y="104">filters explicit songs,</text>
+    <text class="body det-soft" x="18" y="124">balances popularity</text>
+  </g>
+  <g transform="translate(788 140)">
+    <rect class="det" width="200" height="160" rx="14"/>
+    <rect class="det-stitch" x="6" y="6" width="188" height="148" rx="9"/>
+    <text class="tag det-soft" x="18" y="32">No LLM</text>
+    <text class="name det-ink" x="18" y="56">assemble_response</text>
+    <text class="body det-soft" x="18" y="84">Adds cover collage,</text>
+    <text class="body det-soft" x="18" y="104">metrics and</text>
+    <text class="body det-soft" x="18" y="124">attribution</text>
+  </g>
+  <g transform="translate(366 366)">
+    <rect class="llm" width="200" height="130" rx="14"/>
+    <rect class="llm-stitch" x="6" y="6" width="188" height="118" rx="9"/>
+    <text class="tag llm-soft" x="18" y="32">Gemini, call 2 at most</text>
+    <text class="name llm-ink" x="18" y="56">fill_gaps</text>
+    <text class="body llm-soft" x="18" y="84">Proposes songs for</text>
+    <text class="body llm-soft" x="18" y="104">what is missing</text>
+  </g>
+
+  <!-- Response -->
+  <rect class="io" x="788" y="378" width="200" height="106" rx="14"/>
+  <g transform="translate(806 403)">
+    <rect width="26" height="26" rx="5" fill="var(--c1)"/><rect x="30" width="26" height="26" rx="5" fill="var(--c2)"/>
+    <rect y="30" width="26" height="26" rx="5" fill="var(--c3)"/><rect x="30" y="30" width="26" height="26" rx="5" fill="var(--c4)"/>
+  </g>
+  <text class="head" x="876" y="418">Playlist</text>
+  <text class="note" x="876" y="439">JSON with</text>
+  <text class="note" x="876" y="457">real tracks</text>
+</svg>
