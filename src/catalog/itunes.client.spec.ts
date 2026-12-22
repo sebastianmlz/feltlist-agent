@@ -669,6 +669,96 @@ describe('ItunesClient', () => {
       expect(result?.coverUrl).toBe(ITUNES_ARTWORK_600);
     });
 
+    it.each([
+      {
+        label: 'live requested, only studio available',
+        query: { artist: 'Soda Stereo', title: 'De Música Ligera (En Vivo)' },
+        trackName: 'De Música Ligera',
+      },
+      {
+        label: 'remix requested, only original available',
+        query: { artist: 'Dua Lipa', title: 'Levitating (Remix)' },
+        trackName: 'Levitating',
+      },
+      {
+        label: 'acoustic live requested, only acoustic available',
+        query: { artist: 'Eric Clapton', title: 'Layla (Acoustic) (Live)' },
+        trackName: 'Layla (Acoustic)',
+      },
+    ])(
+      'CA-3: rejects candidates missing a requested variant: $label',
+      async ({ query, trackName }) => {
+        const candidate = createRawItunesSong({ artistName: query.artist, trackName });
+        for (const missing of [
+          { previewUrl: null, coverUrl: DEEZER_COVER_URL },
+          { previewUrl: DEEZER_PREVIEW_URL, coverUrl: null },
+          { previewUrl: null, coverUrl: null },
+        ]) {
+          const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([candidate]));
+          const client = new ItunesClient(createConfig(), fetchFn);
+
+          expect(await client.findFallback({ ...query, ...missing })).toBeNull();
+        }
+      },
+    );
+
+    it('CA-3: selects the requested variant when the studio version is listed first', async () => {
+      const studio = createRawItunesSong({
+        trackId: 3030,
+        artistName: 'Soda Stereo',
+        trackName: 'De Música Ligera',
+      });
+      const live = createRawItunesSong({
+        trackId: 3031,
+        artistName: 'Soda Stereo',
+        trackName: 'De Música Ligera (En Vivo)',
+      });
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([studio, live]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera (En Vivo)',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      expect(result?.itunesTrackId).toBe('3031');
+    });
+
+    it('CA-1: prefers a verified match with preview over a closer cover-only match when both fields are missing', async () => {
+      const exactCoverOnly = createRawItunesSong({
+        trackId: 3040,
+        artistName: 'Bob Marley',
+        previewUrl: null,
+      });
+      const collaboratorWithPreview = createRawItunesSong({ trackId: 3041 });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([exactCoverOnly, collaboratorWithPreview]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(createFallbackQuery());
+
+      expect(result?.itunesTrackId).toBe('3041');
+      expect(result?.previewUrl).toBe(ITUNES_PREVIEW_M4A);
+    });
+
+    it('CA-1: falls back to a cover-only match when the candidate with preview does not match', async () => {
+      const coverOnly = createRawItunesSong({ trackId: 3050, previewUrl: null });
+      const otherSong = createRawItunesSong({ trackId: 3051, trackName: 'One Love' });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([otherSong, coverOnly]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(createFallbackQuery());
+
+      expect(result?.itunesTrackId).toBe('3050');
+      expect(result?.previewUrl).toBeNull();
+      expect(result?.coverUrl).toBe(ITUNES_ARTWORK_600);
+    });
+
     it('CA-2: returns null without warning on empty results or only non-song/malformed entries', async () => {
       const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       const emptyFetch = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([]));

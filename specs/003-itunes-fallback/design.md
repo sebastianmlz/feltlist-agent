@@ -23,7 +23,7 @@ Este contexto proviene de `docs/architecture.md`, `specs/001-deezer-client/`, `s
 - **Protección 429 no bloqueante (decisión confirmada):** `ItunesClient` combina dos guardas en memoria sin `sleep`:
   1. **Ventana deslizante local** (default `20` peticiones / `60_000` ms): poda timestamps fuera de ventana y registra `now` **sincrónicamente antes de `await fetchFn(...)`** para evitar carreras bajo concurrencia (`CatalogService` con 5 en vuelo). Al alcanzar el cupo, devuelve `null` al instante sin llamar a `fetch`.
   2. **Cooldown automático tras HTTP 429**: al recibir HTTP `429`, calcula el enfriamiento leyendo `Retry-After` (segundos o HTTP-date, acotado a `[1_000, 300_000]` ms; default `60_000` ms si falta o es inválido) y fija `cooldownUntil = Math.max(cooldownUntil, now + cooldownMs)`. Mientras `now < cooldownUntil`, toda llamada retorna `null` al instante sin llamar a `fetch`.
-- **Guard de fallback en la frontera del cliente (decisión confirmada):** `ItunesClient.findFallback(query, options?)` recibe `{ artist, title, previewUrl?, coverUrl? }` (estructuralmente compatible con `DeezerTrack`). Si `previewUrl` y `coverUrl` ya vienen no vacíos (o si falta `artist` o `title`), hace short-circuit devolviendo `null` sin llamar a `fetch` ni consumir cupo. Tras parsear la respuesta de iTunes, filtra los candidatos que aporten al menos un campo faltante (`(needsPreview && c.previewUrl !== null) || (needsCover && c.coverUrl !== null)`) y ejecuta `selectBestTrackMatch` sobre ese subconjunto útil; así garantiza que solo devuelve un match verificado que efectivamente cubre una carencia de Deezer.
+- **Guard de fallback en la frontera del cliente (decisión confirmada):** `ItunesClient.findFallback(query, options?)` recibe `{ artist, title, previewUrl?, coverUrl? }` (estructuralmente compatible con `DeezerTrack`). Si `previewUrl` y `coverUrl` ya vienen no vacíos (o si falta `artist` o `title`), hace short-circuit devolviendo `null` sin llamar a `fetch` ni consumir cupo. Tras parsear la respuesta de iTunes, descarta los candidatos sin la variante condicional pedida y ejecuta `selectBestTrackMatch` primero sobre los que traen preview (si falta) y después sobre los que traen portada (si falta); así garantiza que solo devuelve un match verificado que efectivamente cubre una carencia de Deezer.
 - **Degradación silenciosa uniforme (decisión confirmada):** a diferencia de `DeezerClient` (catálogo principal, que lanza `DeezerClientError`), iTunes es estrictamente fallback opcional. Ante cualquier fallo externo (HTTP 429, 4xx/5xx, timeout por `AbortController`, error de red, JSON inválido o envelope raíz malformado), `ItunesClient` registra `Logger.warn` (con `Logger` de `@nestjs/common`, sin `console.*`) y devuelve `null`, sin reintentos internos ni excepciones que puedan abortar una playlist.
 - **Parser puro y escalador de portadas desacoplados (`itunes.schema.ts`):** igual que en `001-deezer-client`, la validación Zod v4 y la normalización viven en funciones puras (`upgradeItunesArtworkUrl`, `parseItunesSearchResponse`) separadas del transporte HTTP. `parseItunesSearchResponse` devuelve `ItunesTrack[] | null` (`null` exclusivamente cuando el envelope raíz no es `{ results: unknown[] }`, distinguiéndolo de `{ results: [] }` que devuelve `[]`).
 - **Inyección de reloj y transporte sin mutar globales:** `ItunesClient` acepta `ITUNES_FETCH_TOKEN`, `ITUNES_BASE_URL_TOKEN`, `ITUNES_NOW_TOKEN` y `ITUNES_RATE_LIMIT_OPTIONS_TOKEN` como inyecciones `@Optional()`, reutilizando `FetchLike` de `deezer.types.ts` y `AppConfigService.httpTimeoutMs` sin leer `process.env`.
@@ -105,6 +105,8 @@ export interface ItunesFallbackResult {
   title: string;
   artist: string;
   album: string;
+  durationSec?: number;
+  explicit: boolean | null;
   previewUrl: string | null;
   coverUrl: string | null;
   externalUrl: string | null;
@@ -174,8 +176,8 @@ Contrato de comportamiento de `findFallback`:
 4. Construye `GET <baseUrl sin '/' final>/search` con `URLSearchParams({ term: `${artist} ${title}`, media: 'music', entity: 'song', limit: String(limit) })` y ejecuta una única solicitud con `AbortController` (`options?.timeoutMs` o `config.httpTimeoutMs`), limpiando el timer siempre en `finally`.
 5. Ante `response.status === 429`: calcula el cooldown desde `Retry-After` (segundos o HTTP-date acotado a `[1_000, 300_000]` ms; default `defaultCooldownMs`), actualiza `cooldownUntil`, llama `logger.warn(...)` y retorna `null`.
 6. Ante `!response.ok`, error de `response.json()`, timeout/abort, error de red o `parseItunesSearchResponse(payload) === null`: llama `logger.warn(...)` y retorna `null` sin lanzar.
-7. Filtra `usefulCandidates = tracks.filter((t) => (needsPreview && t.previewUrl !== null) || (needsCover && t.coverUrl !== null))`. Si está vacío, retorna `null`.
-8. Ejecuta `selectBestTrackMatch({ artist: query.artist, title: query.title }, usefulCandidates, options?.matchOptions)`. Si no hay match, retorna `null`; si hay match, devuelve `ItunesFallbackResult` con los campos del candidato ganador.
+7. Descarta los candidatos cuyo `scoreTrackCandidate(...).missingRequestedVariants` no esté vacío: la grabación ya está elegida y otra versión no puede prestarle su preview ni su portada. El matcher de `002` no cambia (allí la variante ausente solo resta `0.10`).
+8. Si falta `previewUrl`, ejecuta `selectBestTrackMatch` sobre los candidatos con `previewUrl`. Si no hay match (o no faltaba) y falta `coverUrl`, lo ejecuta sobre los candidatos con `coverUrl`. Ambas pasadas usan `options?.matchOptions`. Si no hay match, retorna `null`; si hay match, devuelve `ItunesFallbackResult` con los campos del candidato ganador.
 
 ### Códigos de error
 
@@ -208,6 +210,8 @@ Las suites deben incluir fixtures basados en respuestas reales típicas de iTune
    - Parte numerada distinta: `Pink Floyd` / `Another Brick in the Wall, Pt. 2` vs iTunes `Pink Floyd` / `Another Brick in the Wall, Pt. 1` → `null`.
    - Variantes junk: `Queen` / `Bohemian Rhapsody` vs iTunes `Queen Tribute Band` / `Bohemian Rhapsody (Karaoke Version)` y `Radiohead` / `Creep` vs álbum `Lullaby Renditions of Radiohead` → `null`.
    - Variante condicional no solicitada: `Soda Stereo` / `De Música Ligera` vs iTunes `Soda Stereo` / `De Música Ligera (En Vivo)` → `null`.
+   - Variante condicional pedida ausente: `De Música Ligera (En Vivo)` vs `De Música Ligera`, `Levitating (Remix)` vs `Levitating` → `null` (y su opuesto: con ambas en la respuesta, elige la pedida).
+   - Faltan ambos campos: un match con preview gana a uno exacto que solo trae portada; si el candidato con preview no matchea, se acepta el que solo trae portada.
    - Match válido pero sin el campo faltante: Deezer ya tiene `coverUrl` y solo falta `previewUrl`, e iTunes devuelve el track exacto pero con `previewUrl` ausente → `null` (y su opuesto: cuando hay dos candidatos exactos, uno sin `previewUrl` y otro con `previewUrl`, elige el que aporta el campo faltante).
 
 ### Distribución de tests

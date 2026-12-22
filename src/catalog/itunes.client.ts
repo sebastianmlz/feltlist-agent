@@ -23,7 +23,7 @@ import {
   needsItunesFallback,
   type NowLike,
 } from './itunes.types';
-import { selectBestTrackMatch } from './track-matcher';
+import { scoreTrackCandidate, selectBestTrackMatch } from './track-matcher';
 
 function normalizeLimit(limit = ITUNES_DEFAULT_SEARCH_LIMIT): number {
   return Number.isFinite(limit)
@@ -98,16 +98,23 @@ export class ItunesClient {
     const tracks = await this.search(`${artist} ${title}`, options);
     if (!tracks) return null;
 
-    const needsPreview = !query.previewUrl?.trim();
-    const needsCover = !query.coverUrl?.trim();
+    // La grabación ya está elegida: un estudio no puede prestar su preview a un live o remix.
+    const proposal = { artist, title };
     const candidates = tracks.filter(
-      (track) =>
-        (needsPreview && track.previewUrl !== null) || (needsCover && track.coverUrl !== null),
+      (track) => !scoreTrackCandidate(proposal, track).missingRequestedVariants.length,
     );
-    if (!candidates.length) return null;
+    const bestWith = (field: 'previewUrl' | 'coverUrl') =>
+      selectBestTrackMatch(
+        proposal,
+        candidates.filter((track) => track[field] !== null),
+        options.matchOptions,
+      )?.candidate ?? null;
 
-    const match = selectBestTrackMatch({ artist, title }, candidates, options.matchOptions);
-    return match?.candidate ?? null;
+    // El preview pesa más que la portada, aunque otro candidato puntúe mejor sin él.
+    return (
+      (query.previewUrl?.trim() ? null : bestWith('previewUrl')) ??
+      (query.coverUrl?.trim() ? null : bestWith('coverUrl'))
+    );
   }
 
   private reserveRequest(): boolean {
