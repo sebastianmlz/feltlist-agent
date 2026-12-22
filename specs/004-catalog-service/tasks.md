@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Implementa `@Injectable() CatalogService` con `resolveBatch` en pipeline de dos fases acotadas por `AppConfigService.catalogConcurrency` (Fase 1: `DeezerClient.searchTracks` + `selectBestTrackMatch` tolerando fallos parciales y lanzando `DomainException('CATALOG_UNAVAILABLE', ..., 503)` únicamente si falla el 100% de las búsquedas válidas; deduplicación intermedia con `deduplicateTracks`; Fase 2: `ItunesClient.findFallback` estrictamente para sobrevivientes que necesiten `previewUrl` o `coverUrl`, sin sobrescribir campos existentes de Deezer). Conserva pistas sin preview con `previewUrl: null` y `previewSource: 'none'`, preserva `reason` opcional y `unresolved` ordenados, y calcula `stats` (`proposedCount`, `resolvedCount`, `fallbackUsedCount`, `missingPreviewCount`) y `attribution` ToS. Incluye suite unitaria offline con fixtures realistas y casos opuestos cubriendo lotes de 25 candidatos, concurrencia en ambas fases, fallback parcial/completo/nulo, deduplicación por ISRC y `artist::title` (incluyendo variantes condicionales), errores parciales y caída total.
 
-- [ ] **T3 — Módulo NestJS `CatalogModule`, registro en `AppModule`, barrel de `catalog` e integración DI offline**
+- [x] **T3 — Módulo NestJS `CatalogModule`, registro en `AppModule`, barrel de `catalog` e integración DI offline**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/catalog/catalog.module.ts`, `src/catalog/index.ts`, `src/app.module.ts`, `src/catalog/catalog.module.spec.ts`
   - `complejidad:` baja

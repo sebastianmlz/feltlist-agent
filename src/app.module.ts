@@ -1,12 +1,13 @@
 import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { AppController } from './app.controller';
+import { CatalogModule } from './catalog';
 import { HttpExceptionFilter, RequestIdMiddleware } from './common';
 import { AppConfigModule } from './config';
 import { HealthModule } from './health';
 
 @Module({
-  imports: [AppConfigModule, HealthModule],
+  imports: [AppConfigModule, HealthModule, CatalogModule],
   controllers: [AppController],
   providers: [
     {
