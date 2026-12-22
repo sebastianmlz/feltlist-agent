@@ -715,13 +715,22 @@ describe('CatalogModule & catalog barrel', () => {
         .compile();
 
       const service = moduleRef.get(CatalogService);
-      const pending = service.resolveBatch(batch.map((entry) => entry.proposal));
+      let batchSettled = false;
+      const pending = service.resolveBatch(batch.map((entry) => entry.proposal)).finally(() => {
+        batchSettled = true;
+      });
 
-      await flushMicrotasks();
+      while (!batchSettled && pendingResponses.length < 4) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
       expect(inFlight).toBe(4);
       expect(maxInFlight).toBe(4);
 
-      while (pendingResponses.length > 0) {
+      while (!batchSettled || pendingResponses.length > 0) {
+        if (pendingResponses.length === 0) {
+          await new Promise((resolve) => setImmediate(resolve));
+          continue;
+        }
         const current = pendingResponses.splice(0, pendingResponses.length).reverse();
         for (const entry of current) {
           entry.deferred.resolve(jsonResponse({ data: [entry.raw], total: 1 }));
