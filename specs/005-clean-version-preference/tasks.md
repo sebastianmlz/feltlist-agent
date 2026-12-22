@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Añade `explicit?: boolean | null` a `TrackMatchCandidate` y `DeduplicableTrack`, `preferClean?: boolean` a `TrackMatchOptions` y el tipo `TrackDeduplicateOptions` (`{ preferClean?: boolean }`) como segundo parámetro opcional de `deduplicateTracks`. Cuando `preferClean` es `true`, prioriza candidatos válidos por nivel de limpieza (`explicit === false` > `explicit == null` > `explicit === true`) antes de desempatar por puntuación y `compareTrackQuality`, manteniendo todos los umbrales, el rechazo de junk/variantes no pedidas y la selección del candidato explícito cuando es el único válido. Sin `preferClean` (o `false`), preserva exactamente el comportamiento actual. Añade pruebas unitarias con fixtures realistas (`HUMBLE.`, `Still D.R.E.`, junk limpio, solo explícito, niveles `false`/`null`/`true` y deduplicación).
 
-- [ ] **T2 — Exclusión de candidatos explícitos en `ItunesClient.findFallback`**
+- [x] **T2 — Exclusión de candidatos explícitos en `ItunesClient.findFallback`**
   - `cubre:` CA-3, CA-4
   - `archivos:` `src/catalog/itunes.types.ts`, `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`
   - `complejidad:` baja

@@ -43,6 +43,8 @@ export interface ItunesSearchOptions {
   timeoutMs?: number;
   /** Override opcional de umbrales pasados a selectBestTrackMatch. */
   matchOptions?: TrackMatchOptions;
+  /** Si es `false`, excluye candidatos explícitos y prioriza los confirmados limpios. */
+  allowExplicit?: boolean;
 }
 
 export interface ItunesTrack {
