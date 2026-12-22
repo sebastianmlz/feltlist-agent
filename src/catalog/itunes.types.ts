@@ -62,6 +62,8 @@ export interface ItunesFallbackResult {
   title: string;
   artist: string;
   album: string;
+  durationSec?: number;
+  explicit: boolean | null;
   previewUrl: string | null;
   coverUrl: string | null;
   externalUrl: string | null;

@@ -35,7 +35,8 @@ function positiveOrDefault(value: number | undefined, fallback: number): number 
   return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-function retryAfterMs(header: string | null, now: number, fallback: number): number {
+function retryAfterMs(rawHeader: string | null, now: number, fallback: number): number {
+  const header = rawHeader?.trim();
   if (!header) return fallback;
   let delay: number;
   if (/^\d+$/.test(header)) {
@@ -106,18 +107,7 @@ export class ItunesClient {
     if (!candidates.length) return null;
 
     const match = selectBestTrackMatch({ artist, title }, candidates, options.matchOptions);
-    if (!match) return null;
-
-    const track = match.candidate;
-    return {
-      itunesTrackId: track.itunesTrackId,
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      previewUrl: track.previewUrl,
-      coverUrl: track.coverUrl,
-      externalUrl: track.externalUrl,
-    };
+    return match?.candidate ?? null;
   }
 
   private reserveRequest(): boolean {
@@ -172,10 +162,10 @@ export class ItunesClient {
       const tracks = parseItunesSearchResponse(await response.json());
       if (tracks === null) this.logger.warn('Invalid iTunes search response');
       return tracks;
-    } catch {
-      this.logger.warn(
-        controller.signal.aborted ? 'iTunes search timed out' : 'iTunes search failed',
-      );
+    } catch (error) {
+      const reason = controller.signal.aborted ? 'iTunes search timed out' : 'iTunes search failed';
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`${reason}: ${detail}`);
       return null;
     } finally {
       clearTimeout(timer);

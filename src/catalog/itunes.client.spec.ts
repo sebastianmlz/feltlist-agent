@@ -326,12 +326,46 @@ describe('ItunesClient', () => {
         title: 'Three Little Birds',
         artist: 'Bob Marley & The Wailers',
         album: 'Exodus',
+        durationSec: 181,
+        explicit: false,
         previewUrl: ITUNES_PREVIEW_M4A,
         coverUrl: ITUNES_ARTWORK_600,
         externalUrl: ITUNES_VIEW_URL,
       };
 
       expect(result).toEqual(expected);
+    });
+
+    it('CA-2: propagates explicit flag and durationSec from the winning track', async () => {
+      const explicitFetch = vi.fn<FetchLike>().mockResolvedValue(
+        createItunesResponse([
+          createRawItunesSong({
+            trackId: 1440811606,
+            trackTimeMillis: 224693,
+            trackExplicitness: 'explicit',
+          }),
+        ]),
+      );
+      const explicitClient = new ItunesClient(createConfig(), explicitFetch);
+      const explicitResult = await explicitClient.findFallback(createFallbackQuery());
+
+      expect(explicitResult?.explicit).toBe(true);
+      expect(explicitResult?.durationSec).toBe(225);
+
+      const unknownFetch = vi.fn<FetchLike>().mockResolvedValue(
+        createItunesResponse([
+          createRawItunesSong({
+            trackId: 1440811607,
+            trackTimeMillis: null,
+            trackExplicitness: null,
+          }),
+        ]),
+      );
+      const unknownClient = new ItunesClient(createConfig(), unknownFetch);
+      const unknownResult = await unknownClient.findFallback(createFallbackQuery());
+
+      expect(unknownResult?.explicit).toBeNull();
+      expect(unknownResult?.durationSec).toBeUndefined();
     });
 
     it('CA-1: clears timeout timer after a successful response', async () => {
@@ -833,7 +867,7 @@ describe('ItunesClient', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('CA-4: warns and returns null without retrying on network error', async () => {
+    it('CA-4: warns with error detail and returns null without retrying on network error', async () => {
       const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       const fetchFn = vi.fn<FetchLike>().mockRejectedValue(new TypeError('fetch failed'));
       const client = new ItunesClient(createConfig(), fetchFn);
@@ -848,9 +882,10 @@ describe('ItunesClient', () => {
       expect(result).toBeNull();
       expect(fetchFn).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('fetch failed'));
     });
 
-    it('CA-4: warns and returns null on corrupt JSON body', async () => {
+    it('CA-4: warns with error detail and returns null on corrupt JSON body', async () => {
       const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       const fetchFn = vi.fn<FetchLike>().mockResolvedValue(
         new Response('not-valid-json{', {
@@ -870,6 +905,22 @@ describe('ItunesClient', () => {
       expect(result).toBeNull();
       expect(fetchFn).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/json/i));
+    });
+
+    it('CA-4: stringifies non-Error failures in Logger.warn and returns null', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fetchFn = vi.fn<FetchLike>().mockRejectedValue('unexpected transport string failure');
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(createFallbackQuery());
+
+      expect(result).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('unexpected transport string failure'),
+      );
     });
 
     it('CA-4: warns and returns null on malformed root envelope', async () => {
@@ -1165,6 +1216,49 @@ describe('ItunesClient', () => {
       pastClock.advance(1);
       expect(await pastClient.findFallback(createFallbackQuery())).not.toBeNull();
       expect(pastFetch).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledTimes(6);
+    });
+
+    it('CA-4: trims Retry-After headers when responses use mocks without real Headers normalization', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const base = 1_700_000_000_000;
+      const cases = [
+        { header: '  15  ', expectedMs: 15_000 },
+        { header: `  ${new Date(base + 25_000).toUTCString()}  `, expectedMs: 25_000 },
+        { header: '   ', expectedMs: 12_000 },
+      ];
+
+      for (const { header, expectedMs } of cases) {
+        const clock = createFakeClock(base);
+        const mockRateLimitedResponse = {
+          ok: false,
+          status: 429,
+          headers: { get: () => header },
+        } as unknown as Response;
+        const fetchFn = vi
+          .fn<FetchLike>()
+          .mockResolvedValueOnce(mockRateLimitedResponse)
+          .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+        const client = new ItunesClient(
+          createConfig(),
+          fetchFn,
+          ITUNES_DEFAULT_BASE_URL,
+          clock.now,
+          { defaultCooldownMs: 12_000 },
+        );
+
+        expect(await client.findFallback(createFallbackQuery())).toBeNull();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        clock.advance(expectedMs - 1);
+        expect(await client.findFallback(createFallbackQuery())).toBeNull();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        clock.advance(1);
+        expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+      }
+
       expect(warnSpy).toHaveBeenCalledTimes(6);
     });
 

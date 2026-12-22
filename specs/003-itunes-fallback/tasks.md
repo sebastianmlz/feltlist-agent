@@ -22,3 +22,9 @@
   - `archivos:` `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`, `src/catalog/index.ts`
   - `complejidad:` media
   - Qué cambia y por qué: Agrega en `ItunesClient` la ventana deslizante no bloqueante en memoria (20 req / 60 s por defecto, con registro sincrónico antes del `await fetch` para seguridad bajo concurrencia y sin consumir cupo en short-circuits) y el cooldown automático tras HTTP 429 respetando `Retry-After` (segundos o HTTP-date acotado a `1_000..300_000` ms, default `60_000` ms) con recuperación automática al vencer la ventana/cooldown. Añade tests deterministas con `ITUNES_NOW_TOKEN`, pruebas de resolución NestJS DI (con tokens y fallback a `globalThis.fetch`) y re-exporta la API pública en `src/catalog/index.ts`.
+
+- [x] **T4 — Cierre de hallazgo de auditoría (#2) y observaciones de evaluación (T2, T3)**
+  - `cubre:` CA-2, CA-4, CA-5
+  - `archivos:` `src/catalog/itunes.types.ts`, `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: (1) Expone `explicit` y `durationSec` en `ItunesFallbackResult` (`itunes.types.ts`) y los propaga desde el track ganador en `ItunesClient.findFallback`. (2) En el `catch` de `ItunesClient`, incluye el detalle del error (`error instanceof Error ? error.message : String(error)`) en `Logger.warn` para distinguir fallos de red de JSON corrupto. (3) Aplica `header?.trim()` en `retryAfterMs` para blindar el parsing ante mocks sin `Headers` real. Añade tests unitarios para los 3 cambios (sin romper los 235 existentes).
