@@ -138,6 +138,7 @@ export function normalizeArtist(artist: string): string;
 export function normalizeTitle(title: string): string;
 export function normalizeCoreTitle(title: string): string;
 export function splitArtistMembers(artist: string): string[];
+export function isTitleSegment(title: string): boolean;
 export function normalizeIsrc(isrc: string | null | undefined): string | null;
 export function buildTrackFallbackKey(artist: string, title: string): string | null;
 export function extractTrackVariants(input: {
@@ -186,8 +187,8 @@ export function deduplicateTracks<T extends DeduplicableTrack>(
 
 Contrato de comportamiento de scoring, selección y deduplicación:
 - **Similitud por campo (`[0, 1]`):** combina similitud de caracteres (Levenshtein normalizado sobre forma normalizada y forma sin espacios para diferencias tipo `alt-J` vs `altJ`) y similitud de tokens (coeficiente Dice `2|A∩B|/(|A|+|B|)`), tomando el máximo entre ambas métricas normalizadas; devuelve `1` en igualdad exacta y `0` si algún lado está vacío. Los nombres de solo símbolos (`÷`, `!!!`) se comparan tal cual.
-- **Artista:** si un nombre está contenido en otro sin separador (`Queen` / `Queen Latifah`), Dice se pondera por cobertura. Si los integrantes de un crédito están todos en el otro (`Bob Marley` / `Bob Marley & The Wailers`), `artistScore` es al menos `0.9`.
-- **Título:** números de parte o números del título base presentes en ambos y distintos dan `0`. Si el título base coincide (`Hey Jude - 2015 Mix`), `titleScore` es al menos `0.85`. El resto necesita `0.85` de similitud, para no aceptar otra canción del mismo artista.
+- **Artista:** si un nombre está contenido en otro sin separador (`Queen` / `Queen Latifah`), Dice se pondera por cobertura. Si los integrantes de un crédito están todos en el otro (`Bob Marley` / `Bob Marley & The Wailers`), `artistScore` es al menos `0.9`. Trade-off aceptado: `Simon` también coincide con `Simon & Garfunkel`, y el título exigente es lo que evita el falso positivo.
+- **Título:** números de parte o números del título base presentes en ambos y distintos dan `0`, igual que un segmento (`(Reprise)`, `(Interlude)`, `(Commentary)`) presente en un solo lado. Si el título base coincide (`Hey Jude - 2015 Mix`), `titleScore` es al menos `0.85`. El resto necesita `0.85` de similitud, para no aceptar otra canción del mismo artista.
 - **Puntuación combinada y penalizaciones (`scoreTrackCandidate`):**
   - `baseScore = 0.45 * artistScore + 0.55 * titleScore`.
   - Si el candidato tiene al menos una variante `junk`: añade penalización `0.60`.

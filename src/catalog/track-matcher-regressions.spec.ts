@@ -66,6 +66,9 @@ describe('titles by the same artist', () => {
     ['Beethoven', 'Symphony No. 5 in C Minor', 'Beethoven', 'Symphony No. 9 in C Minor'],
     ['Sam Smith', 'Stay', 'Sam Smith', 'Stay (With Me)'],
     ['Nirvana', 'Lithium', 'Nirvana', 'Lithium (Demo)'],
+    ['Adele', 'Easy On Me', 'Adele', 'Easy On Me (Commentary)'],
+    ['Pink Floyd', 'Time', 'Pink Floyd', 'Time - Reprise'],
+    ['Pink Floyd', 'Time (Reprise)', 'Pink Floyd', 'Time'],
   ])('CA-2: rejects %s - %s against %s - %s', (...pair) => {
     expect(matches(pair)).toBe(false);
   });
@@ -92,6 +95,8 @@ describe('titles by the same artist', () => {
     ['Metro Boomin', 'Creepin', 'Metro Boomin', "Creepin' (with 21 Savage)"],
     ['The Kid LAROI', 'Stay', 'The Kid LAROI', 'STAY (with Justin Bieber) (Radio Edit)'],
     ['Soda Stereo', 'De Musica Ligera', 'Soda Stereo', 'De Música Ligera Remasterizado 2007'],
+    ['Pink Floyd', 'Breathe (Reprise)', 'Pink Floyd', 'Breathe - Reprise'],
+    ['M83', 'Intro', 'M83', 'Intro (2021 Remaster)'],
     ['Ed Sheeran', '÷', 'Ed Sheeran', '÷'],
     ['!!!', 'Must Be the Moon', '!!!', 'Must Be the Moon'],
   ])('CA-2: accepts %s - %s against %s - %s', (...pair) => {

@@ -12,6 +12,7 @@ import {
 import {
   buildTrackFallbackKey,
   extractTrackVariants,
+  isTitleSegment,
   normalizeArtist,
   normalizeCoreTitle,
   normalizeIsrc,
@@ -119,6 +120,7 @@ function scoreTitle(a: string, b: string, normalizedA: string, normalizedB: stri
   const coreA = normalizeCoreTitle(a);
   const coreB = normalizeCoreTitle(b);
   if (
+    isTitleSegment(a) !== isTitleSegment(b) ||
     numbersConflict(normalizedA, normalizedB, /\bpart \d+/gu) ||
     numbersConflict(coreA, coreB, /\d+/gu)
   ) {

@@ -16,6 +16,7 @@
 | --- | --- | :-: | :-: | --- |
 | Spec | omitida | 0 | 0 | Omitida para ahorrar cuota (1 sola auditoría al final). |
 | Rama | Sonnet 5.5 Low | 4 | 3 | Tomados #1 (`Queen`/`Queen Latifah`), #2 (variantes condicionales en clave fallback) y #3 (`With` en títulos); #4 omitido por decisión del usuario. |
+| T5 (PR #57) | Gemini Helium Medium | 3 | 2 | Tomados #1 (`(Commentary)`/`(Reprise)`) y #2 (trade-off documentado); #3 omitido: la guarda `(With ...)` actual ya es la opción conservadora. |
 
 ## Observaciones del evaluador
 

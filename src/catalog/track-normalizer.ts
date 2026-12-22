@@ -148,6 +148,17 @@ export function normalizeCoreTitle(title: string): string {
   return core || normalizeTitle(title);
 }
 
+const SEGMENT = /\b(?:intro|outro|interlude|prelude|reprise|skit|commentary)\b/u;
+
+function delimitedBlocks(title: string): string[] {
+  return [...(title.match(BRACKETS) ?? []), ...title.split(DASH).slice(1)].map(normalizeTrackText);
+}
+
+/** `Time (Reprise)` o `Easy On Me (Commentary)`: otra pista, no una edición de la canción. */
+export function isTitleSegment(title: string): boolean {
+  return delimitedBlocks(title).some((block) => SEGMENT.test(block));
+}
+
 export function normalizeIsrc(isrc: string | null | undefined): string | null {
   return isrc?.replace(/[\s-]/gu, '').toUpperCase() || null;
 }
@@ -166,9 +177,7 @@ export function extractTrackVariants(input: {
   album?: string;
 }): ExtractedTrackVariants {
   const title = normalizeTrackText(input.title);
-  const blocks = [...(input.title.match(BRACKETS) ?? []), ...input.title.split(DASH).slice(1)].map(
-    normalizeTrackText,
-  );
+  const blocks = delimitedBlocks(input.title);
   const album = normalizeTrackText(input.album ?? '');
   // Un álbum homónimo (`Lullaby - Single`) no aporta evidencia de que sea una versión junk.
   const selfTitled = album.replace(/ (?:single|ep)$/u, '') === title;
