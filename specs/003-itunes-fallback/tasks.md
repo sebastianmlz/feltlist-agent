@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Implementa `@Injectable() ItunesClient` con `findFallback`: short-circuit cuando `previewUrl` y `coverUrl` ya vienen poblados (o falta `artist`/`title`), consulta plana `GET /search?term=...&media=music&entity=song&limit=<limit>` protegida por `AbortController` (`AppConfigService.httpTimeoutMs`), filtrado a candidatos que aporten al menos un campo faltante, validación obligatoria con `selectBestTrackMatch` y degradación silenciosa uniforme (`Logger.warn` + `null`) ante HTTP 429, 4xx/5xx, timeout (en `fetch` y `response.json()`), red, JSON corrupto o envelope malformado. Las pruebas cubren fixtures realistas con casos positivos de colaboradores/ediciones benignas (`Bob Marley & The Wailers`, `Queen & David Bowie`, `Kendrick Lamar & SZA`, `Daft Punk, Pharrell Williams & Nile Rodgers`, `Soda Stereo` remaster y variante `En Vivo` pedida) y casos opuestos rechazados (`Queen Latifah`, `Queen & Adam Lambert`, `Prince`, `Someone Like Me`, `Pt. 1` vs `Pt. 2`, junk `karaoke`/`tribute`/`lullaby`, `En Vivo` no pedido y candidato sin el campo faltante).
 
-- [ ] **T3 — Protección activa contra HTTP 429 (ventana deslizante + cooldown `Retry-After`), DI de NestJS y barrel de `catalog`**
+- [x] **T3 — Protección activa contra HTTP 429 (ventana deslizante + cooldown `Retry-After`), DI de NestJS y barrel de `catalog`**
   - `cubre:` CA-1, CA-4, CA-5
   - `archivos:` `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`, `src/catalog/index.ts`
   - `complejidad:` media
