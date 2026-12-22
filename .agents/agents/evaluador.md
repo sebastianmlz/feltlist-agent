@@ -36,5 +36,5 @@ Recibes la tarea con `pnpm lint`, `pnpm typecheck`, `pnpm test` y `pnpm test:e2e
 estado: aprobado | rechazado
 motivo: máximo 3 líneas (si rechazas, indica archivo y cambio exacto)
 archivos: rutas revisadas
-observaciones: máximo 3 líneas con mejoras menores no bloqueantes, o ninguna
+observaciones: lista breve o ninguna. Cada observación indica `<archivo>: cómo está hoy -> propuesta: <qué mejorar>` (máximo 3 observaciones no bloqueantes)
 ```

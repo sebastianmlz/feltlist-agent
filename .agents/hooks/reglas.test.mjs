@@ -111,4 +111,54 @@ test('auditor is strictly read-only and cannot access engram', () => {
     toolCall: { name: 'run_command', args: { CommandLine: 'git diff main...HEAD' } },
   });
   assert.equal(allowedDiff.decision, undefined);
+
+  const deniedRedirect = evaluateHook({
+    lastUserInput: 'Rol: lee .agents/agents/auditor.md',
+    toolCall: { name: 'run_command', args: { CommandLine: 'git diff > out.txt' } },
+  });
+  assert.equal(deniedRedirect.decision, 'deny');
+
+  const deniedChain = evaluateHook({
+    lastUserInput: 'Rol: lee .agents/agents/auditor.md',
+    toolCall: { name: 'run_command', args: { CommandLine: 'git status; rm -rf dist' } },
+  });
+  assert.equal(deniedChain.decision, 'deny');
+
+  const allowedOrcaQuoted = evaluateHook({
+    lastUserInput: 'Rol: lee .agents/agents/auditor.md',
+    toolCall: {
+      name: 'run_command',
+      args: {
+        CommandLine:
+          "orca orchestration send --type worker_done --subject 'Audit' --body 'a; b | c -> d'",
+      },
+    },
+  });
+  assert.equal(allowedOrcaQuoted.decision, undefined);
+});
+
+test('planificador can run gh issue view and orca orchestration only', () => {
+  const allowedIssue = evaluateHook({
+    lastUserInput: 'Rol: lee .agents/agents/planificador.md',
+    toolCall: { name: 'run_command', args: { CommandLine: 'gh issue view 21' } },
+  });
+  assert.equal(allowedIssue.decision, undefined);
+
+  const allowedOrca = evaluateHook({
+    lastUserInput: 'Rol: lee .agents/agents/planificador.md',
+    toolCall: {
+      name: 'run_command',
+      args: {
+        CommandLine:
+          "orca orchestration send --type worker_done --subject 'Spec lista' --body 'ok; sin errores'",
+      },
+    },
+  });
+  assert.equal(allowedOrca.decision, undefined);
+
+  const deniedTest = evaluateHook({
+    lastUserInput: 'Rol: lee .agents/agents/planificador.md',
+    toolCall: { name: 'run_command', args: { CommandLine: 'pnpm test' } },
+  });
+  assert.equal(deniedTest.decision, 'deny');
 });

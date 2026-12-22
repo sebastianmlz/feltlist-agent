@@ -39,8 +39,11 @@ Responde solo con esto, en español:
 ```
 hallazgos: <n>
 
-1. [alta | media | baja] <archivo o sección>: <qué pasa y por qué importa, máximo 2 líneas>
-   propuesta: <qué cambiar, en una línea>
+1. [alta | media | baja] <archivo o sección>
+   como esta: <qué pasa hoy y por qué importa, máximo 2 líneas>
+   propuesta: <qué cambiar exactamente para mejorarlo, en una línea>
 ```
+
+Al enviar `worker_done` por `orca orchestration send`, envuelve `--body` en comillas simples para evitar expansión del shell.
 
 Sin hallazgos, responde solo `hallazgos: 0`.
