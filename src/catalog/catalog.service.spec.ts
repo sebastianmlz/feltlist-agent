@@ -83,9 +83,7 @@ function createDeezerTrack(overrides: Partial<DeezerTrack> = {}): DeezerTrack {
   };
 }
 
-function createItunesFallback(
-  overrides: Partial<ItunesFallbackResult> = {},
-): ItunesFallbackResult {
+function createItunesFallback(overrides: Partial<ItunesFallbackResult> = {}): ItunesFallbackResult {
   return {
     itunesTrackId: '1440811605',
     title: 'Harder, Better, Faster, Stronger',
@@ -133,7 +131,10 @@ function createNumberedBatch(count: number): Array<{
 
 function createService(options?: {
   catalogConcurrency?: number;
-  searchTracks?: (query: DeezerSearchQuery, options?: DeezerSearchOptions) => Promise<DeezerTrack[]>;
+  searchTracks?: (
+    query: DeezerSearchQuery,
+    options?: DeezerSearchOptions,
+  ) => Promise<DeezerTrack[]>;
   findFallback?: (
     query: ItunesFallbackQuery,
     options?: ItunesSearchOptions,
@@ -160,7 +161,10 @@ describe('CatalogService', () => {
       const trackByKey = new Map(
         batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
       );
-      const deferredByIndex = new Map<number, { deferred: Deferred<DeezerTrack[]>; track: DeezerTrack }>();
+      const deferredByIndex = new Map<
+        number,
+        { deferred: Deferred<DeezerTrack[]>; track: DeezerTrack }
+      >();
       let callIndex = 0;
       let inFlight = 0;
       let maxInFlight = 0;
@@ -232,7 +236,10 @@ describe('CatalogService', () => {
       const trackByKey = new Map(
         batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
       );
-      const deferreds = new Map<number, { deferred: Deferred<DeezerTrack[]>; track: DeezerTrack }>();
+      const deferreds = new Map<
+        number,
+        { deferred: Deferred<DeezerTrack[]>; track: DeezerTrack }
+      >();
       let seq = 0;
       let inFlight = 0;
       let maxInFlight = 0;
@@ -556,7 +563,11 @@ describe('CatalogService', () => {
       });
 
       const result = await service.resolveBatch([
-        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger', reason: 'Energetic synth groove' },
+        {
+          artist: 'Daft Punk',
+          title: 'Harder, Better, Faster, Stronger',
+          reason: 'Energetic synth groove',
+        },
       ]);
 
       expect(findFallback).not.toHaveBeenCalled();
@@ -1045,8 +1056,18 @@ describe('CatalogService', () => {
     });
 
     it('CA-4: omits reason property when the proposal does not include one and preserves it when defined', async () => {
-      const trackA = createDeezerTrack({ deezerTrackId: '1', isrc: 'ISRC1', artist: 'A', title: 'One' });
-      const trackB = createDeezerTrack({ deezerTrackId: '2', isrc: 'ISRC2', artist: 'B', title: 'Two' });
+      const trackA = createDeezerTrack({
+        deezerTrackId: '1',
+        isrc: 'ISRC1',
+        artist: 'A',
+        title: 'One',
+      });
+      const trackB = createDeezerTrack({
+        deezerTrackId: '2',
+        isrc: 'ISRC2',
+        artist: 'B',
+        title: 'Two',
+      });
 
       const { service } = createService({
         searchTracks: (query) => Promise.resolve(query.artist === 'A' ? [trackA] : [trackB]),
@@ -1265,9 +1286,7 @@ describe('CatalogService', () => {
         searchTracks: (query) =>
           query.artist === 'Buggy Artist'
             ? Promise.reject(unexpectedError)
-            : Promise.resolve([
-                createDeezerTrack({ artist: query.artist, title: query.title }),
-              ]),
+            : Promise.resolve([createDeezerTrack({ artist: query.artist, title: query.title })]),
       });
 
       await expect(
@@ -1309,9 +1328,7 @@ describe('CatalogService', () => {
       expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toContain('Broken Match');
       expect(result.tracks).toHaveLength(1);
       expect(result.tracks[0]?.deezerTrackId).toBe('901');
-      expect(result.unresolved).toEqual([
-        { proposal: proposals[1], reason: 'no_match' },
-      ]);
+      expect(result.unresolved).toEqual([{ proposal: proposals[1], reason: 'no_match' }]);
       expect(result.stats).toEqual({
         proposedCount: 2,
         resolvedCount: 1,
@@ -1437,8 +1454,12 @@ describe('CatalogService', () => {
         'not_found',
       ]);
       const loggedMessages = warnSpy.mock.calls.map((call) => String(call[0] ?? ''));
-      expect(loggedMessages.some((msg) => msg.includes('TIMEOUT') && msg.includes('Timeout Artist'))).toBe(true);
-      expect(loggedMessages.some((msg) => msg.includes('RATE_LIMITED') && msg.includes('Quota Artist'))).toBe(true);
+      expect(
+        loggedMessages.some((msg) => msg.includes('TIMEOUT') && msg.includes('Timeout Artist')),
+      ).toBe(true);
+      expect(
+        loggedMessages.some((msg) => msg.includes('RATE_LIMITED') && msg.includes('Quota Artist')),
+      ).toBe(true);
     });
 
     it('CA-2: trims surrounding whitespace from Deezer previewUrl and coverUrl and skips iTunes when both are present', async () => {

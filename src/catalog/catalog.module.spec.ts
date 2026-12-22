@@ -173,11 +173,7 @@ function createOfflineFetchModule(options: {
       { provide: ITUNES_FETCH_TOKEN, useValue: options.itunesFetch },
       ...(options.nowFn ? [{ provide: ITUNES_NOW_TOKEN, useValue: options.nowFn }] : []),
     ],
-    exports: [
-      DEEZER_FETCH_TOKEN,
-      ITUNES_FETCH_TOKEN,
-      ...(options.nowFn ? [ITUNES_NOW_TOKEN] : []),
-    ],
+    exports: [DEEZER_FETCH_TOKEN, ITUNES_FETCH_TOKEN, ...(options.nowFn ? [ITUNES_NOW_TOKEN] : [])],
   })
   class OfflineFetchModule {}
 
@@ -834,7 +830,9 @@ describe('CatalogModule & catalog barrel', () => {
       });
 
       const itunesFetch = vi.fn<FetchLike>(() =>
-        Promise.resolve(jsonResponse({ message: 'Too Many Requests' }, 429, { 'Retry-After': '60' })),
+        Promise.resolve(
+          jsonResponse({ message: 'Too Many Requests' }, 429, { 'Retry-After': '60' }),
+        ),
       );
 
       const OfflineFetchModule = createOfflineFetchModule({

@@ -63,7 +63,12 @@ export class CatalogService {
     const failures: UnresolvedCatalogProposal[] = [];
     proposals.forEach((proposal, index) => {
       const { artist, title } = proposal;
-      if (typeof artist === 'string' && typeof title === 'string' && artist.trim() && title.trim()) {
+      if (
+        typeof artist === 'string' &&
+        typeof title === 'string' &&
+        artist.trim() &&
+        title.trim()
+      ) {
         valid.push({ proposal, index });
       } else {
         failures[index] = { proposal, reason: 'invalid_proposal' };
@@ -94,8 +99,10 @@ export class CatalogService {
     }
 
     const tracks = deduplicateTracks(matches.filter((track) => track !== null));
-    const used = await mapWithConcurrency(tracks.filter(needsItunesFallback), concurrency, (track) =>
-      this.completeTrack(track, options),
+    const used = await mapWithConcurrency(
+      tracks.filter(needsItunesFallback),
+      concurrency,
+      (track) => this.completeTrack(track, options),
     );
     return buildResult(proposals.length, unresolved, tracks, used.filter(Boolean).length);
   }
