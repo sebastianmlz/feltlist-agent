@@ -6,16 +6,12 @@ Agentic playlist curation backend built with **NestJS** and **LangGraph JS**. Tu
 
 ## Architecture Overview
 
-```mermaid
-flowchart LR
-  A[POST /playlists/generate] --> B[plan_and_propose<br/>Gemini +40% buffer]
-  B --> C[resolve_catalog<br/>Deezer ISRC + iTunes fallback]
-  C --> D[validate_and_fit<br/>Duration ±5% / Count / Explicit / Rank]
-  D -->|Gaps & retryCount < 1| E[fill_gaps<br/>Gemini max 1 retry]
-  E --> C
-  D -->|Satisfied or retryCount >= 1| F[assemble_response<br/>Collage + Metrics + Attribution]
-  F --> G[Structured JSON Response]
-```
+> **Status:** in development. The Deezer search client is in place; the agent graph and `POST /playlists/generate` below are the v1.0.0 target. See the [roadmap](https://github.com/sebastianmlz/feltlist-agent/issues/23).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+  <img src="docs/assets/architecture-light.svg" width="100%" alt="Flow of POST /playlists/generate: plan_and_propose (Gemini) proposes songs, resolve_catalog matches them on Deezer with iTunes as fallback, and validate_and_fit checks the constraints. If songs or time are missing, fill_gaps (Gemini) runs once and goes back to resolve_catalog. Otherwise assemble_response returns the playlist JSON.">
+</picture>
 
 ## Documentation
 
