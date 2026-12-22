@@ -28,3 +28,9 @@
   - `archivos:` `src/catalog/itunes.types.ts`, `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`
   - `complejidad:` baja
   - Qué cambia y por qué: (1) Expone `explicit` y `durationSec` en `ItunesFallbackResult` (`itunes.types.ts`) y los propaga desde el track ganador en `ItunesClient.findFallback`. (2) En el `catch` de `ItunesClient`, incluye el detalle del error (`error instanceof Error ? error.message : String(error)`) en `Logger.warn` para distinguir fallos de red de JSON corrupto. (3) Aplica `header?.trim()` en `retryAfterMs` para blindar el parsing ante mocks sin `Headers` real. Añade tests unitarios para los 3 cambios (sin romper los 235 existentes).
+
+- [x] **T5 — Corrección posterior al merge: preview de otra versión y preview perdido**
+  - `cubre:` CA-1, CA-3
+  - `archivos:` `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: (1) `findFallback` aceptaba la versión de estudio cuando se pedía `En Vivo`/`Remix`, así que podía asignar el preview de otra grabación; ahora descarta candidatos sin la variante pedida, sin tocar el matcher de `002`. (2) Con `previewUrl` y `coverUrl` faltantes, un match exacto que solo traía portada ganaba a otro válido con preview; ahora se busca primero entre los que traen preview. También alinea `ItunesFallbackResult` en `design.md` con T4 (`explicit`, `durationSec`).
