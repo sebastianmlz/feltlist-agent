@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Tipos de dominio, helper `needsItunesFallback`, escalador de portadas y parser Zod de iTunes**
+- [x] **T1 — Tipos de dominio, helper `needsItunesFallback`, escalador de portadas y parser Zod de iTunes**
   - `cubre:` CA-1, CA-2, CA-5
   - `archivos:` `src/catalog/itunes.types.ts`, `src/catalog/itunes.schema.ts`, `src/catalog/itunes.schema.spec.ts`
   - `complejidad:` baja
