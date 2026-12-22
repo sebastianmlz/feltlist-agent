@@ -29,7 +29,7 @@ Usa siempre los IDs exactos de `orca agent models` (`--model` + `--effort`) e in
 ### Fase A — Planificación y Gate 1 (solo si la spec no está aprobada)
 
 1. Verifica si existen `specs/<NNN-feature>/{requirements,design,tasks}.md`:
-   - Si **NO existen**, lee el issue (`gh issue view <N>`) y lanza un worker de Orca para el **Planificador** (`--agent antigravity --model gemini-neon-high`) con el pedido:
+   - Si **NO existen**, lee el issue (`gh issue view <N>`) y lanza un worker de Orca para el **Planificador** (`--agent antigravity --model gemini-4-neon --effort high`) con el pedido:
      `Rol: lee .agents/agents/planificador.md y síguelo. Issue #<N>. Destino: specs/<NNN-feature>/.`
    - Si el planificador devuelve preguntas abiertas, trasládalas al usuario y retoma al planificador con las respuestas hasta cerrar `requirements.md`, `design.md`, `tasks.md` y `metricas.md`.
 2. **Auditoría de la spec (opcional para ahorrar cuota):**
@@ -59,7 +59,7 @@ Por cada tarea sin marcar `[ ]` en `tasks.md`, en orden secuencial:
    Feature: <NNN-feature>
    Tarea: Tn
    ```
-2. Lanza el Task Worker en Orca (`--agent antigravity --model gemini-helium-medium --spec-file .sdd/tarea.md`) y espera su respuesta (`estado`, `motivo`, `archivos`).
+2. Lanza el Task Worker en Orca (`--agent antigravity --model gemini-helium --effort medium --spec-file .sdd/tarea.md`) y espera su respuesta (`estado`, `motivo`, `archivos`).
 3. Si devuelve `hecho`, sigue con la siguiente tarea. Si devuelve `rechazado`, muestra `motivo` al usuario y espera decisión.
 
 ### Fase D — Auditoría de rama, Gate 2 y PR
@@ -78,18 +78,18 @@ Por cada tarea sin marcar `[ ]` en `tasks.md`, en orden secuencial:
 
 Recibes `Feature` y `Tarea`. Ejecuta solo esa tarea y responde con `worker_done` (`estado`, `motivo`, `archivos`):
 
-1. **Tester:** lanza worker de Orca (`--agent antigravity --model gemini-helium-high`, o `gemini-neon-medium` si la tarea indica `complejidad: alta` o es E2E) con:
+1. **Tester:** lanza worker de Orca (`--agent antigravity --model gemini-helium --effort high`, o `--model gemini-4-neon --effort medium` si la tarea indica `complejidad: alta` o es E2E) con:
    `Rol: lee .agents/agents/tester.md y síguelo. Tarea Tn de specs/<Feature>/tasks.md.`
    Si devuelve `rechazado`, detente. Si la tarea indica `implementador: ninguno`, salta al paso 3.
 2. **Implementador:**
-   - Intento 1: Codex `gpt-6.3-astra` (`medium`): `Rol: lee .agents/agents/implementador.md y síguelo. Tarea Tn de specs/<Feature>/tasks.md. Tests: <archivos>.`
-   - 1er rechazo: Codex `gpt-6.3-astra` (`high`) con el motivo del rechazo.
-   - 2do rechazo: Antigravity `gemini-neon-high` con el mismo rol y motivo.
-   - Si el implementador rechaza señalando un error concreto en un test, retoma al **Tester** con `gemini-neon-medium` (no cuenta como rechazo).
+   - Intento 1: Codex `gpt-6.3-astra` (`--effort medium`): `Rol: lee .agents/agents/implementador.md y síguelo. Tarea Tn de specs/<Feature>/tasks.md. Tests: <archivos>.`
+   - 1er rechazo: Codex `gpt-6.3-astra` (`--effort high`) con el motivo del rechazo.
+   - 2do rechazo: Antigravity `gemini-4-neon` (`--effort high`) con el mismo rol y motivo.
+   - Si el implementador rechaza señalando un error concreto en un test, retoma al **Tester** con `gemini-4-neon` (`--effort medium`, no cuenta como rechazo).
 3. **Checks:** corre `pnpm lint`, `pnpm typecheck`, `pnpm test --reporter=dot` y `pnpm test:e2e`. Si algo falla, cuenta como rechazo de código y vuelve al paso 2 sin llamar al evaluador.
-4. **Evaluador:** lanza worker de Orca (`--agent antigravity --model gemini-neon-high`) con:
+4. **Evaluador:** lanza worker de Orca (`--agent antigravity --model gemini-4-neon --effort high`) con:
    `Rol: lee .agents/agents/evaluador.md y síguelo. Tarea Tn de specs/<Feature>/tasks.md. Checks en verde.`
 5. **Resultado:**
    - `aprobado`: marca `[x]` en `tasks.md`, actualiza `metricas.md`, commitea (`feat(<alcance>): Tn <descripción> [CA-x]`, sin `Co-Authored-By`) y marca los CA completados en el issue `#N`.
    - `rechazado` por código: vuelve al paso 2 (máximo 2 rechazos; al 3ro detente y escala al usuario).
-   - `rechazado` por test débil: retoma al **Tester** (`gemini-neon-medium`) y vuelve a checks + evaluador.
+   - `rechazado` por test débil: retoma al **Tester** (`gemini-4-neon` `--effort medium`) y vuelve a checks + evaluador.
