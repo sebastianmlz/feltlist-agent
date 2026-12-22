@@ -537,7 +537,8 @@ describe('DeezerClient', () => {
       if (!call) {
         throw new Error('Expected globalThis.fetch to have been called');
       }
-      const calledUrl = call[0] instanceof Request ? new URL(call[0].url) : new URL(String(call[0]));
+      const calledUrl =
+        call[0] instanceof Request ? new URL(call[0].url) : new URL(String(call[0]));
       expect(`${calledUrl.origin}${calledUrl.pathname}`).toBe(`${DEEZER_DEFAULT_BASE_URL}/search`);
       expect(calledUrl.searchParams.get('q')).toBe('Daft Punk Discovery');
       expect(calledUrl.searchParams.get('limit')).toBe(String(DEEZER_DEFAULT_SEARCH_LIMIT));
