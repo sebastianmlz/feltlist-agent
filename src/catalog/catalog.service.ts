@@ -12,10 +12,15 @@ import {
 } from './catalog.types';
 import { mapWithConcurrency, normalizeConcurrency } from './concurrency';
 import { DeezerClient } from './deezer.client';
-import type { DeezerTrack } from './deezer.types';
+import { DeezerClientError, type DeezerTrack } from './deezer.types';
 import { ItunesClient } from './itunes.client';
 import { needsItunesFallback, type ItunesFallbackResult } from './itunes.types';
 import { deduplicateTracks, selectBestTrackMatch } from './track-matcher';
+import type { TrackMatchResult } from './track-matcher.types';
+
+function normalizeUrl(url: string | null | undefined): string | null {
+  return url?.trim() || null;
+}
 
 function buildResult(
   proposedCount: number,
@@ -57,7 +62,8 @@ export class CatalogService {
     const valid: { proposal: CatalogTrackProposal; index: number }[] = [];
     const failures: UnresolvedCatalogProposal[] = [];
     proposals.forEach((proposal, index) => {
-      if (proposal.artist.trim() && proposal.title.trim()) {
+      const { artist, title } = proposal;
+      if (typeof artist === 'string' && typeof title === 'string' && artist.trim() && title.trim()) {
         valid.push({ proposal, index });
       } else {
         failures[index] = { proposal, reason: 'invalid_proposal' };
@@ -104,20 +110,29 @@ export class CatalogService {
     try {
       candidates = await this.deezerClient.searchTracks(query, options.deezerOptions);
     } catch (error) {
-      this.logger.warn(`Deezer search failed for ${artist} - ${title}: ${String(error)}`);
+      if (!(error instanceof DeezerClientError)) throw error;
+      this.logger.warn(
+        `Deezer search failed for ${artist} - ${title} (${error.reason}): ${error.message}`,
+      );
       return { proposal, reason: 'deezer_error' };
     }
     if (!candidates.length) return { proposal, reason: 'not_found' };
-    const match = selectBestTrackMatch(query, candidates, options.matchOptions);
+    let match: TrackMatchResult<DeezerTrack> | null = null;
+    try {
+      match = selectBestTrackMatch(query, candidates, options.matchOptions);
+    } catch (error) {
+      this.logger.warn(`Track matching failed for ${artist} - ${title}: ${String(error)}`);
+    }
     if (!match) return { proposal, reason: 'no_match' };
 
-    const { rank, previewUrl, coverUrl, ...track } = match.candidate;
+    const { rank, ...track } = match.candidate;
+    const previewUrl = normalizeUrl(track.previewUrl);
     return {
       ...track,
       popularityRank: rank,
-      previewUrl: previewUrl?.trim() ? previewUrl : null,
-      previewSource: previewUrl?.trim() ? 'deezer' : 'none',
-      coverUrl: coverUrl?.trim() ? coverUrl : null,
+      previewUrl,
+      previewSource: previewUrl ? 'deezer' : 'none',
+      coverUrl: normalizeUrl(track.coverUrl),
       ...(reason !== undefined ? { reason } : {}),
     };
   }
@@ -137,11 +152,9 @@ export class CatalogService {
       this.logger.warn(`iTunes fallback failed for ${artist} - ${title}: ${String(error)}`);
       return false;
     }
-    if (!previewUrl && fallback?.previewUrl?.trim()) {
-      track.previewUrl = fallback.previewUrl;
-      track.previewSource = 'itunes';
-    }
-    if (!coverUrl && fallback?.coverUrl?.trim()) track.coverUrl = fallback.coverUrl;
+    track.previewUrl ??= normalizeUrl(fallback?.previewUrl);
+    track.coverUrl ??= normalizeUrl(fallback?.coverUrl);
+    if (!previewUrl && track.previewUrl) track.previewSource = 'itunes';
     return track.previewUrl !== previewUrl || track.coverUrl !== coverUrl;
   }
 }

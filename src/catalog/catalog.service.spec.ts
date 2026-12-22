@@ -1241,4 +1241,258 @@ describe('CatalogService', () => {
       expect(proposals[0]).toBe(proposal);
     });
   });
+
+  describe('T4 audit hardening (H1, H2, H3, O1, O2)', () => {
+    it('CA-4: rethrows unexpected non-DeezerClientError failures instead of masking them as CATALOG_UNAVAILABLE', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const unexpectedError = new TypeError('Unexpected bug inside Deezer response mapping');
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.reject(unexpectedError),
+      });
+
+      await expect(
+        service.resolveBatch([{ artist: 'Daft Punk', title: 'One More Time' }]),
+      ).rejects.toBe(unexpectedError);
+
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(findFallback).not.toHaveBeenCalled();
+    });
+
+    it('CA-4: rethrows unexpected non-DeezerClientError failures even when other proposals in the batch succeed', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const unexpectedError = new Error('Unexpected programming failure');
+      const { service } = createService({
+        searchTracks: (query) =>
+          query.artist === 'Buggy Artist'
+            ? Promise.reject(unexpectedError)
+            : Promise.resolve([
+                createDeezerTrack({ artist: query.artist, title: query.title }),
+              ]),
+      });
+
+      await expect(
+        service.resolveBatch([
+          { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+          { artist: 'Buggy Artist', title: 'Crash Track' },
+        ]),
+      ).rejects.toBe(unexpectedError);
+    });
+
+    it('CA-4: catches selectBestTrackMatch errors per proposal, logs Logger.warn, marks unresolved as no_match, and completes valid proposals', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const validTrack = createDeezerTrack({
+        deezerTrackId: '901',
+        isrc: 'GBDUW0000059',
+        artist: 'Daft Punk',
+        title: 'Harder, Better, Faster, Stronger',
+      });
+      const malformedCandidate = createDeezerTrack({
+        deezerTrackId: '902',
+        isrc: 'XXERR0000001',
+        artist: undefined as unknown as string,
+        title: 'Corrupt Candidate',
+      });
+      const proposals: CatalogTrackProposal[] = [
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger', reason: 'Valid opener' },
+        { artist: 'Broken Match', title: 'Corrupt Candidate' },
+      ];
+
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve(query.artist === 'Broken Match' ? [malformedCandidate] : [validTrack]),
+      });
+
+      const result = await service.resolveBatch(proposals);
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toContain('Broken Match');
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]?.deezerTrackId).toBe('901');
+      expect(result.unresolved).toEqual([
+        { proposal: proposals[1], reason: 'no_match' },
+      ]);
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+    });
+
+    it('CA-4: marks a proposal whose matcher throws as no_match without throwing CATALOG_UNAVAILABLE even when it is the only proposal', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const malformedCandidate = createDeezerTrack({
+        artist: undefined as unknown as string,
+      });
+      const proposal: CatalogTrackProposal = { artist: 'Only Broken', title: 'Song' };
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([malformedCandidate]),
+      });
+
+      const result = await service.resolveBatch([proposal]);
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(result.tracks).toEqual([]);
+      expect(result.unresolved).toEqual([{ proposal, reason: 'no_match' }]);
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 0,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+    });
+
+    it('CA-4: treats non-string artist or title values as invalid_proposal without throwing or calling providers', async () => {
+      const validTrack = createDeezerTrack({
+        deezerTrackId: '903',
+        artist: 'Coldplay',
+        title: 'Clocks',
+      });
+      const proposals = [
+        { artist: null, title: 'Null Artist' },
+        { artist: 'Undefined Title', title: undefined },
+        { artist: 42, title: 'Numeric Artist' },
+        { artist: 'Coldplay', title: 'Clocks' },
+      ] as unknown as CatalogTrackProposal[];
+
+      const { service, searchTracks, findFallback } = createService({
+        searchTracks: () => Promise.resolve([validTrack]),
+      });
+
+      const result = await service.resolveBatch(proposals);
+
+      expect(searchTracks).toHaveBeenCalledTimes(1);
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]?.deezerTrackId).toBe('903');
+      expect(result.unresolved).toEqual([
+        { proposal: proposals[0], reason: 'invalid_proposal' },
+        { proposal: proposals[1], reason: 'invalid_proposal' },
+        { proposal: proposals[2], reason: 'invalid_proposal' },
+      ]);
+      expect(result.stats).toEqual({
+        proposedCount: 4,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 0,
+      });
+    });
+
+    it('CA-4: returns empty result without CATALOG_UNAVAILABLE when all proposals have non-string artist or title', async () => {
+      const proposals = [
+        { artist: null, title: 'Missing' },
+        { artist: 'Valid', title: 123 },
+      ] as unknown as CatalogTrackProposal[];
+      const { service, searchTracks, findFallback } = createService();
+
+      const result = await service.resolveBatch(proposals);
+
+      expect(searchTracks).not.toHaveBeenCalled();
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        tracks: [],
+        unresolved: [
+          { proposal: proposals[0], reason: 'invalid_proposal' },
+          { proposal: proposals[1], reason: 'invalid_proposal' },
+        ],
+        stats: {
+          proposedCount: 2,
+          resolvedCount: 0,
+          fallbackUsedCount: 0,
+          missingPreviewCount: 0,
+        },
+        attribution: {
+          providers: [],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+      });
+    });
+
+    it('CA-4: includes DeezerClientError.reason in Logger.warn when a Deezer search fails partially', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service } = createService({
+        searchTracks: (query) => {
+          if (query.artist === 'Timeout Artist') {
+            return Promise.reject(new DeezerClientError('TIMEOUT', 'Deezer request timed out'));
+          }
+          if (query.artist === 'Quota Artist') {
+            return Promise.reject(
+              new DeezerClientError('RATE_LIMITED', 'Deezer quota exceeded', { statusCode: 429 }),
+            );
+          }
+          return Promise.resolve([]);
+        },
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Timeout Artist', title: 'Track A' },
+        { artist: 'Quota Artist', title: 'Track B' },
+        { artist: 'Empty Artist', title: 'Track C' },
+      ]);
+
+      expect(result.unresolved.map((item) => item.reason)).toEqual([
+        'deezer_error',
+        'deezer_error',
+        'not_found',
+      ]);
+      const loggedMessages = warnSpy.mock.calls.map((call) => String(call[0] ?? ''));
+      expect(loggedMessages.some((msg) => msg.includes('TIMEOUT') && msg.includes('Timeout Artist'))).toBe(true);
+      expect(loggedMessages.some((msg) => msg.includes('RATE_LIMITED') && msg.includes('Quota Artist'))).toBe(true);
+    });
+
+    it('CA-2: trims surrounding whitespace from Deezer previewUrl and coverUrl and skips iTunes when both are present', async () => {
+      const deezerTrack = createDeezerTrack({
+        previewUrl: `  ${DEEZER_PREVIEW_URL}  `,
+        coverUrl: `\t${DEEZER_COVER_URL}\n`,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: DEEZER_COVER_URL,
+        previewSource: 'deezer',
+      });
+    });
+
+    it('CA-2: trims surrounding whitespace from iTunes fallback previewUrl and coverUrl when Deezer has blank URLs', async () => {
+      const deezerTrack = createDeezerTrack({
+        previewUrl: '   ',
+        coverUrl: '  ',
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: `  ${ITUNES_PREVIEW_URL}  `,
+              coverUrl: `  ${ITUNES_COVER_URL}\n`,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: ITUNES_PREVIEW_URL,
+        coverUrl: ITUNES_COVER_URL,
+        previewSource: 'itunes',
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+    });
+  });
 });

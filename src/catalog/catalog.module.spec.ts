@@ -35,11 +35,7 @@ import type {
   UnresolvedCatalogReason,
 } from './index';
 import { ItunesClient } from './itunes.client';
-import {
-  ITUNES_FETCH_TOKEN,
-  ITUNES_NOW_TOKEN,
-  ITUNES_RATE_LIMIT_OPTIONS_TOKEN,
-} from './itunes.types';
+import { ITUNES_FETCH_TOKEN, ITUNES_NOW_TOKEN } from './itunes.types';
 
 interface RawDeezerTrack {
   id: number;
@@ -169,7 +165,6 @@ function createOfflineFetchModule(options: {
   deezerFetch: FetchLike;
   itunesFetch: FetchLike;
   nowFn?: () => number;
-  maxRequestsPerWindow?: number;
 }) {
   @Global()
   @Module({
@@ -177,20 +172,11 @@ function createOfflineFetchModule(options: {
       { provide: DEEZER_FETCH_TOKEN, useValue: options.deezerFetch },
       { provide: ITUNES_FETCH_TOKEN, useValue: options.itunesFetch },
       ...(options.nowFn ? [{ provide: ITUNES_NOW_TOKEN, useValue: options.nowFn }] : []),
-      ...(options.maxRequestsPerWindow !== undefined
-        ? [
-            {
-              provide: ITUNES_RATE_LIMIT_OPTIONS_TOKEN,
-              useValue: { maxRequestsPerWindow: options.maxRequestsPerWindow },
-            },
-          ]
-        : []),
     ],
     exports: [
       DEEZER_FETCH_TOKEN,
       ITUNES_FETCH_TOKEN,
       ...(options.nowFn ? [ITUNES_NOW_TOKEN] : []),
-      ...(options.maxRequestsPerWindow !== undefined ? [ITUNES_RATE_LIMIT_OPTIONS_TOKEN] : []),
     ],
   })
   class OfflineFetchModule {}

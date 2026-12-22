@@ -22,3 +22,9 @@
   - `archivos:` `src/catalog/catalog.module.ts`, `src/catalog/index.ts`, `src/app.module.ts`, `src/catalog/catalog.module.spec.ts`
   - `complejidad:` baja
   - Qué cambia y por qué: Crea `CatalogModule` registrando y exportando `DeezerClient`, `ItunesClient` y `CatalogService`, importa `CatalogModule` en `AppModule` y re-exporta la nueva API pública en `src/catalog/index.ts`. Añade `catalog.module.spec.ts` validando resolución DI en `CatalogModule` y `AppModule`, exportaciones del barrel y un flujo integrado 100% offline (`CatalogService` + `DeezerClient` + `ItunesClient` reales con únicamente `DEEZER_FETCH_TOKEN` e `ITUNES_FETCH_TOKEN` mockeados).
+
+- [x] **T4 — Cierre de auditoría (Gate 2): error handling de Deezer/matcher, validación string, logs con `reason`, recorte de URLs y limpieza de helper de test**
+  - `cubre:` CA-2, CA-4, CA-5
+  - `archivos:` `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`, `src/catalog/catalog.module.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: (H1) En `searchDeezer`, capturar únicamente `DeezerClientError` como `deezer_error` (re-lanzar errores inesperados para no enmascarar bugs con `503 CATALOG_UNAVAILABLE`). (H2) Envolver `selectBestTrackMatch` dentro de `try/catch` por propuesta para que un fallo puntual registre `Logger.warn` y pase a `unresolved` (`'no_match'`) sin abortar el lote. (H3) Validar `typeof proposal.artist === 'string'` y `typeof proposal.title === 'string'` antes de `.trim()`. (O1) Incluir `error.reason` en `Logger.warn` cuando sea `DeezerClientError`. (O2) Normalizar `previewUrl` y `coverUrl` con `trim() || null` en `searchDeezer` y `completeTrack`. (O3) Eliminar la opción sin uso `maxRequestsPerWindow` de `createOfflineFetchModule` en `catalog.module.spec.ts`. Añadir tests unitarios tanto para los nuevos casos de error/validación como para los casos válidos que deben seguir pasando.
