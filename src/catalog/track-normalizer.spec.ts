@@ -171,6 +171,7 @@ describe('normalizeArtist', () => {
     expect(normalizeArtist('Gorillaz (feat. Del the Funky Homosapien)')).toBe('gorillaz');
     expect(normalizeArtist('Mark Ronson [ft. Bruno Mars]')).toBe('mark ronson');
     expect(normalizeArtist('David Guetta (with Sia)')).toBe('david guetta');
+    expect(normalizeArtist('David Guetta (With Sia)')).toBe('david guetta');
     expect(normalizeArtist('Daft Punk feat. Pharrell Williams')).toBe('daft punk');
     expect(normalizeArtist('Calvin Harris ft. Rihanna')).toBe('calvin harris');
     expect(normalizeArtist('Drake featuring Future')).toBe('drake');
@@ -227,6 +228,28 @@ describe('normalizeTitle', () => {
     expect(normalizeTitle('Help! (Mono)')).toBe('help');
     expect(normalizeTitle('Help! (Stereo)')).toBe('help');
     expect(normalizeTitle('Time (LP Version)')).toBe('time');
+  });
+
+  it('CA-1: strips benign edition tags with optional digital, version, or edition modifiers', () => {
+    expect(normalizeTitle('Bohemian Rhapsody (2011 Digital Remaster)')).toBe('bohemian rhapsody');
+    expect(normalizeTitle('Bohemian Rhapsody (Digital Remaster)')).toBe('bohemian rhapsody');
+    expect(normalizeTitle('Come Together - Remastered Version')).toBe('come together');
+    expect(normalizeTitle('Come Together - 2009 Remastered Edition')).toBe('come together');
+    expect(normalizeTitle('Nights (Explicit Version)')).toBe('nights');
+    expect(normalizeTitle('Nights (Clean Version)')).toBe('nights');
+    expect(normalizeTitle('Yellow (Deluxe Version)')).toBe('yellow');
+    expect(normalizeTitle('Digital Love')).toBe('digital love');
+    expect(normalizeTitle('Song (Version 2)')).toBe('song version 2');
+  });
+
+  it('CA-1: protects legitimate (With ...) blocks in song titles', () => {
+    expect(normalizeTitle('Stay (With Me)')).toBe('stay with me');
+    expect(normalizeTitle('Dance (With You)')).toBe('dance with you');
+    expect(normalizeTitle('One (With Us)')).toBe('one with us');
+    expect(normalizeTitle('Love (With Or Without You)')).toBe('love with or without you');
+    expect(normalizeTitle('(With Or Without You)')).toBe('with or without you');
+    expect(normalizeTitle('Run (With The Devil)')).toBe('run with the devil');
+    expect(normalizeTitle('Stay (With Me) (Radio Edit)')).toBe('stay with me');
   });
 
   it('CA-1: removes variant suffixes from parentheses, brackets, and dashes', () => {
@@ -311,6 +334,45 @@ describe('buildTrackFallbackKey', () => {
     expect(buildTrackFallbackKey('beatles', 'come together (2019 remaster)')).toBe(
       buildTrackFallbackKey('The Beatles', 'Come Together'),
     );
+  });
+
+  it('CA-1: appends conditional variants to fallback keys while keeping benign remasters on the studio key', () => {
+    expect(buildTrackFallbackKey('Eagles', 'Hotel California')).toBe('eagles::hotel california');
+    expect(buildTrackFallbackKey('Eagles', 'Hotel California (2013 Remaster)')).toBe(
+      'eagles::hotel california',
+    );
+    expect(buildTrackFallbackKey('Eagles', 'Hotel California (Live)')).toBe(
+      'eagles::hotel california::live',
+    );
+    expect(buildTrackFallbackKey('Eagles', 'Hotel California (Live) (2013 Remaster)')).toBe(
+      'eagles::hotel california::live',
+    );
+    expect(buildTrackFallbackKey('Eric Clapton', 'Layla (Acoustic)')).toBe(
+      'eric clapton::layla::acoustic',
+    );
+    expect(buildTrackFallbackKey('The Weeknd', 'Blinding Lights (Remix)')).toBe(
+      'weeknd::blinding lights::remix',
+    );
+    expect(buildTrackFallbackKey('Fleetwood Mac', 'Dreams - Instrumental')).toBe(
+      'fleetwood mac::dreams::instrumental',
+    );
+    expect(buildTrackFallbackKey('The Neighbourhood', 'Sweater Weather (Sped Up)')).toBe(
+      'neighbourhood::sweater weather::sped_up',
+    );
+    expect(buildTrackFallbackKey('The Neighbourhood', 'Sweater Weather - Slowed + Reverb')).toBe(
+      'neighbourhood::sweater weather::slowed',
+    );
+    expect(buildTrackFallbackKey('Oasis', 'Live Forever')).toBe('oasis::live forever');
+
+    const liveAcoustic = buildTrackFallbackKey('Eric Clapton', 'Layla (Live Acoustic)');
+    const acousticLive = buildTrackFallbackKey('Eric Clapton', 'Layla (Acoustic Live)');
+    expect(liveAcoustic).toBe(acousticLive);
+    expect(liveAcoustic).toMatch(/^eric clapton::layla::.+$/);
+    expect(liveAcoustic).toContain('live');
+    expect(liveAcoustic).toContain('acoustic');
+    expect(liveAcoustic).not.toBe(buildTrackFallbackKey('Eric Clapton', 'Layla (Live)'));
+    expect(liveAcoustic).not.toBe(buildTrackFallbackKey('Eric Clapton', 'Layla (Acoustic)'));
+    expect(liveAcoustic).not.toBe(buildTrackFallbackKey('Eric Clapton', 'Layla'));
   });
 
   it('CA-1: returns null when normalized artist or title is empty', () => {

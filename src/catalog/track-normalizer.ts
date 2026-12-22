@@ -31,22 +31,33 @@ export function normalizeTrackText(value: string): string {
 
 const BRACKETS = /\([^()]*\)|\[[^[\]]*\]/gu;
 const DASH = /\s+-\s+|[–—]/u;
+const WITH_PHRASE = /^(?:me|you|us|him|her|them|it|or|the|a|an|my|your|our|his|their)\b/iu;
 
-function stripCredits(value: string): string {
+function stripCredits(value: string, field: 'artist' | 'title'): string {
   return value
-    .replace(BRACKETS, (block) => (/^.\s*(?:feat(?:uring)?|ft|with)\b/iu.test(block) ? ' ' : block))
+    .replace(BRACKETS, (block: string, offset: number) => {
+      const content = block.slice(1, -1).trim();
+      if (/^(?:feat(?:uring)?|ft)\b/iu.test(content)) return ' ';
+      const guest = /^with\s+(.+)$/iu.exec(content)?.[1];
+      if (!guest) return block;
+      if (field === 'artist') return ' ';
+      // En títulos, conservar frases ambiguas y exigir un nombre propio al final.
+      const final = !value.slice(offset + block.length).trim();
+      return final && /^\p{Lu}/u.test(guest) && !WITH_PHRASE.test(guest) ? ' ' : block;
+    })
     .replace(/\s+(?:feat(?:uring)?|ft)\b.*/iu, '');
 }
 
 export function normalizeArtist(artist: string): string {
   return (
-    normalizeTrackText(stripCredits(artist)).replace(/^(?:the )+/u, '') ||
+    normalizeTrackText(stripCredits(artist, 'artist')).replace(/^(?:the )+/u, '') ||
     normalizeTrackText(artist)
   );
 }
 
+const REMASTER = /^(?:\d{4} )?(?:digital )?remaster(?:ed)?(?: \d{4})?(?: version| edition)?$/u;
 const EDITION =
-  /^(?:(?:\d{4} )?remaster(?:ed)?(?: \d{4})?|radio edit|(?:album|single|lp) version|original (?:mix|version)|deluxe(?: edition)?|bonus track|explicit|clean|mono|stereo|edit)$/u;
+  /^(?:(?:deluxe|explicit|clean|mono|stereo)(?: version| edition)?|radio edit|(?:album|single|lp) version|original (?:mix|version)|bonus track|edit)$/u;
 
 // Dentro de una etiqueta delimitada basta la palabra. En texto libre exigimos contexto.
 const TAGS: Record<TrackVariantTag, RegExp> = {
@@ -81,11 +92,15 @@ const VARIANT_PATTERNS = Object.values(TAGS);
 
 function isEditionOrVariant(block: string): boolean {
   const text = normalizeTrackText(block);
-  return EDITION.test(text) || VARIANT_PATTERNS.some((pattern) => pattern.test(text));
+  return (
+    REMASTER.test(text) ||
+    EDITION.test(text) ||
+    VARIANT_PATTERNS.some((pattern) => pattern.test(text))
+  );
 }
 
 export function normalizeTitle(title: string): string {
-  const clean = stripCredits(title)
+  const clean = stripCredits(title, 'title')
     .replace(BRACKETS, (block) => (isEditionOrVariant(block) ? ' ' : block))
     .split(DASH)
     .filter((part, index) => index === 0 || !isEditionOrVariant(part))
@@ -100,7 +115,9 @@ export function normalizeIsrc(isrc: string | null | undefined): string | null {
 export function buildTrackFallbackKey(artist: string, title: string): string | null {
   const artistKey = normalizeArtist(artist);
   const titleKey = normalizeTitle(title);
-  return artistKey && titleKey ? `${artistKey}::${titleKey}` : null;
+  if (!artistKey || !titleKey) return null;
+  const { conditional } = extractTrackVariants({ title });
+  return [artistKey, titleKey, ...conditional].join('::');
 }
 
 export function extractTrackVariants(input: {

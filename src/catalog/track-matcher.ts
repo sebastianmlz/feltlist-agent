@@ -56,7 +56,7 @@ function levenshteinSimilarity(a: string, b: string): number {
   return 1 - row[right.length]! / Math.max(left.length, right.length);
 }
 
-function similarity(a: string, b: string): number {
+function similarity(a: string, b: string, field: 'artist' | 'title'): number {
   if (!a || !b) return 0;
   if (a === b) return 1;
 
@@ -72,6 +72,10 @@ function similarity(a: string, b: string): number {
   }
   const dice = (2 * shared) / (tokensA.size + tokensB.size);
   if (dice === 1) return 1;
+  // Si un nombre está contenido en otro, ponderamos Dice por la cobertura del más largo.
+  if (field === 'artist' && shared === Math.min(tokensA.size, tokensB.size)) {
+    return dice * (shared / Math.max(tokensA.size, tokensB.size));
+  }
   const spaced = levenshteinSimilarity(a, b);
   if (compactA === a && compactB === b) return spaced;
   return Math.max(dice, spaced, levenshteinSimilarity(compactA, compactB));
@@ -90,8 +94,8 @@ export function scoreTrackCandidate(
   const title = normalizeTitle(proposal.title);
   const candidateArtist = normalizeArtist(candidate.artist);
   const candidateTitle = normalizeTitle(candidate.title);
-  const artistScore = similarity(artist, candidateArtist);
-  const titleScore = similarity(title, candidateTitle);
+  const artistScore = similarity(artist, candidateArtist, 'artist');
+  const titleScore = similarity(title, candidateTitle, 'title');
 
   const requested = extractTrackVariants(proposal).conditional;
   const { junk: junkVariants, conditional } = extractTrackVariants(candidate);

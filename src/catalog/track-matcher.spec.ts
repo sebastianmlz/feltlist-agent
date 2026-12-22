@@ -495,6 +495,45 @@ describe('scoreTrackCandidate', () => {
     );
     expect(poorWithNonFinite.matched).toBe(false);
   });
+
+  it('CA-2: rejects artist false positives with extra tokens on identical titles', () => {
+    const queenVsQueenLatifah = scoreTrackCandidate(
+      { artist: 'Queen', title: 'Bohemian Rhapsody' },
+      { artist: 'Queen Latifah', title: 'Bohemian Rhapsody' },
+    );
+    expect(queenVsQueenLatifah.matched).toBe(false);
+
+    const princeVsPrinceRoyce = scoreTrackCandidate(
+      { artist: 'Prince', title: 'Purple Rain' },
+      { artist: 'Prince Royce', title: 'Purple Rain' },
+    );
+    expect(princeVsPrinceRoyce.matched).toBe(false);
+
+    const reverseQueen = scoreTrackCandidate(
+      { artist: 'Queen Latifah', title: 'U.N.I.T.Y.' },
+      { artist: 'Queen', title: 'U.N.I.T.Y.' },
+    );
+    expect(reverseQueen.matched).toBe(false);
+
+    const reversePrince = scoreTrackCandidate(
+      { artist: 'Prince Royce', title: 'Darte un Beso' },
+      { artist: 'Prince', title: 'Darte un Beso' },
+    );
+    expect(reversePrince.matched).toBe(false);
+
+    expect(
+      scoreTrackCandidate(
+        { artist: 'Queen', title: 'Bohemian Rhapsody' },
+        { artist: 'Queen', title: 'Bohemian Rhapsody' },
+      ).matched,
+    ).toBe(true);
+    expect(
+      scoreTrackCandidate(
+        { artist: 'Prince', title: 'Purple Rain' },
+        { artist: 'Prince', title: 'Purple Rain' },
+      ).matched,
+    ).toBe(true);
+  });
 });
 
 describe('selectBestTrackMatch', () => {
@@ -699,6 +738,49 @@ describe('selectBestTrackMatch', () => {
         minScore: 0.75,
       }),
     ).not.toBeNull();
+  });
+
+  it('CA-2: rejects extra-token artist false positives and prefers the exact artist despite lower quality', () => {
+    expect(
+      selectBestTrackMatch({ artist: 'Queen', title: 'Bohemian Rhapsody' }, [
+        makeDeezerTrack({
+          deezerTrackId: 'latifah',
+          artist: 'Queen Latifah',
+          title: 'Bohemian Rhapsody',
+        }),
+      ]),
+    ).toBeNull();
+
+    expect(
+      selectBestTrackMatch({ artist: 'Prince', title: 'Purple Rain' }, [
+        makeDeezerTrack({
+          deezerTrackId: 'royce',
+          artist: 'Prince Royce',
+          title: 'Purple Rain',
+        }),
+      ]),
+    ).toBeNull();
+
+    const exactArtist = makeDeezerTrack({
+      deezerTrackId: 'queen-real',
+      artist: 'Queen',
+      title: 'Bohemian Rhapsody',
+      previewUrl: null,
+      coverUrl: null,
+      rank: 10,
+    });
+    const result = selectBestTrackMatch({ artist: 'Queen', title: 'Bohemian Rhapsody' }, [
+      makeDeezerTrack({
+        deezerTrackId: 'latifah-hq',
+        artist: 'Queen Latifah',
+        title: 'Bohemian Rhapsody',
+        rank: 999999,
+      }),
+      exactArtist,
+    ]);
+    expect(result).not.toBeNull();
+    expect(result?.candidate).toBe(exactArtist);
+    expect(result?.index).toBe(1);
   });
 });
 
@@ -1108,6 +1190,78 @@ describe('deduplicateTracks', () => {
     expect(result).not.toBe(input);
     expect(result).toEqual([second]);
     expect(input).toEqual([first, second]);
+  });
+
+  it('CA-3: keeps studio and conditional variants separate when ISRCs differ or are null while merging same-variant duplicates', () => {
+    const studio = makeDeezerTrack({
+      deezerTrackId: 'studio',
+      isrc: 'ISRC-STUDIO',
+      artist: 'Eagles',
+      title: 'Hotel California',
+      previewUrl: null,
+      rank: 100,
+    });
+    const remaster = makeDeezerTrack({
+      deezerTrackId: 'remaster',
+      isrc: 'ISRC-REMASTER',
+      artist: 'Eagles',
+      title: 'Hotel California (2013 Remaster)',
+      previewUrl: 'https://example.com/remaster.mp3',
+      rank: 200,
+    });
+    const live = makeDeezerTrack({
+      deezerTrackId: 'live',
+      isrc: 'ISRC-LIVE-1',
+      artist: 'Eagles',
+      title: 'Hotel California (Live)',
+      previewUrl: null,
+      rank: 50,
+    });
+    const liveBetter = makeDeezerTrack({
+      deezerTrackId: 'live-2',
+      isrc: 'ISRC-LIVE-2',
+      artist: 'Eagles',
+      title: 'Hotel California - Live at the Forum',
+      previewUrl: 'https://example.com/live.mp3',
+      rank: 300,
+    });
+    const remix = makeDeezerTrack({
+      deezerTrackId: 'remix',
+      isrc: null,
+      artist: 'Eagles',
+      title: 'Hotel California (Remix)',
+    });
+    const acoustic = makeDeezerTrack({
+      deezerTrackId: 'acoustic',
+      isrc: 'ISRC-ACOUSTIC',
+      artist: 'Eagles',
+      title: 'Hotel California (Acoustic)',
+    });
+
+    const result = deduplicateTracks([studio, live, remix, remaster, liveBetter, acoustic]);
+
+    expect(result).toHaveLength(4);
+    expect(result[0]).toBe(remaster);
+    expect(result[1]).toBe(liveBetter);
+    expect(result[2]).toBe(remix);
+    expect(result[3]).toBe(acoustic);
+
+    // Same ISRC still deduplicates even when variant tags differ
+    const sameIsrcStudio = makeDeezerTrack({
+      deezerTrackId: 'same-1',
+      isrc: 'ISRC-SHARED',
+      artist: 'Eagles',
+      title: 'Hotel California',
+      previewUrl: null,
+    });
+    const sameIsrcLive = makeDeezerTrack({
+      deezerTrackId: 'same-2',
+      isrc: 'isrc-shared',
+      artist: 'Eagles',
+      title: 'Hotel California (Live)',
+      previewUrl: 'https://example.com/shared.mp3',
+    });
+    expect(deduplicateTracks([sameIsrcStudio, sameIsrcLive])).toEqual([sameIsrcLive]);
   });
 });
 
