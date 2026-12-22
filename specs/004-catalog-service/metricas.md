@@ -8,6 +8,7 @@
 | T2 | codex gpt-6.3-astra (medium) | 0 | Tester gemini-4-neon (medium) por fix sync en test CA-1 | aprobado en 1er intento de código; 2 observaciones |
 | T3 | codex gpt-6.3-astra (medium) | 0 | Tester gemini-4-neon (medium) por TS2344 en spy globalFetchSpy | aprobado en 1er intento de código; 1 observación |
 | T4 | codex gpt-6.3-astra (medium) | 0 | ninguno | aprobado en 1er intento; observaciones: ninguna |
+| T5 | Claude Opus 5.6 | 0 | ninguno | Fuera del flujo de agentes, a pedido del usuario: corrige dos fallos detectados después del merge con búsquedas reales. Sin evaluador. |
 
 ## Auditorías
 

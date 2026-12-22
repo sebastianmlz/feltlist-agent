@@ -71,6 +71,9 @@ const REMASTER =
   /^(?:\d{4} )?(?:digital )?remaster(?:ed|izad[oa])?(?: \d{4})?(?: version| edition)?$/u;
 // Deezer también publica el remaster sin paréntesis ni guion.
 const INLINE_REMASTER = /\s+(?:remasterizad[oa](?:\s+\d{4})?|remaster(?:ed)?\s+\d{4})\s*$/iu;
+// Deezer también escribe la versión en vivo sin delimitar: `Crimen En Vivo en Monterrey`.
+const INLINE_LIVE =
+  /(?<=[^\s–—-])\s+((?:(?:en|ao)\s+vivo|en\s+directo)(?:\s+en\s+[^()[\]]+)?|mtv\s+unplugged)\s*$/iu;
 const EDITION =
   /^(?:(?:deluxe|explicit|clean|mono|stereo)(?: version| edition)?|radio edit|(?:album|single|lp) version|original (?:mix|version)|bonus track|edit)$/u;
 
@@ -81,7 +84,7 @@ const TAGS: Record<TrackVariantTag, RegExp> = {
   cover: /\bcover\b/u,
   lullaby: /\blullaby\b/u,
   eight_bit: /\b8 ?bit\b/u,
-  live: /\b(?:live|unplugged|(?:en|ao) vivo|en directo)\b/u,
+  live: /\b(?:live|unplugged|(?:en|ao) vivo|en directo)\b|^directo$/u,
   acoustic: /\b(?:acoustic|acustic[oa])\b/u,
   remix: /\b(?:remix|(?:club|extended|vip) mix)\b/u,
   instrumental: /\binstrumental\b/u,
@@ -107,13 +110,30 @@ const PHRASES: Record<TrackVariantTag, RegExp> = {
 
 const VARIANT_PATTERNS = Object.values(TAGS);
 
+function isEdition(block: string): boolean {
+  const text = normalizeTrackText(block);
+  return REMASTER.test(text) || EDITION.test(text);
+}
+
 function isEditionOrVariant(block: string): boolean {
   const text = normalizeTrackText(block);
-  return (
-    REMASTER.test(text) ||
-    EDITION.test(text) ||
-    VARIANT_PATTERNS.some((pattern) => pattern.test(text))
-  );
+  return isEdition(block) || VARIANT_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function delimitInlineLive(title: string): string {
+  return title.replace(INLINE_LIVE, ' ($1)');
+}
+
+/** Título para buscar en otro catálogo: sin remaster ni edición, pero con la versión pedida. */
+export function buildSearchTitle(title: string): string {
+  const unbracketed = title.replace(BRACKETS, (block) => (isEdition(block) ? ' ' : block));
+  const parts = unbracketed.split(DASH);
+  const kept = parts.filter((part, index) => index === 0 || !isEdition(part));
+  const clean = (kept.length === parts.length ? unbracketed : kept.join(' '))
+    .replace(INLINE_REMASTER, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  return clean || title.trim();
 }
 
 const ROMAN = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'];
@@ -127,7 +147,7 @@ function unifyParts(text: string): string {
 }
 
 export function normalizeTitle(title: string): string {
-  const clean = stripCredits(title, 'title')
+  const clean = stripCredits(delimitInlineLive(title), 'title')
     .replace(INLINE_REMASTER, '')
     .replace(BRACKETS, (block) => (isEditionOrVariant(block) ? ' ' : block))
     .split(DASH)
@@ -138,7 +158,7 @@ export function normalizeTitle(title: string): string {
 
 /** Título sin descriptores delimitados ni número de parte: `Hey Jude - 2015 Mix` → `hey jude`. */
 export function normalizeCoreTitle(title: string): string {
-  const undelimited = title
+  const undelimited = delimitInlineLive(title)
     .replace(BRACKETS, (block) => {
       const guest = /^with\s+(.+)$/iu.exec(block.slice(1, -1).trim())?.[1];
       return guest && WITH_PHRASE.test(guest) ? block : ' ';
@@ -150,7 +170,8 @@ export function normalizeCoreTitle(title: string): string {
 
 const SEGMENT = /\b(?:intro|outro|interlude|prelude|reprise|skit|commentary)\b/u;
 
-function delimitedBlocks(title: string): string[] {
+function delimitedBlocks(rawTitle: string): string[] {
+  const title = delimitInlineLive(rawTitle);
   return [...(title.match(BRACKETS) ?? []), ...title.split(DASH).slice(1)].map(normalizeTrackText);
 }
 

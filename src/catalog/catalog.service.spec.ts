@@ -1030,6 +1030,48 @@ describe('CatalogService', () => {
     });
   });
 
+  describe('requested version (T5)', () => {
+    const studio = createDeezerTrack({
+      deezerTrackId: '711',
+      isrc: 'ARBB09000012',
+      artist: 'Soda Stereo',
+      title: 'De Música Ligera Remasterizado 2007',
+      album: 'Me Verás Volver (Hits & Más)',
+    });
+    const live = createDeezerTrack({
+      deezerTrackId: '712',
+      isrc: 'ARBB09700199',
+      artist: 'Soda Stereo',
+      title: 'De Música Ligera En Vivo',
+      album: 'El Último Concierto',
+    });
+    const studioProposal = { artist: 'Soda Stereo', title: 'De Música Ligera' };
+    const liveProposal = { artist: 'Soda Stereo', title: 'De Música Ligera (En Vivo)' };
+
+    it('CA-3: reports a live proposal as no_match when Deezer only has the studio version', async () => {
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([studio]),
+      });
+
+      const result = await service.resolveBatch([studioProposal, liveProposal]);
+
+      expect(result.tracks.map((track) => track.deezerTrackId)).toEqual(['711']);
+      expect(result.unresolved).toEqual([{ proposal: liveProposal, reason: 'no_match' }]);
+      expect(findFallback).not.toHaveBeenCalled();
+    });
+
+    it('CA-3: picks each requested version when Deezer returns both', async () => {
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([studio, live]),
+      });
+
+      const result = await service.resolveBatch([studioProposal, liveProposal]);
+
+      expect(result.tracks.map((track) => track.deezerTrackId)).toEqual(['711', '712']);
+      expect(result.unresolved).toEqual([]);
+    });
+  });
+
   describe('CA-4: stats, attribution, unresolved reasons, and error resilience', () => {
     it('CA-4: returns empty result without calling providers for an empty batch', async () => {
       const { service, searchTracks, findFallback } = createService();

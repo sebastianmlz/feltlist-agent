@@ -23,7 +23,8 @@ import {
   needsItunesFallback,
   type NowLike,
 } from './itunes.types';
-import { scoreTrackCandidate, selectBestTrackMatch } from './track-matcher';
+import { filterRequestedVersion, selectBestTrackMatch } from './track-matcher';
+import { buildSearchTitle } from './track-normalizer';
 
 function normalizeLimit(limit = ITUNES_DEFAULT_SEARCH_LIMIT): number {
   return Number.isFinite(limit)
@@ -95,14 +96,11 @@ export class ItunesClient {
     if (!artist || !title) return null;
     if (!this.reserveRequest()) return null;
 
-    const tracks = await this.search(`${artist} ${title}`, options);
+    const tracks = await this.search(`${artist} ${buildSearchTitle(title)}`, options);
     if (!tracks) return null;
 
-    // La grabación ya está elegida: un estudio no puede prestar su preview a un live o remix.
     const proposal = { artist, title };
-    const candidates = tracks.filter(
-      (track) => !scoreTrackCandidate(proposal, track).missingRequestedVariants.length,
-    );
+    const candidates = filterRequestedVersion(proposal, tracks);
     const bestWith = (field: 'previewUrl' | 'coverUrl') =>
       selectBestTrackMatch(
         proposal,
