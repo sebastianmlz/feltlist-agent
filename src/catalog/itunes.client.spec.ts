@@ -1,0 +1,1479 @@
+import { Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AppConfigService, parseEnv } from '@/config';
+import type { FetchLike } from './deezer.types';
+import * as catalog from './index';
+import { ItunesClient } from './itunes.client';
+import { parseItunesSearchResponse, upgradeItunesArtworkUrl } from './itunes.schema';
+import {
+  ITUNES_BASE_URL_TOKEN,
+  ITUNES_DEFAULT_BASE_URL,
+  ITUNES_DEFAULT_COOLDOWN_MS,
+  ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW,
+  ITUNES_DEFAULT_SEARCH_LIMIT,
+  ITUNES_DEFAULT_WINDOW_MS,
+  ITUNES_FETCH_TOKEN,
+  ITUNES_MAX_COOLDOWN_MS,
+  ITUNES_MAX_SEARCH_LIMIT,
+  ITUNES_MIN_COOLDOWN_MS,
+  ITUNES_NOW_TOKEN,
+  ITUNES_RATE_LIMIT_OPTIONS_TOKEN,
+  ITUNES_TARGET_ARTWORK_SIZE,
+  type ItunesFallbackResult,
+  needsItunesFallback,
+} from './itunes.types';
+
+const DEEZER_PREVIEW_URL = 'https://cdnt-preview.dzcdn.net/api/1/1/e/2/3/0/e23a.mp3';
+const DEEZER_COVER_URL = 'https://cdn-images.dzcdn.net/images/cover/xl.jpg';
+
+const ITUNES_PREVIEW_M4A =
+  'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/4b/2e/3c/mzaf_1234567890.plus.aac.p.m4a';
+const ITUNES_ARTWORK_100 =
+  'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/e8/43/5f/e8435ffa-b6b9-b171-40ab-4ff3959ab661/source/100x100bb.jpg';
+const ITUNES_ARTWORK_600 =
+  'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/e8/43/5f/e8435ffa-b6b9-b171-40ab-4ff3959ab661/source/600x600bb.jpg';
+const ITUNES_VIEW_URL =
+  'https://music.apple.com/us/album/three-little-birds/1440811473?i=1440811605&uo=4';
+
+function createConfig(httpTimeoutMs = 2500): AppConfigService {
+  return new AppConfigService(
+    parseEnv({
+      HTTP_TIMEOUT_MS: String(httpTimeoutMs),
+    }),
+  );
+}
+
+function createRawItunesSong(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    wrapperType: 'track',
+    kind: 'song',
+    trackId: 1440811605,
+    trackName: 'Three Little Birds',
+    artistName: 'Bob Marley & The Wailers',
+    collectionName: 'Exodus',
+    previewUrl: ITUNES_PREVIEW_M4A,
+    artworkUrl30: ITUNES_ARTWORK_100.replace('100x100bb.jpg', '30x30bb.jpg'),
+    artworkUrl60: ITUNES_ARTWORK_100.replace('100x100bb.jpg', '60x60bb.jpg'),
+    artworkUrl100: ITUNES_ARTWORK_100,
+    trackTimeMillis: 180560,
+    trackExplicitness: 'notExplicit',
+    trackViewUrl: ITUNES_VIEW_URL,
+    ...overrides,
+  };
+}
+
+function createItunesResponse(results: unknown[], status = 200): Response {
+  return new Response(
+    JSON.stringify({
+      resultCount: results.length,
+      results,
+    }),
+    {
+      status,
+      headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+    },
+  );
+}
+
+function getFirstFetchCall(fetchFn: ReturnType<typeof vi.fn<FetchLike>>): {
+  url: URL;
+  init: RequestInit | undefined;
+} {
+  const call = fetchFn.mock.calls[0];
+  if (!call) {
+    throw new Error('Expected fetchFn to have been called at least once');
+  }
+  const [input, init] = call;
+  return { url: new URL(String(input)), init };
+}
+
+function createAbortableFetch(
+  buildAbortError: () => Error = () => new DOMException('The operation was aborted', 'AbortError'),
+): {
+  fetchFn: ReturnType<typeof vi.fn<FetchLike>>;
+  getSignal: () => AbortSignal | null | undefined;
+} {
+  let capturedSignal: AbortSignal | null | undefined;
+  const fetchFn = vi.fn<FetchLike>((_input, init) => {
+    capturedSignal = init?.signal;
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        reject(buildAbortError());
+        return;
+      }
+      signal?.addEventListener('abort', () => reject(buildAbortError()), { once: true });
+    });
+  });
+
+  return {
+    fetchFn,
+    getSignal: () => capturedSignal,
+  };
+}
+
+function createRateLimitedResponse(retryAfter?: string): Response {
+  const headers = new Headers();
+  if (retryAfter !== undefined) {
+    headers.set('Retry-After', retryAfter);
+  }
+  return new Response('Too Many Requests', { status: 429, headers });
+}
+
+function createFakeClock(initialMs = 1_700_000_000_000): {
+  now: () => number;
+  advance: (ms: number) => void;
+  set: (ms: number) => void;
+} {
+  let current = initialMs;
+  return {
+    now: () => current,
+    advance: (ms: number) => {
+      current += ms;
+    },
+    set: (ms: number) => {
+      current = ms;
+    },
+  };
+}
+
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function createFallbackQuery(overrides: Partial<Parameters<ItunesClient['findFallback']>[0]> = {}) {
+  return {
+    artist: 'Bob Marley',
+    title: 'Three Little Birds',
+    previewUrl: null,
+    coverUrl: null,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('ItunesClient', () => {
+  describe('fallback guard and request construction', () => {
+    it('CA-1: short-circuits without calling fetch when both previewUrl and coverUrl are populated', async () => {
+      const fetchFn = vi.fn<FetchLike>();
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Daft Punk',
+        title: 'Harder, Better, Faster, Stronger',
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      expect(result).toBeNull();
+      expect(fetchFn).not.toHaveBeenCalled();
+    });
+
+    it('CA-1: short-circuits without calling fetch when artist or title is blank', async () => {
+      const fetchFn = vi.fn<FetchLike>();
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      expect(
+        await client.findFallback({
+          artist: '',
+          title: 'Three Little Birds',
+          previewUrl: null,
+          coverUrl: null,
+        }),
+      ).toBeNull();
+      expect(
+        await client.findFallback({
+          artist: '   ',
+          title: 'Three Little Birds',
+          previewUrl: null,
+          coverUrl: null,
+        }),
+      ).toBeNull();
+      expect(
+        await client.findFallback({
+          artist: 'Bob Marley',
+          title: '\t\n',
+          previewUrl: null,
+          coverUrl: null,
+        }),
+      ).toBeNull();
+
+      expect(fetchFn).not.toHaveBeenCalled();
+    });
+
+    it('CA-1: queries iTunes when previewUrl, coverUrl, or both are missing or blank', async () => {
+      const cases = [
+        { previewUrl: null, coverUrl: DEEZER_COVER_URL },
+        { previewUrl: '   ', coverUrl: DEEZER_COVER_URL },
+        { previewUrl: undefined, coverUrl: DEEZER_COVER_URL },
+        { previewUrl: DEEZER_PREVIEW_URL, coverUrl: null },
+        { previewUrl: DEEZER_PREVIEW_URL, coverUrl: '' },
+        { previewUrl: DEEZER_PREVIEW_URL, coverUrl: undefined },
+        { previewUrl: null, coverUrl: null },
+      ];
+
+      for (const fields of cases) {
+        const fetchFn = vi
+          .fn<FetchLike>()
+          .mockResolvedValue(createItunesResponse([createRawItunesSong()]));
+        const client = new ItunesClient(createConfig(), fetchFn);
+
+        const result = await client.findFallback({
+          artist: 'Bob Marley',
+          title: 'Three Little Birds',
+          ...fields,
+        });
+
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        expect(result).not.toBeNull();
+      }
+    });
+
+    it('CA-1: builds a flat GET search URL with media=music, entity=song, default limit=3, Accept header, and AbortSignal', async () => {
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      await client.findFallback({
+        artist: '  alt-J  ',
+        title: '  Breezeblocks  ',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      const { url, init } = getFirstFetchCall(fetchFn);
+      expect(`${url.origin}${url.pathname}`).toBe(`${ITUNES_DEFAULT_BASE_URL}/search`);
+      expect(url.searchParams.get('term')).toBe('alt-J Breezeblocks');
+      expect(url.searchParams.get('term')).not.toContain('"');
+      expect(url.searchParams.get('media')).toBe('music');
+      expect(url.searchParams.get('entity')).toBe('song');
+      expect(url.searchParams.get('limit')).toBe(String(ITUNES_DEFAULT_SEARCH_LIMIT));
+      expect(init?.method).toBe('GET');
+      expect(new Headers(init?.headers).get('accept')).toBe('application/json');
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('CA-1: clamps custom limit to 1..25 and falls back to 3 for non-finite values', async () => {
+      const cases: Array<{ input: number | undefined; expected: string }> = [
+        { input: undefined, expected: '3' },
+        { input: 10, expected: '10' },
+        { input: 4.9, expected: '4' },
+        { input: 0, expected: '1' },
+        { input: 0.5, expected: '1' },
+        { input: -5, expected: '1' },
+        { input: 99, expected: '25' },
+        { input: Number.NaN, expected: '3' },
+        { input: Number.POSITIVE_INFINITY, expected: '3' },
+      ];
+
+      for (const testCase of cases) {
+        const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([]));
+        const client = new ItunesClient(createConfig(), fetchFn);
+
+        await client.findFallback(
+          { artist: 'Daft Punk', title: 'Get Lucky', previewUrl: null, coverUrl: null },
+          { limit: testCase.input },
+        );
+
+        expect(getFirstFetchCall(fetchFn).url.searchParams.get('limit')).toBe(testCase.expected);
+      }
+    });
+
+    it('CA-1: handles custom baseUrl with or without trailing slashes', async () => {
+      for (const baseUrl of ['https://itunes.proxy.local', 'https://itunes.proxy.local///']) {
+        const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([]));
+        const client = new ItunesClient(createConfig(), fetchFn, baseUrl);
+
+        await client.findFallback({
+          artist: 'Daft Punk',
+          title: 'Discovery',
+          previewUrl: null,
+          coverUrl: null,
+        });
+
+        const { url } = getFirstFetchCall(fetchFn);
+        expect(`${url.origin}${url.pathname}`).toBe('https://itunes.proxy.local/search');
+      }
+    });
+
+    it('CA-2: parses text/javascript responses and returns the normalized ItunesFallbackResult', async () => {
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([createRawItunesSong()]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Bob Marley',
+        title: 'Three Little Birds',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      const expected: ItunesFallbackResult = {
+        itunesTrackId: '1440811605',
+        title: 'Three Little Birds',
+        artist: 'Bob Marley & The Wailers',
+        album: 'Exodus',
+        durationSec: 181,
+        explicit: false,
+        previewUrl: ITUNES_PREVIEW_M4A,
+        coverUrl: ITUNES_ARTWORK_600,
+        externalUrl: ITUNES_VIEW_URL,
+      };
+
+      expect(result).toEqual(expected);
+    });
+
+    it('CA-2: propagates explicit flag and durationSec from the winning track', async () => {
+      const explicitFetch = vi.fn<FetchLike>().mockResolvedValue(
+        createItunesResponse([
+          createRawItunesSong({
+            trackId: 1440811606,
+            trackTimeMillis: 224693,
+            trackExplicitness: 'explicit',
+          }),
+        ]),
+      );
+      const explicitClient = new ItunesClient(createConfig(), explicitFetch);
+      const explicitResult = await explicitClient.findFallback(createFallbackQuery());
+
+      expect(explicitResult?.explicit).toBe(true);
+      expect(explicitResult?.durationSec).toBe(225);
+
+      const unknownFetch = vi.fn<FetchLike>().mockResolvedValue(
+        createItunesResponse([
+          createRawItunesSong({
+            trackId: 1440811607,
+            trackTimeMillis: null,
+            trackExplicitness: null,
+          }),
+        ]),
+      );
+      const unknownClient = new ItunesClient(createConfig(), unknownFetch);
+      const unknownResult = await unknownClient.findFallback(createFallbackQuery());
+
+      expect(unknownResult?.explicit).toBeNull();
+      expect(unknownResult?.durationSec).toBeUndefined();
+    });
+
+    it('CA-1: clears timeout timer after a successful response', async () => {
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([]));
+      const client = new ItunesClient(createConfig(1500), fetchFn);
+
+      await client.findFallback({
+        artist: 'Daft Punk',
+        title: 'One More Time',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('local track matching and useful-field filtering', () => {
+    it.each([
+      {
+        label: 'collaborator suffix on artist',
+        query: { artist: 'Bob Marley', title: 'Three Little Birds' },
+        candidate: createRawItunesSong({
+          trackId: 1001,
+          artistName: 'Bob Marley & The Wailers',
+          trackName: 'Three Little Birds',
+          collectionName: 'Exodus',
+        }),
+      },
+      {
+        label: 'feat collaborator split from artist to title',
+        query: { artist: 'Queen & David Bowie', title: 'Under Pressure' },
+        candidate: createRawItunesSong({
+          trackId: 1002,
+          artistName: 'Queen',
+          trackName: 'Under Pressure (feat. David Bowie)',
+          collectionName: 'Hot Space',
+        }),
+      },
+      {
+        label: 'with collaborator split from artist to title',
+        query: { artist: 'Kendrick Lamar & SZA', title: 'All The Stars' },
+        candidate: createRawItunesSong({
+          trackId: 1003,
+          artistName: 'Kendrick Lamar',
+          trackName: 'All The Stars (with SZA)',
+          collectionName: 'Black Panther The Album',
+        }),
+      },
+      {
+        label: 'multiple collaborators and Radio Edit',
+        query: { artist: 'Daft Punk', title: 'Get Lucky' },
+        candidate: createRawItunesSong({
+          trackId: 1004,
+          artistName: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+          trackName: 'Get Lucky (Radio Edit)',
+          collectionName: 'Random Access Memories',
+        }),
+      },
+      {
+        label: 'diacritics and remaster edition',
+        query: { artist: 'Soda Stereo', title: 'De Musica Ligera' },
+        candidate: createRawItunesSong({
+          trackId: 1005,
+          artistName: 'Soda Stereo',
+          trackName: 'De Música Ligera (Remasterizado 2007)',
+          collectionName: 'Canción Animal',
+        }),
+      },
+      {
+        label: 'hyphenated artist name',
+        query: { artist: 'alt-J', title: 'Breezeblocks' },
+        candidate: createRawItunesSong({
+          trackId: 1006,
+          artistName: 'alt-J',
+          trackName: 'Breezeblocks',
+          collectionName: 'An Awesome Wave',
+        }),
+      },
+      {
+        label: 'requested conditional variant (En Vivo)',
+        query: { artist: 'Soda Stereo', title: 'De Música Ligera (En Vivo)' },
+        candidate: createRawItunesSong({
+          trackId: 1007,
+          artistName: 'Soda Stereo',
+          trackName: 'De Música Ligera (En Vivo)',
+          collectionName: 'Me Verás Volver',
+        }),
+      },
+    ])('CA-3: matches valid candidate ($label)', async ({ query, candidate }) => {
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([candidate]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        ...query,
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      expect(result?.itunesTrackId).toBe(String(candidate.trackId));
+      expect(result?.previewUrl).toBe(ITUNES_PREVIEW_M4A);
+      expect(result?.coverUrl).toBe(ITUNES_ARTWORK_600);
+    });
+
+    it('CA-3: forwards options.matchOptions to selectBestTrackMatch', async () => {
+      const candidate = createRawItunesSong({
+        trackId: 1010,
+        artistName: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+        trackName: 'Get Lucky (Radio Edit)',
+        collectionName: 'Random Access Memories',
+      });
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([candidate]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const rejected = await client.findFallback(
+        { artist: 'Daft Punk', title: 'Get Lucky', previewUrl: null, coverUrl: null },
+        { matchOptions: { minArtistScore: 0.95 } },
+      );
+
+      expect(rejected).toBeNull();
+    });
+
+    it.each([
+      {
+        label: 'artist prefix mismatch (Queen vs Queen Latifah)',
+        query: { artist: 'Queen', title: 'Bohemian Rhapsody' },
+        candidate: createRawItunesSong({
+          trackId: 2001,
+          artistName: 'Queen Latifah',
+          trackName: 'Bohemian Rhapsody',
+        }),
+      },
+      {
+        label: 'incompatible collaborator (Queen & David Bowie vs Queen & Adam Lambert)',
+        query: { artist: 'Queen & David Bowie', title: 'Under Pressure' },
+        candidate: createRawItunesSong({
+          trackId: 2002,
+          artistName: 'Queen & Adam Lambert',
+          trackName: 'Under Pressure',
+        }),
+      },
+      {
+        label: 'artist mismatch (Prince Royce vs Prince)',
+        query: { artist: 'Prince Royce', title: 'Darte un Beso' },
+        candidate: createRawItunesSong({
+          trackId: 2003,
+          artistName: 'Prince',
+          trackName: 'Darte un Beso',
+        }),
+      },
+      {
+        label: 'different song by same artist (Someone Like You vs Someone Like Me)',
+        query: { artist: 'Adele', title: 'Someone Like You' },
+        candidate: createRawItunesSong({
+          trackId: 2004,
+          artistName: 'Adele',
+          trackName: 'Someone Like Me',
+        }),
+      },
+      {
+        label: 'different numbered part (Pt. 2 vs Pt. 1)',
+        query: { artist: 'Pink Floyd', title: 'Another Brick in the Wall, Pt. 2' },
+        candidate: createRawItunesSong({
+          trackId: 2005,
+          artistName: 'Pink Floyd',
+          trackName: 'Another Brick in the Wall, Pt. 1',
+        }),
+      },
+      {
+        label: 'junk tribute and karaoke variant',
+        query: { artist: 'Queen', title: 'Bohemian Rhapsody' },
+        candidate: createRawItunesSong({
+          trackId: 2006,
+          artistName: 'Queen Tribute Band',
+          trackName: 'Bohemian Rhapsody (Karaoke Version)',
+        }),
+      },
+      {
+        label: 'junk lullaby album variant',
+        query: { artist: 'Radiohead', title: 'Creep' },
+        candidate: createRawItunesSong({
+          trackId: 2007,
+          artistName: 'Radiohead',
+          trackName: 'Creep',
+          collectionName: 'Lullaby Renditions of Radiohead',
+        }),
+      },
+      {
+        label: 'unrequested conditional variant (En Vivo)',
+        query: { artist: 'Soda Stereo', title: 'De Música Ligera' },
+        candidate: createRawItunesSong({
+          trackId: 2008,
+          artistName: 'Soda Stereo',
+          trackName: 'De Música Ligera (En Vivo)',
+        }),
+      },
+    ])('CA-3: rejects invalid candidate ($label)', async ({ query, candidate }) => {
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([candidate]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        ...query,
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      expect(result).toBeNull();
+    });
+
+    it('CA-1: returns null when matched track lacks the only missing field', async () => {
+      const noPreviewCandidate = createRawItunesSong({
+        trackId: 3001,
+        previewUrl: null,
+      });
+      const noPreviewFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([noPreviewCandidate]));
+      const noPreviewClient = new ItunesClient(createConfig(), noPreviewFetch);
+
+      expect(
+        await noPreviewClient.findFallback({
+          artist: 'Bob Marley',
+          title: 'Three Little Birds',
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        }),
+      ).toBeNull();
+
+      const noCoverCandidate = createRawItunesSong({
+        trackId: 3002,
+        artworkUrl100: null,
+        artworkUrl60: null,
+        artworkUrl30: null,
+      });
+      const noCoverFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([noCoverCandidate]));
+      const noCoverClient = new ItunesClient(createConfig(), noCoverFetch);
+
+      expect(
+        await noCoverClient.findFallback({
+          artist: 'Bob Marley',
+          title: 'Three Little Birds',
+          previewUrl: DEEZER_PREVIEW_URL,
+          coverUrl: null,
+        }),
+      ).toBeNull();
+    });
+
+    it('CA-1: selects the candidate that provides the missing field over an earlier match lacking it', async () => {
+      const exactWithoutPreview = createRawItunesSong({
+        trackId: 3010,
+        artistName: 'Bob Marley',
+        trackName: 'Three Little Birds',
+        previewUrl: 'https://video-ssl.mzstatic.com/itunes-assets/Video115/v4/aa/bb/cc/sample.m4v',
+      });
+      const matchWithPreview = createRawItunesSong({
+        trackId: 3011,
+        artistName: 'Bob Marley & The Wailers',
+        trackName: 'Three Little Birds',
+        previewUrl: ITUNES_PREVIEW_M4A,
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([exactWithoutPreview, matchWithPreview]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Bob Marley',
+        title: 'Three Little Birds',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      expect(result?.itunesTrackId).toBe('3011');
+      expect(result?.previewUrl).toBe(ITUNES_PREVIEW_M4A);
+    });
+
+    it('CA-1: accepts a match with coverUrl even when previewUrl is null if coverUrl is what was missing', async () => {
+      const coverOnlyCandidate = createRawItunesSong({
+        trackId: 3020,
+        previewUrl: null,
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([coverOnlyCandidate]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Bob Marley',
+        title: 'Three Little Birds',
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: null,
+      });
+
+      expect(result?.itunesTrackId).toBe('3020');
+      expect(result?.previewUrl).toBeNull();
+      expect(result?.coverUrl).toBe(ITUNES_ARTWORK_600);
+    });
+
+    it('CA-2: returns null without warning on empty results or only non-song/malformed entries', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const emptyFetch = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([]));
+      const emptyClient = new ItunesClient(createConfig(), emptyFetch);
+      expect(
+        await emptyClient.findFallback({
+          artist: 'Unknown Artist',
+          title: 'Missing Song',
+          previewUrl: null,
+          coverUrl: null,
+        }),
+      ).toBeNull();
+
+      const junkFetch = vi.fn<FetchLike>().mockResolvedValue(
+        createItunesResponse([
+          createRawItunesSong({
+            trackId: 4001,
+            kind: 'music-video',
+            previewUrl: 'https://video-ssl.mzstatic.com/video.m4v',
+          }),
+          createRawItunesSong({ trackId: 0 }),
+        ]),
+      );
+      const junkClient = new ItunesClient(createConfig(), junkFetch);
+      expect(
+        await junkClient.findFallback({
+          artist: 'Bob Marley',
+          title: 'Three Little Birds',
+          previewUrl: null,
+          coverUrl: null,
+        }),
+      ).toBeNull();
+
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('silent degradation on external failures', () => {
+    it('CA-4: warns and returns null without retrying on HTTP 429', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(new Response('Too Many Requests', { status: 429 }));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Bob Marley',
+        title: 'Three Little Birds',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      expect(result).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([403, 500, 503])(
+      'CA-4: warns and returns null without retrying on HTTP %i',
+      async (status) => {
+        const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const fetchFn = vi.fn<FetchLike>().mockResolvedValue(new Response('error', { status }));
+        const client = new ItunesClient(createConfig(), fetchFn);
+
+        const result = await client.findFallback({
+          artist: 'Bob Marley',
+          title: 'Three Little Birds',
+          previewUrl: null,
+          coverUrl: null,
+        });
+
+        expect(result).toBeNull();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('CA-4: aborts, warns, clears timer, and returns null when fetch exceeds httpTimeoutMs', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+      const { fetchFn, getSignal } = createAbortableFetch();
+      const client = new ItunesClient(createConfig(1200), fetchFn);
+
+      const promise = client.findFallback({
+        artist: 'Bob Marley',
+        title: 'Three Little Birds',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      await vi.advanceTimersByTimeAsync(1199);
+      expect(getSignal()?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await promise;
+
+      expect(getSignal()?.aborted).toBe(true);
+      expect(result).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-4: respects options.timeoutMs override and falls back to config timeout for invalid values', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const overrideCase = createAbortableFetch();
+      const overrideClient = new ItunesClient(createConfig(5000), overrideCase.fetchFn);
+      const overridePromise = overrideClient.findFallback(
+        { artist: 'alt-J', title: 'Breezeblocks', previewUrl: null, coverUrl: null },
+        { timeoutMs: 250 },
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await overridePromise).toBeNull();
+      expect(overrideCase.getSignal()?.aborted).toBe(true);
+
+      const fallbackCase = createAbortableFetch();
+      const fallbackClient = new ItunesClient(createConfig(1400), fallbackCase.fetchFn);
+      const fallbackPromise = fallbackClient.findFallback(
+        { artist: 'alt-J', title: 'Breezeblocks', previewUrl: null, coverUrl: null },
+        { timeoutMs: 0 },
+      );
+      await vi.advanceTimersByTimeAsync(1399);
+      expect(fallbackCase.getSignal()?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await fallbackPromise).toBeNull();
+      expect(fallbackCase.getSignal()?.aborted).toBe(true);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('CA-4: warns and returns null when abort rejects with a non-AbortError', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { fetchFn, getSignal } = createAbortableFetch(
+        () => new Error('socket closed after abort'),
+      );
+      const client = new ItunesClient(createConfig(1300), fetchFn);
+
+      const promise = client.findFallback({
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        previewUrl: null,
+        coverUrl: null,
+      });
+      await vi.advanceTimersByTimeAsync(1300);
+
+      expect(getSignal()?.aborted).toBe(true);
+      expect(await promise).toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('CA-4: aborts, warns, clears timer, and returns null when timeout fires during response.json()', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+      const abortError = new DOMException('The operation was aborted', 'AbortError');
+      let capturedSignal: AbortSignal | null | undefined;
+      const fetchFn = vi.fn<FetchLike>((_input, init) => {
+        capturedSignal = init?.signal;
+        const response = createItunesResponse([]);
+        vi.spyOn(response, 'json').mockImplementation(
+          () =>
+            new Promise<unknown>((_resolve, reject) => {
+              const signal = init?.signal;
+              if (signal?.aborted) {
+                reject(abortError);
+                return;
+              }
+              signal?.addEventListener('abort', () => reject(abortError), { once: true });
+            }),
+        );
+        return Promise.resolve(response);
+      });
+      const client = new ItunesClient(createConfig(1200), fetchFn);
+
+      const promise = client.findFallback({
+        artist: 'Daft Punk',
+        title: 'One More Time',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      await vi.advanceTimersByTimeAsync(1199);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await promise).toBeNull();
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-4: warns with error detail and returns null without retrying on network error', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fetchFn = vi.fn<FetchLike>().mockRejectedValue(new TypeError('fetch failed'));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Daft Punk',
+        title: 'Voyager',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      expect(result).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('fetch failed'));
+    });
+
+    it('CA-4: warns with error detail and returns null on corrupt JSON body', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(
+        new Response('not-valid-json{', {
+          status: 200,
+          headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+        }),
+      );
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Daft Punk',
+        title: 'Crescendolls',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      expect(result).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/json/i));
+    });
+
+    it('CA-4: stringifies non-Error failures in Logger.warn and returns null', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fetchFn = vi.fn<FetchLike>().mockRejectedValue('unexpected transport string failure');
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(createFallbackQuery());
+
+      expect(result).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('unexpected transport string failure'),
+      );
+    });
+
+    it('CA-4: warns and returns null on malformed root envelope', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(
+        new Response(JSON.stringify({ unexpected: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+        }),
+      );
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback({
+        artist: 'Daft Punk',
+        title: 'High Life',
+        previewUrl: null,
+        coverUrl: null,
+      });
+
+      expect(result).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('active HTTP 429 protection', () => {
+    it('CA-4: enforces default sliding window of 20 requests per 60s and recovers after window expiry', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock();
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockImplementation(() => Promise.resolve(createItunesResponse([createRawItunesSong()])));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now);
+
+      for (let i = 0; i < ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW; i += 1) {
+        expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      }
+      expect(fetchFn).toHaveBeenCalledTimes(ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      clock.advance(ITUNES_DEFAULT_WINDOW_MS - 1);
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+
+      clock.advance(1);
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW + 1);
+    });
+
+    it('CA-4: slides the window per request timestamp instead of resetting all slots at once', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock(0);
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockImplementation(() => Promise.resolve(createItunesResponse([createRawItunesSong()])));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now, {
+        maxRequestsPerWindow: 3,
+        windowMs: 60_000,
+      });
+
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      clock.set(10_000);
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      clock.set(20_000);
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+
+      clock.set(59_999);
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      clock.set(60_000);
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(4);
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(4);
+
+      clock.set(70_000);
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(5);
+    });
+
+    it('CA-1: does not consume sliding window quota on short-circuited queries', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock();
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockImplementation(() => Promise.resolve(createItunesResponse([createRawItunesSong()])));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now, {
+        maxRequestsPerWindow: 2,
+        windowMs: 60_000,
+      });
+
+      expect(
+        await client.findFallback(
+          createFallbackQuery({
+            previewUrl: DEEZER_PREVIEW_URL,
+            coverUrl: DEEZER_COVER_URL,
+          }),
+        ),
+      ).toBeNull();
+      expect(await client.findFallback(createFallbackQuery({ artist: '   ' }))).toBeNull();
+      expect(await client.findFallback(createFallbackQuery({ title: '' }))).toBeNull();
+      expect(fetchFn).not.toHaveBeenCalled();
+
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(
+        await client.findFallback(
+          createFallbackQuery({
+            previewUrl: DEEZER_PREVIEW_URL,
+            coverUrl: DEEZER_COVER_URL,
+          }),
+        ),
+      ).toBeNull();
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('CA-4: records timestamps synchronously before await fetch so concurrent calls cannot exceed the cap', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock();
+      const deferreds = [
+        createDeferred<Response>(),
+        createDeferred<Response>(),
+        createDeferred<Response>(),
+      ];
+      let callIndex = 0;
+      const fetchFn = vi.fn<FetchLike>(() => {
+        const deferred = deferreds[callIndex];
+        callIndex += 1;
+        return deferred
+          ? deferred.promise
+          : Promise.resolve(createItunesResponse([createRawItunesSong()]));
+      });
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now, {
+        maxRequestsPerWindow: 3,
+        windowMs: 60_000,
+      });
+
+      const pending = Array.from({ length: 5 }, () => client.findFallback(createFallbackQuery()));
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+
+      for (const deferred of deferreds) {
+        deferred.resolve(createItunesResponse([createRawItunesSong()]));
+      }
+
+      const results = await Promise.all(pending);
+      expect(results.filter((result) => result !== null)).toHaveLength(3);
+      expect(results.filter((result) => result === null)).toHaveLength(2);
+    });
+
+    it('CA-4: enters default 60s cooldown after HTTP 429 without Retry-After and recovers once expired', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock(10_000);
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse())
+        .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now);
+
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      clock.advance(ITUNES_DEFAULT_COOLDOWN_MS - 1);
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+
+      clock.advance(1);
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { label: 'numeric seconds within bounds', header: '15', expectedMs: 15_000 },
+      { label: 'numeric zero clamped to minimum', header: '0', expectedMs: ITUNES_MIN_COOLDOWN_MS },
+      {
+        label: 'huge numeric value clamped to maximum',
+        header: '9999',
+        expectedMs: ITUNES_MAX_COOLDOWN_MS,
+      },
+      {
+        label: 'missing header uses custom defaultCooldownMs',
+        header: undefined,
+        expectedMs: 12_000,
+      },
+      {
+        label: 'invalid header uses custom defaultCooldownMs',
+        header: 'not-a-date-or-number',
+        expectedMs: 12_000,
+      },
+    ])('CA-4: respects Retry-After ($label)', async ({ header, expectedMs }) => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock(1_700_000_000_000);
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse(header))
+        .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now, {
+        defaultCooldownMs: 12_000,
+      });
+
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      clock.advance(expectedMs - 1);
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      clock.advance(1);
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('CA-4: parses HTTP-date Retry-After headers (valid future, clamped max, and past fallback)', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const futureBase = 1_700_000_000_000;
+      const futureClock = createFakeClock(futureBase);
+      const futureFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(
+          createRateLimitedResponse(new Date(futureBase + 25_000).toUTCString()),
+        )
+        .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+      const futureClient = new ItunesClient(
+        createConfig(),
+        futureFetch,
+        ITUNES_DEFAULT_BASE_URL,
+        futureClock.now,
+        { defaultCooldownMs: 12_000 },
+      );
+
+      expect(await futureClient.findFallback(createFallbackQuery())).toBeNull();
+      futureClock.advance(24_999);
+      expect(await futureClient.findFallback(createFallbackQuery())).toBeNull();
+      expect(futureFetch).toHaveBeenCalledTimes(1);
+      futureClock.advance(1);
+      expect(await futureClient.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(futureFetch).toHaveBeenCalledTimes(2);
+
+      const maxBase = 1_700_000_100_000;
+      const maxClock = createFakeClock(maxBase);
+      const maxFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse(new Date(maxBase + 600_000).toUTCString()))
+        .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+      const maxClient = new ItunesClient(
+        createConfig(),
+        maxFetch,
+        ITUNES_DEFAULT_BASE_URL,
+        maxClock.now,
+        { defaultCooldownMs: 12_000 },
+      );
+
+      expect(await maxClient.findFallback(createFallbackQuery())).toBeNull();
+      maxClock.advance(ITUNES_MAX_COOLDOWN_MS - 1);
+      expect(await maxClient.findFallback(createFallbackQuery())).toBeNull();
+      expect(maxFetch).toHaveBeenCalledTimes(1);
+      maxClock.advance(1);
+      expect(await maxClient.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(maxFetch).toHaveBeenCalledTimes(2);
+
+      const pastBase = 1_700_000_500_000;
+      const pastClock = createFakeClock(pastBase);
+      const pastFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse(new Date(pastBase - 5_000).toUTCString()))
+        .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+      const pastClient = new ItunesClient(
+        createConfig(),
+        pastFetch,
+        ITUNES_DEFAULT_BASE_URL,
+        pastClock.now,
+        { defaultCooldownMs: 12_000 },
+      );
+
+      expect(await pastClient.findFallback(createFallbackQuery())).toBeNull();
+      pastClock.advance(11_999);
+      expect(await pastClient.findFallback(createFallbackQuery())).toBeNull();
+      expect(pastFetch).toHaveBeenCalledTimes(1);
+      pastClock.advance(1);
+      expect(await pastClient.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(pastFetch).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledTimes(6);
+    });
+
+    it('CA-4: trims Retry-After headers when responses use mocks without real Headers normalization', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const base = 1_700_000_000_000;
+      const cases = [
+        { header: '  15  ', expectedMs: 15_000 },
+        { header: `  ${new Date(base + 25_000).toUTCString()}  `, expectedMs: 25_000 },
+        { header: '   ', expectedMs: 12_000 },
+      ];
+
+      for (const { header, expectedMs } of cases) {
+        const clock = createFakeClock(base);
+        const mockRateLimitedResponse = {
+          ok: false,
+          status: 429,
+          headers: { get: () => header },
+        } as unknown as Response;
+        const fetchFn = vi
+          .fn<FetchLike>()
+          .mockResolvedValueOnce(mockRateLimitedResponse)
+          .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+        const client = new ItunesClient(
+          createConfig(),
+          fetchFn,
+          ITUNES_DEFAULT_BASE_URL,
+          clock.now,
+          { defaultCooldownMs: 12_000 },
+        );
+
+        expect(await client.findFallback(createFallbackQuery())).toBeNull();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        clock.advance(expectedMs - 1);
+        expect(await client.findFallback(createFallbackQuery())).toBeNull();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        clock.advance(1);
+        expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+      }
+
+      expect(warnSpy).toHaveBeenCalledTimes(6);
+    });
+
+    it('CA-4: keeps the longer active cooldown when concurrent HTTP 429 responses arrive', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock(100_000);
+      const firstResponse = createDeferred<Response>();
+      const secondResponse = createDeferred<Response>();
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockReturnValueOnce(firstResponse.promise)
+        .mockReturnValueOnce(secondResponse.promise)
+        .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now);
+
+      const firstCall = client.findFallback(createFallbackQuery());
+      const secondCall = client.findFallback(createFallbackQuery());
+
+      firstResponse.resolve(createRateLimitedResponse('120'));
+      await firstCall;
+      secondResponse.resolve(createRateLimitedResponse('5'));
+      await secondCall;
+
+      clock.advance(119_999);
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      clock.advance(1);
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+    });
+
+    it('CA-1: short-circuits without warning during an active cooldown', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock(0);
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValueOnce(createRateLimitedResponse('30'));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now);
+
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      expect(
+        await client.findFallback(
+          createFallbackQuery({
+            previewUrl: DEEZER_PREVIEW_URL,
+            coverUrl: DEEZER_COVER_URL,
+          }),
+        ),
+      ).toBeNull();
+      expect(await client.findFallback(createFallbackQuery({ artist: '' }))).toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('CA-4: does not trigger cooldown on non-429 HTTP errors', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock(0);
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }))
+        .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now);
+
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('CA-4: falls back to safe defaults when rateLimitOptions values are invalid or non-finite', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const windowClock = createFakeClock(0);
+      const windowFetch = vi
+        .fn<FetchLike>()
+        .mockImplementation(() => Promise.resolve(createItunesResponse([createRawItunesSong()])));
+      const windowClient = new ItunesClient(
+        createConfig(),
+        windowFetch,
+        ITUNES_DEFAULT_BASE_URL,
+        windowClock.now,
+        {
+          maxRequestsPerWindow: 0,
+          windowMs: Number.NaN,
+          defaultCooldownMs: Number.NEGATIVE_INFINITY,
+        },
+      );
+
+      for (let i = 0; i < ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW; i += 1) {
+        expect(await windowClient.findFallback(createFallbackQuery())).not.toBeNull();
+      }
+      expect(await windowClient.findFallback(createFallbackQuery())).toBeNull();
+      expect(windowFetch).toHaveBeenCalledTimes(ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW);
+
+      windowClock.advance(ITUNES_DEFAULT_WINDOW_MS - 1);
+      expect(await windowClient.findFallback(createFallbackQuery())).toBeNull();
+      windowClock.advance(1);
+      expect(await windowClient.findFallback(createFallbackQuery())).not.toBeNull();
+
+      const cooldownClock = createFakeClock(0);
+      const cooldownFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse())
+        .mockResolvedValueOnce(createItunesResponse([createRawItunesSong()]));
+      const cooldownClient = new ItunesClient(
+        createConfig(),
+        cooldownFetch,
+        ITUNES_DEFAULT_BASE_URL,
+        cooldownClock.now,
+        {
+          maxRequestsPerWindow: Number.POSITIVE_INFINITY,
+          windowMs: -1,
+          defaultCooldownMs: 0,
+        },
+      );
+
+      expect(await cooldownClient.findFallback(createFallbackQuery())).toBeNull();
+      cooldownClock.advance(ITUNES_DEFAULT_COOLDOWN_MS - 1);
+      expect(await cooldownClient.findFallback(createFallbackQuery())).toBeNull();
+      expect(cooldownFetch).toHaveBeenCalledTimes(1);
+      cooldownClock.advance(1);
+      expect(await cooldownClient.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(cooldownFetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('NestJS DI resolution and public barrel exports', () => {
+    it('CA-5: resolves ItunesClient via NestJS DI with all optional tokens', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock(0);
+      const customFetch = vi
+        .fn<FetchLike>()
+        .mockImplementation(() => Promise.resolve(createItunesResponse([createRawItunesSong()])));
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          ItunesClient,
+          { provide: AppConfigService, useValue: createConfig(3000) },
+          { provide: ITUNES_FETCH_TOKEN, useValue: customFetch },
+          { provide: ITUNES_BASE_URL_TOKEN, useValue: 'https://itunes.test.local/' },
+          { provide: ITUNES_NOW_TOKEN, useValue: clock.now },
+          {
+            provide: ITUNES_RATE_LIMIT_OPTIONS_TOKEN,
+            useValue: { maxRequestsPerWindow: 1, windowMs: 30_000, defaultCooldownMs: 10_000 },
+          },
+        ],
+      }).compile();
+
+      try {
+        const client = moduleRef.get(ItunesClient);
+        expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+        expect(getFirstFetchCall(customFetch).url.origin).toBe('https://itunes.test.local');
+
+        expect(await client.findFallback(createFallbackQuery())).toBeNull();
+        expect(customFetch).toHaveBeenCalledTimes(1);
+
+        clock.advance(30_000);
+        expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+        expect(customFetch).toHaveBeenCalledTimes(2);
+      } finally {
+        await moduleRef.close();
+      }
+    });
+
+    it('CA-5: resolves ItunesClient with default baseUrl and falls back to globalThis.fetch when ITUNES_FETCH_TOKEN is omitted', async () => {
+      const globalFetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(createItunesResponse([createRawItunesSong()]));
+      const moduleRef = await Test.createTestingModule({
+        providers: [ItunesClient, { provide: AppConfigService, useValue: createConfig(3000) }],
+      }).compile();
+
+      try {
+        const client = moduleRef.get(ItunesClient);
+        const result = await client.findFallback(createFallbackQuery());
+
+        expect(result).not.toBeNull();
+        expect(globalFetchSpy).toHaveBeenCalledTimes(1);
+        const call = globalFetchSpy.mock.calls[0];
+        if (!call) {
+          throw new Error('Expected globalThis.fetch to have been called');
+        }
+        const calledUrl =
+          call[0] instanceof Request ? new URL(call[0].url) : new URL(String(call[0]));
+        expect(`${calledUrl.origin}${calledUrl.pathname}`).toBe(
+          `${ITUNES_DEFAULT_BASE_URL}/search`,
+        );
+        expect(calledUrl.searchParams.get('term')).toBe('Bob Marley Three Little Birds');
+        expect(calledUrl.searchParams.get('media')).toBe('music');
+        expect(calledUrl.searchParams.get('entity')).toBe('song');
+        expect(calledUrl.searchParams.get('limit')).toBe(String(ITUNES_DEFAULT_SEARCH_LIMIT));
+      } finally {
+        await moduleRef.close();
+      }
+    });
+
+    it('CA-5: re-exports public iTunes catalog API from src/catalog/index.ts', () => {
+      expect(catalog.ItunesClient).toBe(ItunesClient);
+      expect(catalog.parseItunesSearchResponse).toBe(parseItunesSearchResponse);
+      expect(catalog.upgradeItunesArtworkUrl).toBe(upgradeItunesArtworkUrl);
+      expect(catalog.needsItunesFallback).toBe(needsItunesFallback);
+      expect(catalog.ITUNES_DEFAULT_BASE_URL).toBe(ITUNES_DEFAULT_BASE_URL);
+      expect(catalog.ITUNES_DEFAULT_SEARCH_LIMIT).toBe(ITUNES_DEFAULT_SEARCH_LIMIT);
+      expect(catalog.ITUNES_MAX_SEARCH_LIMIT).toBe(ITUNES_MAX_SEARCH_LIMIT);
+      expect(catalog.ITUNES_TARGET_ARTWORK_SIZE).toBe(ITUNES_TARGET_ARTWORK_SIZE);
+      expect(catalog.ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW).toBe(
+        ITUNES_DEFAULT_MAX_REQUESTS_PER_WINDOW,
+      );
+      expect(catalog.ITUNES_DEFAULT_WINDOW_MS).toBe(ITUNES_DEFAULT_WINDOW_MS);
+      expect(catalog.ITUNES_DEFAULT_COOLDOWN_MS).toBe(ITUNES_DEFAULT_COOLDOWN_MS);
+      expect(catalog.ITUNES_MIN_COOLDOWN_MS).toBe(ITUNES_MIN_COOLDOWN_MS);
+      expect(catalog.ITUNES_MAX_COOLDOWN_MS).toBe(ITUNES_MAX_COOLDOWN_MS);
+      expect(catalog.ITUNES_FETCH_TOKEN).toBe(ITUNES_FETCH_TOKEN);
+      expect(catalog.ITUNES_BASE_URL_TOKEN).toBe(ITUNES_BASE_URL_TOKEN);
+      expect(catalog.ITUNES_NOW_TOKEN).toBe(ITUNES_NOW_TOKEN);
+      expect(catalog.ITUNES_RATE_LIMIT_OPTIONS_TOKEN).toBe(ITUNES_RATE_LIMIT_OPTIONS_TOKEN);
+    });
+  });
+});
