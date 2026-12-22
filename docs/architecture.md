@@ -6,7 +6,7 @@
 
 ## Stack
 
-- **Runtime & Framework:** NestJS (Node.js 24+, TypeScript estricto, `pnpm`).
+- **Runtime & Framework:** NestJS (Node.js 22+, TypeScript estricto, `pnpm`).
 - **Orquestación agéntica:** LangChain / LangGraph JS (`@langchain/langgraph`, `@langchain/google-genai`).
 - **Validación:** Zod (configuración + structured output del LLM) y `class-validator` / DTOs con `@nestjs/swagger` (contrato HTTP + `openapi/openapi.json`).
 - **Testing:** Vitest (unitarios) + Supertest (E2E offline con mocks deterministas).

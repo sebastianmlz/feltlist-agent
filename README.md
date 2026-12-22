@@ -1,6 +1,6 @@
 # FeltList Agent
 
-Agentic playlist curation backend built with **NestJS** and **LangGraph JS**. Turns natural-language mood prompts into verified, constraint-checked playlists backed by real tracks from **Deezer** and **iTunes** (ISRC-verified, 30s previews, zero hallucinated songs).
+Agentic workflow for playlist curation, built with **NestJS** and **LangGraph JS**. It turns natural-language mood prompts into verified, constraint-checked playlists backed by real tracks from **Deezer** and **iTunes** (ISRC-verified, 30s previews, zero hallucinated songs).
 
 > Frontend companion: `feltlist-web` (Next.js 16 + shadcn/Base UI + RareUI).
 
@@ -12,6 +12,8 @@ Agentic playlist curation backend built with **NestJS** and **LangGraph JS**. Tu
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
   <img src="docs/assets/architecture-light.svg" width="100%" alt="Flow of POST /playlists/generate: plan_and_propose (Gemini) proposes songs, resolve_catalog matches them on Deezer with iTunes as fallback, and validate_and_fit checks the constraints. If songs or time are missing, fill_gaps (Gemini) runs once and goes back to resolve_catalog. Otherwise assemble_response returns the playlist JSON.">
 </picture>
+
+FeltList is an **agentic workflow**, not an autonomous agent. Gemini interprets the mood and proposes songs, deterministic code checks them against real catalogs, and the graph decides from the result whether to ask Gemini for more, once at most. That keeps cost bounded and every rule testable.
 
 ## Documentation
 
@@ -44,3 +46,7 @@ pnpm dev
 
 - Track metadata, cover artwork, and 30-second audio previews are powered by the [Deezer Public API](https://developers.deezer.com/api).
 - Fallback previews and artwork are provided courtesy of iTunes.
+
+## License
+
+[MIT](LICENSE)

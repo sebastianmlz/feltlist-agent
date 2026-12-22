@@ -32,4 +32,4 @@ pnpm openapi:export  # Exporta openapi/openapi.json
 
 ## Convención de secretos
 
-Los agentes nunca leen `.env` ni `.env.*` (bloqueado por hooks en `.agents/hooks.json` y `.claude/settings.json`). Las pruebas nunca deben requerir llaves reales.
+Los agentes nunca leen `.env` ni `.env.*` (bloqueado por hooks en `.agents/hooks.json`). Las pruebas nunca deben requerir llaves reales.
