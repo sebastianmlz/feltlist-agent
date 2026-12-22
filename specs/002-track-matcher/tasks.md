@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Define los tipos y constantes públicos del matcher (`TrackProposal`, `TrackMatchCandidate`, `TrackMatchOptions`, `TrackScoreBreakdown`, `TrackMatchResult`, `DeduplicableTrack`, constantes de umbrales y variantes) e implementa la normalización determinista (`normalizeTrackText`, `normalizeArtist`, `normalizeTitle`, `normalizeIsrc`, `buildTrackFallbackKey`, `extractTrackVariants`) cubriendo Unicode, puntuación, `feat.`/`ft.`, remasters, variantes junk/condicionales y guardrails contra falsos positivos y texto vacío.
 
-- [ ] **T2 — Scoring difuso, comparador de calidad y selección de mejor candidato**
+- [x] **T2 — Scoring difuso, comparador de calidad y selección de mejor candidato**
   - `cubre:` CA-2, CA-4
   - `archivos:` `src/catalog/track-matcher.ts`, `src/catalog/track-matcher.spec.ts`
   - `complejidad:` media
