@@ -1,0 +1,18 @@
+# Tasks — 001-deezer-client
+
+- Issue: #21
+- Rama: feat/001-deezer-client
+
+## Tareas
+
+- [ ] **T1 — Tipos de dominio, `DeezerClientError` y parser Zod de respuestas Deezer**
+  - `cubre:` CA-2, CA-3, CA-4
+  - `archivos:` `src/catalog/deezer.types.ts`, `src/catalog/deezer.schema.ts`, `src/catalog/deezer.schema.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: Define los contratos públicos (`DeezerTrack`, `DeezerSearchQuery`, `DeezerSearchOptions`, constantes, tokens DI `DEEZER_FETCH_TOKEN`/`DEEZER_BASE_URL_TOKEN` y `DeezerClientError`), implementa los esquemas Zod v4 y `parseDeezerSearchResponse` para normalizar metadatos/ISRC/portadas/previews, clasificar payloads `{ error }` de Deezer y descartar ítems malformados sin abortar resultados válidos.
+
+- [ ] **T2 — Cliente HTTP `DeezerClient` con query plana, `AbortController` y barrel de `catalog`**
+  - `cubre:` CA-1, CA-2, CA-3, CA-4
+  - `archivos:` `src/catalog/deezer.client.ts`, `src/catalog/deezer.client.spec.ts`, `src/catalog/index.ts`
+  - `complejidad:` media
+  - Qué cambia y por qué: Implementa `@Injectable() DeezerClient` consumiendo `AppConfigService.httpTimeoutMs` y `FetchLike` inyectable, ejecuta consultas planas `GET /search?q=<artist> <title>&limit=<limit>` con un único intento protegido por `AbortController`, traduce fallos de red/timeout/HTTP/JSON a `DeezerClientError`, cubre todos los casos con tests unitarios offline (incluyendo DI de NestJS) y expone las exportaciones en `src/catalog/index.ts`.
