@@ -17,16 +17,20 @@ const LATIN_FOLDS: Record<string, string> = {
 };
 
 export function normalizeTrackText(value: string): string {
-  return value
-    .replace(/['’`´]/gu, '')
-    .normalize('NFKD')
-    .toLowerCase()
-    .replace(/\p{Diacritic}/gu, '')
-    .normalize('NFC')
-    .replace(/[øæœßłđðþ]/gu, (letter) => LATIN_FOLDS[letter] ?? letter)
-    .replace(/&|\s+\+(?=\s)/gu, ' and ')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
+  return (
+    value
+      .replace(/['’`´]/gu, '')
+      .normalize('NFKD')
+      .toLowerCase()
+      // En otros alfabetos la marca distingue letras (が/か, й/и): solo se quita en latino y griego.
+      .replace(/([\p{Script=Latin}\p{Script=Greek}])\p{M}+/gu, '$1')
+      .replace(/(?<![\p{L}\p{M}])\p{M}+/gu, '')
+      .normalize('NFC')
+      .replace(/[øæœßłđðþ]/gu, (letter) => LATIN_FOLDS[letter] ?? letter)
+      .replace(/&|\s+\+(?=\s)/gu, ' and ')
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+      .trim()
+  );
 }
 
 const BRACKETS = /\([^()]*\)|\[[^[\]]*\]/gu;
@@ -55,7 +59,18 @@ export function normalizeArtist(artist: string): string {
   );
 }
 
-const REMASTER = /^(?:\d{4} )?(?:digital )?remaster(?:ed)?(?: \d{4})?(?: version| edition)?$/u;
+/** Nombres completos que integran un crédito como `Queen & David Bowie`. */
+export function splitArtistMembers(artist: string): string[] {
+  return stripCredits(artist, 'artist')
+    .split(/[&+,]|\s(?:and|x)\s/iu)
+    .map(normalizeArtist)
+    .filter(Boolean);
+}
+
+const REMASTER =
+  /^(?:\d{4} )?(?:digital )?remaster(?:ed|izad[oa])?(?: \d{4})?(?: version| edition)?$/u;
+// Deezer también publica el remaster sin paréntesis ni guion.
+const INLINE_REMASTER = /\s+(?:remasterizad[oa](?:\s+\d{4})?|remaster(?:ed)?\s+\d{4})\s*$/iu;
 const EDITION =
   /^(?:(?:deluxe|explicit|clean|mono|stereo)(?: version| edition)?|radio edit|(?:album|single|lp) version|original (?:mix|version)|bonus track|edit)$/u;
 
@@ -66,12 +81,13 @@ const TAGS: Record<TrackVariantTag, RegExp> = {
   cover: /\bcover\b/u,
   lullaby: /\blullaby\b/u,
   eight_bit: /\b8 ?bit\b/u,
-  live: /\b(?:live|unplugged)\b/u,
-  acoustic: /\bacoustic\b/u,
+  live: /\b(?:live|unplugged|(?:en|ao) vivo|en directo)\b/u,
+  acoustic: /\b(?:acoustic|acustic[oa])\b/u,
   remix: /\b(?:remix|(?:club|extended|vip) mix)\b/u,
   instrumental: /\binstrumental\b/u,
   sped_up: /\b(?:sped up|nightcore)\b/u,
   slowed: /\bslowed\b/u,
+  demo: /\bdemo\b/u,
 };
 
 const PHRASES: Record<TrackVariantTag, RegExp> = {
@@ -86,6 +102,7 @@ const PHRASES: Record<TrackVariantTag, RegExp> = {
   instrumental: /\binstrumental version\b/u,
   sped_up: TAGS.sped_up,
   slowed: /\bslowed (?:and )?reverb\b/u,
+  demo: /\bdemo version\b/u,
 };
 
 const VARIANT_PATTERNS = Object.values(TAGS);
@@ -99,13 +116,47 @@ function isEditionOrVariant(block: string): boolean {
   );
 }
 
+const ROMAN = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x'];
+const PART = /\b(?:part|pt) (\d+|[ivx]+)\b/gu;
+
+function unifyParts(text: string): string {
+  return text.replace(PART, (match, value: string) => {
+    const number = ROMAN.indexOf(value) + 1 || Number(value);
+    return number ? `part ${number}` : match;
+  });
+}
+
 export function normalizeTitle(title: string): string {
   const clean = stripCredits(title, 'title')
+    .replace(INLINE_REMASTER, '')
     .replace(BRACKETS, (block) => (isEditionOrVariant(block) ? ' ' : block))
     .split(DASH)
     .filter((part, index) => index === 0 || !isEditionOrVariant(part))
     .join(' ');
-  return normalizeTrackText(clean) || normalizeTrackText(title);
+  return unifyParts(normalizeTrackText(clean) || normalizeTrackText(title));
+}
+
+/** Título sin descriptores delimitados ni número de parte: `Hey Jude - 2015 Mix` → `hey jude`. */
+export function normalizeCoreTitle(title: string): string {
+  const undelimited = title
+    .replace(BRACKETS, (block) => {
+      const guest = /^with\s+(.+)$/iu.exec(block.slice(1, -1).trim())?.[1];
+      return guest && WITH_PHRASE.test(guest) ? block : ' ';
+    })
+    .split(DASH)[0]!;
+  const core = normalizeTitle(undelimited).replace(PART, '').replace(/^the /u, '').trim();
+  return core || normalizeTitle(title);
+}
+
+const SEGMENT = /\b(?:intro|outro|interlude|prelude|reprise|skit|commentary)\b/u;
+
+function delimitedBlocks(title: string): string[] {
+  return [...(title.match(BRACKETS) ?? []), ...title.split(DASH).slice(1)].map(normalizeTrackText);
+}
+
+/** `Time (Reprise)` o `Easy On Me (Commentary)`: otra pista, no una edición de la canción. */
+export function isTitleSegment(title: string): boolean {
+  return delimitedBlocks(title).some((block) => SEGMENT.test(block));
 }
 
 export function normalizeIsrc(isrc: string | null | undefined): string | null {
@@ -126,10 +177,11 @@ export function extractTrackVariants(input: {
   album?: string;
 }): ExtractedTrackVariants {
   const title = normalizeTrackText(input.title);
-  const blocks = [...(input.title.match(BRACKETS) ?? []), ...input.title.split(DASH).slice(1)].map(
-    normalizeTrackText,
-  );
-  const metadata = [input.artist ?? '', input.album ?? ''].map(normalizeTrackText);
+  const blocks = delimitedBlocks(input.title);
+  const album = normalizeTrackText(input.album ?? '');
+  // Un álbum homónimo (`Lullaby - Single`) no aporta evidencia de que sea una versión junk.
+  const selfTitled = album.replace(/ (?:single|ep)$/u, '') === title;
+  const metadata = [normalizeTrackText(input.artist ?? ''), selfTitled ? '' : album];
   const inTitle = (tag: TrackVariantTag) =>
     PHRASES[tag].test(title) || blocks.some((block) => TAGS[tag].test(block));
 

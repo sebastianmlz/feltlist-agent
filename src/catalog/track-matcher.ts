@@ -12,12 +12,18 @@ import {
 import {
   buildTrackFallbackKey,
   extractTrackVariants,
+  isTitleSegment,
   normalizeArtist,
+  normalizeCoreTitle,
   normalizeIsrc,
   normalizeTitle,
+  splitArtistMembers,
 } from './track-normalizer';
 
 const SCORE_EPSILON = 1e-9;
+// Por debajo de 1 para que siempre gane la coincidencia exacta.
+const COLLABORATOR_SCORE = 0.9;
+const CORE_TITLE_SCORE = 0.85;
 
 function presence(value: string | null | undefined): number {
   return value?.trim() ? 1 : 0;
@@ -81,6 +87,53 @@ function similarity(a: string, b: string, field: 'artist' | 'title'): number {
   return Math.max(dice, spaced, levenshteinSimilarity(compactA, compactB));
 }
 
+/** Los nombres de solo símbolos (`÷`, `!!!`) se comparan tal cual. */
+function normalizePair(
+  a: string,
+  b: string,
+  normalize: (value: string) => string,
+): [string, string] {
+  const left = normalize(a);
+  const right = normalize(b);
+  return left || right ? [left, right] : [a.trim(), b.trim()];
+}
+
+function scoreArtist(a: string, b: string, normalizedA: string, normalizedB: string): number {
+  const score = similarity(normalizedA, normalizedB, 'artist');
+  const membersA = splitArtistMembers(a);
+  const membersB = splitArtistMembers(b);
+  const [fewer, more] =
+    membersA.length <= membersB.length ? [membersA, membersB] : [membersB, membersA];
+  const contained = fewer.length > 0 && fewer.every((member) => more.includes(member));
+  return contained ? Math.max(score, COLLABORATOR_SCORE) : score;
+}
+
+/** Dos números presentes y distintos identifican canciones distintas (`Pt. 1` / `Pt. 2`). */
+function numbersConflict(a: string, b: string, pattern: RegExp): boolean {
+  const left = (a.match(pattern) ?? []).join(' ');
+  const right = (b.match(pattern) ?? []).join(' ');
+  return Boolean(left && right && left !== right);
+}
+
+function scoreTitle(a: string, b: string, normalizedA: string, normalizedB: string): number {
+  if (normalizedA === normalizedB) return similarity(normalizedA, normalizedB, 'title');
+  const coreA = normalizeCoreTitle(a);
+  const coreB = normalizeCoreTitle(b);
+  if (
+    isTitleSegment(a) !== isTitleSegment(b) ||
+    numbersConflict(normalizedA, normalizedB, /\bpart \d+/gu) ||
+    numbersConflict(coreA, coreB, /\d+/gu)
+  ) {
+    return 0;
+  }
+  const score = similarity(
+    normalizedA.replace(/^the /u, ''),
+    normalizedB.replace(/^the /u, ''),
+    'title',
+  );
+  return coreA && coreA === coreB ? Math.max(score, CORE_TITLE_SCORE) : score;
+}
+
 function threshold(value: number | undefined, fallback: number): number {
   return value !== undefined && value >= 0 && value <= 1 ? value : fallback;
 }
@@ -90,12 +143,14 @@ export function scoreTrackCandidate(
   candidate: TrackMatchCandidate,
   options: TrackMatchOptions = {},
 ): TrackScoreBreakdown {
-  const artist = normalizeArtist(proposal.artist);
-  const title = normalizeTitle(proposal.title);
-  const candidateArtist = normalizeArtist(candidate.artist);
-  const candidateTitle = normalizeTitle(candidate.title);
-  const artistScore = similarity(artist, candidateArtist, 'artist');
-  const titleScore = similarity(title, candidateTitle, 'title');
+  const [artist, candidateArtist] = normalizePair(
+    proposal.artist,
+    candidate.artist,
+    normalizeArtist,
+  );
+  const [title, candidateTitle] = normalizePair(proposal.title, candidate.title, normalizeTitle);
+  const artistScore = scoreArtist(proposal.artist, candidate.artist, artist, candidateArtist);
+  const titleScore = scoreTitle(proposal.title, candidate.title, title, candidateTitle);
 
   const requested = extractTrackVariants(proposal).conditional;
   const { junk: junkVariants, conditional } = extractTrackVariants(candidate);

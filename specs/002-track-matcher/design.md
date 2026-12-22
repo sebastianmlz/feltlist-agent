@@ -25,7 +25,7 @@ Este contexto proviene de `docs/architecture.md`, `specs/001-deezer-client/` y v
   El mismo comparador (`compareTrackQuality`) se usa para desempatar candidatos con el mismo score en `selectBestTrackMatch`, priorizando automáticamente candidatos con preview y portada para reducir llamadas de fallback a iTunes.
 - **Política asimétrica de variantes (decisión confirmada):**
   - **Variantes junk** (`karaoke`, `tribute`, `cover`, `lullaby`, `eight_bit`): se penalizan **siempre** (`-0.60`) y bloquean el match (`matched: false`), incluso si aparecen en `artist` o `album` (ej. `artist: "Queen Tribute Band"`, `album: "Karaoke Hits"`).
-  - **Variantes condicionales** (`live`, `acoustic`, `remix`, `instrumental`, `sped_up`, `slowed`): se evalúan sobre el título; se penalizan (`-0.30`) **solo si la propuesta no solicita esa variante**. Si la propuesta sí pide una variante condicional (ej. `"Layla (Acoustic)"` o `"About a Girl (MTV Unplugged)"`), esa variante no se penaliza y los candidatos que carezcan de la variante solicitada reciben una penalización leve (`-0.10`) para que la versión pedida gane sobre la de estudio.
+  - **Variantes condicionales** (`live`, `acoustic`, `remix`, `instrumental`, `sped_up`, `slowed`, `demo`; `live` y `acoustic` también en español y portugués: `en vivo`, `ao vivo`, `en directo`, `acústico/a`): se evalúan sobre el título; se penalizan (`-0.30`) **solo si la propuesta no solicita esa variante**. Si la propuesta sí pide una variante condicional (ej. `"Layla (Acoustic)"` o `"About a Girl (MTV Unplugged)"`), esa variante no se penaliza y los candidatos que carezcan de la variante solicitada reciben una penalización leve (`-0.10`) para que la versión pedida gane sobre la de estudio.
 - **Detección contextual para evitar falsos positivos:**
   - `feat.` / `ft.` / `featuring` se eliminan tanto entre paréntesis/corchetes como en línea hasta el final; `with ...` solo se elimina dentro de paréntesis/corchetes (preservando artistas como `Sleeping With Sirens`).
   - `cover`, `tribute`, `lullaby` y las variantes condicionales (`live`, `acoustic`, `remix`, `instrumental`, `sped_up`, `slowed`) en `title` se detectan como etiquetas de variante (entre paréntesis/corchetes, tras guion o en frases explícitas de variante como `live at ...`, `mtv unplugged`, `cover version`, `piano cover`, `tribute to ...`, `lullaby version`, `club mix`, `sped up`, `slowed + reverb`), evitando falsos positivos en títulos legítimos como `Live Forever`, `Under Cover of Darkness` o `Tribute`.
@@ -44,8 +44,8 @@ Este contexto proviene de `docs/architecture.md`, `specs/001-deezer-client/` y v
 
 ```ts
 export const DEFAULT_MIN_MATCH_SCORE = 0.75;
-export const DEFAULT_MIN_ARTIST_SCORE = 0.5;
-export const DEFAULT_MIN_TITLE_SCORE = 0.55;
+export const DEFAULT_MIN_ARTIST_SCORE = 0.75;
+export const DEFAULT_MIN_TITLE_SCORE = 0.85;
 
 export const JUNK_VARIANT_TAGS = [
   'karaoke',
@@ -64,6 +64,7 @@ export const CONDITIONAL_VARIANT_TAGS = [
   'instrumental',
   'sped_up',
   'slowed',
+  'demo',
 ] as const;
 
 export type ConditionalVariantTag = (typeof CONDITIONAL_VARIANT_TAGS)[number];
@@ -94,9 +95,9 @@ export interface TrackMatchCandidate {
 export interface TrackMatchOptions {
   /** Umbral mínimo de puntuación combinada [0..1] (default: 0.75). */
   minScore?: number;
-  /** Piso mínimo de similitud de artista [0..1] (default: 0.5). */
+  /** Piso mínimo de similitud de artista [0..1] (default: 0.75). */
   minArtistScore?: number;
-  /** Piso mínimo de similitud de título [0..1] (default: 0.55). */
+  /** Piso mínimo de similitud de título [0..1] (default: 0.85). */
   minTitleScore?: number;
 }
 
@@ -135,6 +136,9 @@ export interface DeduplicableTrack {
 export function normalizeTrackText(value: string): string;
 export function normalizeArtist(artist: string): string;
 export function normalizeTitle(title: string): string;
+export function normalizeCoreTitle(title: string): string;
+export function splitArtistMembers(artist: string): string[];
+export function isTitleSegment(title: string): boolean;
 export function normalizeIsrc(isrc: string | null | undefined): string | null;
 export function buildTrackFallbackKey(artist: string, title: string): string | null;
 export function extractTrackVariants(input: {
@@ -145,13 +149,15 @@ export function extractTrackVariants(input: {
 ```
 
 Contrato de comportamiento de normalización:
-- `normalizeTrackText`: pliega letras latinas no descomponibles (`ø→o`, `æ→ae`, `œ→oe`, `ß→ss`, `ł→l`, `đ→d`, `ð→d`, `þ→th`), aplica `NFKD` eliminando diacríticos combinados (`/\p{Diacritic}/gu`), convierte a minúsculas, reemplaza `&` y `\s+\+\s+` por ` and `, elimina apóstrofes (`'`, `’`, `` ` ``, `´`) sin insertar espacio, sustituye puntuación restante (`/[^\p{L}\p{N}\s]+/gu`) por espacio, colapsa espacios múltiples y aplica `trim()`.
+- `normalizeTrackText`: pliega letras latinas no descomponibles (`ø→o`, `æ→ae`, `œ→oe`, `ß→ss`, `ł→l`, `đ→d`, `ð→d`, `þ→th`), aplica `NFKD` eliminando marcas combinadas solo sobre letras latinas y griegas (en otros alfabetos distinguen letras: `が`/`か`, `й`/`и`), convierte a minúsculas, reemplaza `&` y `\s+\+\s+` por ` and `, elimina apóstrofes (`'`, `’`, `` ` ``, `´`) sin insertar espacio, sustituye puntuación restante (`/[^\p{L}\p{M}\p{N}]+/gu`) por espacio, colapsa espacios múltiples y aplica `trim()`.
 - `normalizeArtist`: elimina créditos de colaboración (`(feat. ...)`, `[ft. ...]`, `(featuring ...)`, `(with ...)`, y formas inline `feat.`/`ft.`/`featuring ...`), normaliza con `normalizeTrackText` y elimina prefijo inicial `the ` solo si queda texto no vacío después; si quedase vacío, cae a `normalizeTrackText(artist)`.
-- `normalizeTitle`: elimina créditos de colaboración (`feat.`, `ft.`, `featuring`, `(with ...)`), etiquetas benignas de edición (`remaster(ed)`, años con remaster, `radio edit`, `album version`, `single version`, `original mix/version`, `deluxe`, `bonus track`, `explicit`, `clean`, `mono`, `stereo`, `lp version`, `edit`) y bloques de variante entre paréntesis/corchetes o tras separador de guion (`live`, `unplugged`, `acoustic`, `remix`, `club/extended/vip mix`, `instrumental`, `sped up`, `slowed`, `karaoke`, `cover`, `tribute`, `lullaby`, `8-bit`), normaliza con `normalizeTrackText`; si quedase vacío, cae a `normalizeTrackText(title)`.
+- `normalizeTitle`: elimina créditos de colaboración (`feat.`, `ft.`, `featuring`, `(with ...)`), etiquetas benignas de edición (`remaster(ed)`, años con remaster, `radio edit`, `album version`, `single version`, `original mix/version`, `deluxe`, `bonus track`, `explicit`, `clean`, `mono`, `stereo`, `lp version`, `edit`) y bloques de variante entre paréntesis/corchetes o tras separador de guion (`live`, `unplugged`, `acoustic`, `remix`, `club/extended/vip mix`, `instrumental`, `sped up`, `slowed`, `karaoke`, `cover`, `tribute`, `lullaby`, `8-bit`), normaliza con `normalizeTrackText`; si quedase vacío, cae a `normalizeTrackText(title)`. Unifica la notación de partes (`Pt. II` → `part 2`) y quita el remaster sin delimitador (`Remasterizado 2007`).
+- `normalizeCoreTitle`: título sin bloques delimitados, número de parte ni `the` inicial; conserva frases como `(With Me)`.
+- `splitArtistMembers`: separa el crédito por `&`, `+`, `,`, `and` y `x` en nombres completos normalizados.
 - `normalizeIsrc`: elimina espacios y guiones, convierte a mayúsculas y devuelve `null` si queda vacío o si el input es `null`/`undefined`.
-- `buildTrackFallbackKey`: calcula `artistKey = normalizeArtist(artist)` y `titleKey = normalizeTitle(title)`; si cualquiera está vacío devuelve `null`; si ambos tienen contenido devuelve `` `${artistKey}::${titleKey}` ``.
+- `buildTrackFallbackKey`: calcula `artistKey = normalizeArtist(artist)` y `titleKey = normalizeTitle(title)`; si cualquiera está vacío devuelve `null`; si ambos tienen contenido devuelve `` `${artistKey}::${titleKey}` `` seguido de `::<variante>` por cada variante condicional del título, para no fusionar estudio con live/remix/demo.
 - `extractTrackVariants`: devuelve listas sin duplicados (en orden estable) de `junk` y `conditional`:
-  - `junk`: inspecciona `title`, `artist` y `album` (aplicando detección contextual en `title` para `cover`, `tribute` y `lullaby` para evitar falsos positivos en títulos legítimos).
+  - `junk`: inspecciona `title`, `artist` y `album`, salvo álbum homónimo de la canción (`Lullaby`, `Lullaby - Single`) (aplicando detección contextual en `title` para `cover`, `tribute` y `lullaby` para evitar falsos positivos en títulos legítimos).
   - `conditional`: inspecciona `title` (paréntesis, corchetes, sufijos tras `-`/`–`/`—` y frases explícitas de variante).
 
 ### Firmas del matcher y deduplicador (`src/catalog/track-matcher.ts`)
@@ -180,7 +186,9 @@ export function deduplicateTracks<T extends DeduplicableTrack>(
 ```
 
 Contrato de comportamiento de scoring, selección y deduplicación:
-- **Similitud por campo (`[0, 1]`):** combina similitud de caracteres (Levenshtein normalizado sobre forma normalizada y forma sin espacios para diferencias tipo `alt-J` vs `altJ`) y similitud de tokens (coeficiente Dice `2|A∩B|/(|A|+|B|)`), tomando el máximo entre ambas métricas normalizadas; devuelve `1` en igualdad exacta y `0` si algún lado está vacío.
+- **Similitud por campo (`[0, 1]`):** combina similitud de caracteres (Levenshtein normalizado sobre forma normalizada y forma sin espacios para diferencias tipo `alt-J` vs `altJ`) y similitud de tokens (coeficiente Dice `2|A∩B|/(|A|+|B|)`), tomando el máximo entre ambas métricas normalizadas; devuelve `1` en igualdad exacta y `0` si algún lado está vacío. Los nombres de solo símbolos (`÷`, `!!!`) se comparan tal cual.
+- **Artista:** si un nombre está contenido en otro sin separador (`Queen` / `Queen Latifah`), Dice se pondera por cobertura. Si los integrantes de un crédito están todos en el otro (`Bob Marley` / `Bob Marley & The Wailers`), `artistScore` es al menos `0.9`. Trade-off aceptado: `Simon` también coincide con `Simon & Garfunkel`, y el título exigente es lo que evita el falso positivo.
+- **Título:** números de parte o números del título base presentes en ambos y distintos dan `0`, igual que un segmento (`(Reprise)`, `(Interlude)`, `(Commentary)`) presente en un solo lado. Si el título base coincide (`Hey Jude - 2015 Mix`), `titleScore` es al menos `0.85`. El resto necesita `0.85` de similitud, para no aceptar otra canción del mismo artista.
 - **Puntuación combinada y penalizaciones (`scoreTrackCandidate`):**
   - `baseScore = 0.45 * artistScore + 0.55 * titleScore`.
   - Si el candidato tiene al menos una variante `junk`: añade penalización `0.60`.
