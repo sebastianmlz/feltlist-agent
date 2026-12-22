@@ -5,9 +5,11 @@ import {
   type ExceptionFilter,
   HttpException,
   HttpStatus,
+  Inject,
   Logger,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { AppConfigService } from '@/config';
 import { DomainException, type ErrorCode, type ErrorEnvelope } from './errors';
 import { REQUEST_ID_HEADER, type RequestWithId } from './request-id.middleware';
 
@@ -73,6 +75,8 @@ function mapException(exception: unknown): MappedError {
 export class HttpExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(HttpExceptionFilter.name);
 
+  constructor(@Inject(AppConfigService) private readonly config: AppConfigService) {}
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const req = ctx.getRequest<RequestWithId>();
@@ -90,6 +94,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
           code: mapped.code,
           status: mapped.status,
           error: exception instanceof Error ? exception.message : 'Unknown error',
+          // Stack traces must never reach production logs (issue #5).
+          ...(exception instanceof Error && !this.config.isProduction
+            ? { stack: exception.stack }
+            : {}),
         }),
       );
     }
