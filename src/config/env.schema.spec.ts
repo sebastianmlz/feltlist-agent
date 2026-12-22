@@ -10,7 +10,7 @@ describe('parseEnv', () => {
       NODE_ENV: 'development',
       PORT: 3001,
       GEMINI_API_KEY: '',
-      GEMINI_MODEL: 'gemini-2.5-flash',
+      GEMINI_MODEL: 'gemini-3.5-flash-lite',
       CORS_ORIGINS: ['http://localhost:3000'],
       HTTP_TIMEOUT_MS: 8000,
       CATALOG_CONCURRENCY: 5,
