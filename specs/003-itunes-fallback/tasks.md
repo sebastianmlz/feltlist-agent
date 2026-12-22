@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Define constantes, tokens DI (`ITUNES_FETCH_TOKEN`, `ITUNES_BASE_URL_TOKEN`, `ITUNES_NOW_TOKEN`, `ITUNES_RATE_LIMIT_OPTIONS_TOKEN`), interfaces (`ItunesFallbackQuery`, `ItunesSearchOptions`, `ItunesRateLimitOptions`, `ItunesTrack`, `ItunesFallbackResult`), `needsItunesFallback`, `upgradeItunesArtworkUrl` y `parseItunesSearchResponse` con Zod v4. Las pruebas unitarias usan fixtures realistas de respuestas típicas de iTunes Search API (incluyendo `artworkUrl100`/`60`/`30` escalados a `600x600bb.jpg`, `.m4a` vs `.m4v`, `kind: "music-video"` descartado, ítems malformados omitidos y envelope inválido).
 
-- [ ] **T2 — Cliente HTTP `ItunesClient`: guard de fallback, consulta plana, matching local y degradación silenciosa**
+- [x] **T2 — Cliente HTTP `ItunesClient`: guard de fallback, consulta plana, matching local y degradación silenciosa**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`
   - `complejidad:` media
