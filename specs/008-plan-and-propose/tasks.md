@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Prompt estructurado `plan_and_propose`, buffer +40% y presupuesto de tokens**
+- [x] **T1 — Prompt estructurado `plan_and_propose`, buffer +40% y presupuesto de tokens**
   - `cubre:` CA-1, CA-2, CA-4
   - `archivos:` `src/agent/prompts/plan-and-propose.prompt.ts`, `src/agent/prompts/plan-and-propose.prompt.spec.ts`
   - `complejidad:` baja
