@@ -16,3 +16,10 @@
   - `archivos:` `src/agent/index.ts`, `src/agent/nodes/resolve-catalog.integration.spec.ts`
   - `complejidad:` baja
   - Qué cambia y por qué: Re-exporta `./nodes/resolve-catalog.node` en `src/agent/index.ts`. Añade `src/agent/nodes/resolve-catalog.integration.spec.ts` compilando un `StateGraph(PlaylistGraphState)` real en memoria 100% offline (`globalThis.fetch` bloqueado y restaurado en `afterEach`) conectando `createResolveCatalogNode` con `CatalogService` + `DeezerClient` + `ItunesClient` reales vía `CatalogModule` (mockeando solo `DEEZER_FETCH_TOKEN` e `ITUNES_FETCH_TOKEN` con `Response` reales): verifica el ciclo de 2 pases (`pase 1 → fill_gaps → pase 2`), `allowExplicit: false` con preferencia limpia (`HUMBLE.`), preservación de `reason` del LLM, pre-filtrado sin llamadas HTTP repetidas en pase 2, reintento exitoso de `deezer_error`, fusión sin duplicados de ISRC, acumulación de `unresolvedProposals`, preservación de `attribution.itunes` y `metrics.fallbackUsedCount` entre pases, degradación ante `CATALOG_UNAVAILABLE` en pase 2 frente a propagación `503` en pase 1, y verificación de todas las exportaciones públicas del barrel con `expectTypeOf`.
+
+- [x] **T3 — Cierre de Gate 2: construir el mapa de respaldo `reasons` bajo demanda**
+  - `cubre:` CA-1, CA-4
+  - `archivos:` `src/agent/nodes/resolve-catalog.node.ts`
+  - `complejidad:` baja
+  - `implementador:` requerido
+  - Qué cambia y por qué: (O1) En `src/agent/nodes/resolve-catalog.node.ts`, construir el `Map` de respaldo `reasons` únicamente cuando al menos un track devuelto por `CatalogResolver.resolveBatch` no traiga `reason` no vacío, evitando asignaciones innecesarias en el camino normal donde `CatalogService` ya lo incluye. Los tests existentes de `resolve-catalog.node.spec.ts` cubren tanto el camino con `reason` presente como el respaldo sin `reason`.

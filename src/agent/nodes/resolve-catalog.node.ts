@@ -111,9 +111,10 @@ export function createResolveCatalogNode(
       };
     }
 
-    const reasons = new Map(proposals.map((proposal) => [proposalKey(proposal), proposal.reason]));
+    let reasons: Map<string, string> | undefined;
     const resolvedTracks = result.tracks.map((track) => {
       if (track.reason?.trim()) return track;
+      reasons ??= new Map(proposals.map((proposal) => [proposalKey(proposal), proposal.reason]));
       const reason = reasons.get(proposalKey(track));
       return reason?.trim() ? { ...track, reason } : track;
     });
