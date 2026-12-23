@@ -55,7 +55,7 @@ function compareCandidates(
   a: TrackMatchCandidate,
   b: TrackMatchCandidate,
   preferClean: boolean | undefined,
-  scoreDifference = 0,
+  scoreDifference: number,
 ): number {
   if (preferClean === true) {
     const tierDifference = cleanlinessTier(a) - cleanlinessTier(b);
@@ -277,7 +277,7 @@ export function deduplicateTracks<T extends DeduplicableTrack>(
   for (const [index, track] of tracks.entries()) {
     const group = root(index);
     const winner = winners.get(group);
-    if (!winner || compareCandidates(track, winner, options?.preferClean) > 0) {
+    if (!winner || compareCandidates(track, winner, options?.preferClean, 0) > 0) {
       winners.set(group, track);
     }
   }

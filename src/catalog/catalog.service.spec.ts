@@ -1803,7 +1803,7 @@ describe('CatalogService', () => {
       expect(result.unresolved).toEqual([]);
     });
 
-    it('CA-2: keeps explicit=true and refuses an explicit iTunes fallback when an explicit-only Deezer track lacks previewUrl and allowExplicit is false', async () => {
+    it('CA-2: keeps explicit=true and skips iTunes fallback when an explicit-only Deezer track lacks previewUrl and allowExplicit is false', async () => {
       const explicitNoPreview = createDeezerTrack({
         ...humbleExplicit,
         previewUrl: null,
@@ -1815,8 +1815,8 @@ describe('CatalogService', () => {
             createItunesFallback({
               artist: 'Kendrick Lamar',
               title: 'HUMBLE.',
-              explicit: true,
-              previewUrl: EXPLICIT_ITUNES_PREVIEW,
+              explicit: false,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
             }),
           ),
       });
@@ -1825,15 +1825,7 @@ describe('CatalogService', () => {
         allowExplicit: false,
       });
 
-      expect(findFallback).toHaveBeenCalledWith(
-        {
-          artist: 'Kendrick Lamar',
-          title: 'HUMBLE.',
-          previewUrl: null,
-          coverUrl: DEEZER_COVER_URL,
-        },
-        { allowExplicit: false },
-      );
+      expect(findFallback).not.toHaveBeenCalled();
       expect(result.tracks[0]).toMatchObject({
         deezerTrackId: 'humble-exp',
         explicit: true,

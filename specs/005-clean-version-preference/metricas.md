@@ -13,7 +13,7 @@
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | :-: | --- |
 | Spec | omitida | 0 | 0 | 1 sola auditoría al final de la rama |
-| Rama | claude-sonnet-5-5 (low) | 0 | 0 | |
+| Rama | claude-sonnet-5-5 (low) | 4 | 3 | H1, H2 y H3 tomados en T4 |
 
 ## Observaciones del evaluador
 

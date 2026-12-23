@@ -111,7 +111,7 @@ export class CatalogService {
       ? deduplicateTracks(matchedTracks, { preferClean: true })
       : deduplicateTracks(matchedTracks);
     const used = await mapWithConcurrency(
-      tracks.filter(needsItunesFallback),
+      tracks.filter((track) => needsItunesFallback(track) && !(preferClean && track.explicit)),
       concurrency,
       (track) => this.completeTrack(track, batchOptions),
     );
@@ -163,6 +163,7 @@ export class CatalogService {
     track: ResolvedCatalogTrack,
     options: CatalogResolveOptions,
   ): Promise<boolean> {
+    if (options.allowExplicit === false && track.explicit) return false;
     const { artist, title, previewUrl, coverUrl } = track;
     let fallback: ItunesFallbackResult | null;
     try {

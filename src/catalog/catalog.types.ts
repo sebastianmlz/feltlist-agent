@@ -90,7 +90,11 @@ export interface CatalogResolveOptions {
   itunesOptions?: ItunesSearchOptions;
   /** Umbrales opcionales pasados a selectBestTrackMatch sobre resultados de Deezer. */
   matchOptions?: TrackMatchOptions;
-  /** Si es false, prefiere versiones limpias de Deezer y descarta aportes explícitos de iTunes. */
+  /**
+   * Si es false, prefiere versiones limpias de Deezer, prevalece sobre `matchOptions.preferClean`
+   * e `itunesOptions.allowExplicit`, omite el fallback de iTunes para pistas explícitas y descarta
+   * aportes explícitos de iTunes.
+   */
   allowExplicit?: boolean;
 }
 
