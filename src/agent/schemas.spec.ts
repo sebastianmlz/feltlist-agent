@@ -512,6 +512,38 @@ describe('parsePlanAndProposeOutput', () => {
     });
   });
 
+  it('CA-4: discards inherited Object.prototype keys in root, constraints, and tracks', () => {
+    const payload = createValidPlanPayload({
+      toString: 'extra',
+      constructor: 'extra',
+      valueOf: 'extra',
+      constraints: createValidConstraints({
+        toString: 'extra',
+        constructor: 'extra',
+        valueOf: 'extra',
+      }),
+      proposedTracks: [
+        createValidTrack({
+          toString: 'extra',
+          constructor: 'extra',
+          valueOf: 'extra',
+        }),
+      ],
+    });
+
+    const parsed = parsePlanAndProposeOutput(payload);
+    expect(parsed).toEqual({
+      ...createValidPlanPayload(),
+      constraints: createValidConstraints(),
+      proposedTracks: [createValidTrack()],
+    });
+    for (const key of ['toString', 'constructor', 'valueOf']) {
+      expect(Object.hasOwn(parsed, key)).toBe(false);
+      expect(Object.hasOwn(parsed.constraints, key)).toBe(false);
+      expect(Object.hasOwn(parsed.proposedTracks[0] ?? {}, key)).toBe(false);
+    }
+  });
+
   it('CA-3: truncates long display texts without leaving trailing spaces', () => {
     const parsed = parsePlanAndProposeOutput(
       createValidPlanPayload({
@@ -725,6 +757,27 @@ describe('parseFillGapsOutput', () => {
       proposedTracks: [createValidTrack({ title: '' }), ...tracks],
     });
     expect(parsed).toEqual({ proposedTracks: tracks.slice(0, MAX_PROPOSED_TRACKS) });
+  });
+
+  it('CA-4: discards inherited Object.prototype keys in root and tracks', () => {
+    const parsed = parseFillGapsOutput({
+      toString: 'extra',
+      constructor: 'extra',
+      valueOf: 'extra',
+      proposedTracks: [
+        createValidTrack({
+          toString: 'extra',
+          constructor: 'extra',
+          valueOf: 'extra',
+        }),
+      ],
+    });
+
+    expect(parsed).toEqual({ proposedTracks: [createValidTrack()] });
+    for (const key of ['toString', 'constructor', 'valueOf']) {
+      expect(Object.hasOwn(parsed, key)).toBe(false);
+      expect(Object.hasOwn(parsed.proposedTracks[0] ?? {}, key)).toBe(false);
+    }
   });
 
   it('CA-2: rejects empty arrays and malformed root payloads', () => {
