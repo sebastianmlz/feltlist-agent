@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Instala `@langchain/google-genai` mediante `pnpm add @langchain/google-genai` (sin editar `pnpm-lock.yaml` a mano). Implementa `createGeminiChatModel`, `defaultGeminiChatModelFactory` y `@Injectable() GeminiLlmProvider` en `src/agent/llm.provider.ts` leyendo `geminiApiKey`, `geminiModel` y `httpTimeoutMs` de `AppConfigService`, forzando `maxRetries: 0` en construcción e invocación, pasando JSON Schema normalizado a `withStructuredOutput` sin pre-validación estricta de LangChain, validando con `validateStructuredOutput`, aplicando timeout + `AbortSignal` combinado con limpieza garantizada de timers/listeners, y traduciendo fallos con `mapLlmError`. Añade `src/agent/llm.provider.spec.ts` 100% offline cubriendo Zod directo, `parsePlanAndProposeOutput`/`parseFillGapsOutput` tolerante, cero reintentos ocultos en errores, precondiciones con 0 llamadas (`geminiApiKey` vacía, prompt vacío, `signal` abortado), timeout efectivo sobre promesas colgadas y construcción offline de `createGeminiChatModel`.
 
-- [ ] **T3 — Fix `Object.hasOwn` en `pickKnownKeys`, barrel `src/agent/index.ts` e integración DI offline**
+- [x] **T3 — Fix `Object.hasOwn` en `pickKnownKeys`, barrel `src/agent/index.ts` e integración DI offline**
   - `cubre:` CA-1, CA-3, CA-4
   - `archivos:` `src/agent/schemas.ts`, `src/agent/schemas.spec.ts`, `src/agent/index.ts`, `src/agent/llm.provider.di.spec.ts`
   - `complejidad:` baja

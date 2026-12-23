@@ -166,7 +166,9 @@ function isRecord(value: unknown): value is JsonRecord {
 
 /** Copia solo las llaves del esquema: el LLM a veces agrega otras que no usamos. */
 function pickKnownKeys(value: JsonRecord, schema: { shape: object }): JsonRecord {
-  return Object.fromEntries(Object.entries(value).filter(([key]) => key in schema.shape));
+  return Object.fromEntries(
+    Object.entries(value).filter(([key]) => Object.hasOwn(schema.shape, key)),
+  );
 }
 
 function truncateText(value: unknown, maxLength: number): unknown {
