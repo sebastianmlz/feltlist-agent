@@ -22,3 +22,12 @@
   - `archivos:` `src/agent/index.ts`, `src/agent/nodes/plan-and-propose.integration.spec.ts`
   - `complejidad:` baja
   - Qué cambia y por qué: Re-exporta `./prompts/plan-and-propose.prompt` y `./nodes/plan-and-propose.node` en `src/agent/index.ts`. Añade `src/agent/nodes/plan-and-propose.integration.spec.ts` compilando un `StateGraph(PlaylistGraphState)` real en memoria 100% offline (`globalThis.fetch` bloqueado y restaurado en `afterEach`) con `createPlanAndProposeNode` y `GeminiLlmProvider` sobre `GEMINI_CHAT_MODEL_FACTORY_TOKEN` fake, verificando el flujo completo de estado, propagación intacta de `DomainException` (`429`, `504`, `503`) y `AbortSignal` a través de `graph.invoke`, validación de prompt vacío (`400`) y verificación de exportaciones del barrel con `expectTypeOf`.
+
+- [x] **T4 — Cierre de Gate 2: acotar `temperature` a `[0, 2]`, `satisfies AgentSchemaName` y limpieza de aserción en test**
+  - `cubre:` CA-1, CA-4
+  - `archivos:` `src/agent/prompts/plan-and-propose.prompt.ts`, `src/agent/nodes/plan-and-propose.node.ts`, `src/agent/nodes/plan-and-propose.node.spec.ts`, `src/agent/nodes/plan-and-propose.integration.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué:
+    - (H1 + O3) En `src/agent/nodes/plan-and-propose.node.ts`: estrechar `temperature` con `typeof temperature === 'number' && Number.isFinite(temperature)` y acotar valores finitos al rango válido de Gemini `[0, 2]` con `Math.min(2, Math.max(0, temperature))` (manteniendo `0` como `0`, `-0.5` como `0`, `3` como `2`, y `NaN`/`Infinity`/`undefined` como `0.4`). Añadir tests de valores fuera de rango en `src/agent/nodes/plan-and-propose.node.spec.ts`.
+    - (O1) En `src/agent/prompts/plan-and-propose.prompt.ts`: anotar `PLAN_AND_PROPOSE_SCHEMA_NAME = 'PlanAndProposeOutput' satisfies AgentSchemaName` para validar el nombre en compilación frente a `src/agent/schemas.ts`.
+    - (O4) En `src/agent/nodes/plan-and-propose.integration.spec.ts`: reemplazar la non-null assertion `finalState.constraints!` por una variable local estrechada (`expect(constraints).toBeDefined()`).

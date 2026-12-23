@@ -594,11 +594,12 @@ describe('plan-and-propose.node', () => {
       expect(fake.requests[0]!.signal).toBe(controller.signal);
     });
 
-    it('CA-4: falls back to PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE when temperature is NaN or Infinity', async () => {
+    it('CA-4: falls back to PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE when temperature is NaN, Infinity, or undefined', async () => {
       for (const invalidTemperature of [
         Number.NaN,
         Number.POSITIVE_INFINITY,
         Number.NEGATIVE_INFINITY,
+        undefined,
       ]) {
         const fake = createFakeLlmProvider({ rawResponse: createValidRawPlan() });
         const node = createPlanAndProposeNode(fake.provider, { temperature: invalidTemperature });
@@ -608,6 +609,24 @@ describe('plan-and-propose.node', () => {
         expect(fake.requests[0]!.temperature).toBe(PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE);
       }
     });
+
+    it.each([
+      { input: -0.5, expected: 0 },
+      { input: -2, expected: 0 },
+      { input: 0, expected: 0 },
+      { input: 2, expected: 2 },
+      { input: 3, expected: 2 },
+    ])(
+      'CA-4: clamps finite temperature $input to $expected within [0, 2]',
+      async ({ input, expected }) => {
+        const fake = createFakeLlmProvider({ rawResponse: createValidRawPlan() });
+        const node = createPlanAndProposeNode(fake.provider, { temperature: input });
+
+        await node(createInitialState('chill focus beats'));
+
+        expect(fake.requests[0]!.temperature).toBe(expected);
+      },
+    );
 
     it('CA-4: sets metrics.startedAtMs from options.now when state.metrics.startedAtMs <= 0', async () => {
       for (const initialStartedAt of [0, -10]) {

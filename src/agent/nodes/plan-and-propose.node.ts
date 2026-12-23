@@ -37,6 +37,10 @@ export function createPlanAndProposeNode(
   options: PlanAndProposeNodeOptions = {},
 ): PlanAndProposeNodeFn {
   const { temperature, timeoutMs, now } = options;
+  const resolvedTemperature =
+    typeof temperature === 'number' && Number.isFinite(temperature)
+      ? Math.min(2, Math.max(0, temperature))
+      : PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE;
 
   return async (state, config) => {
     const prompt = state.prompt.trim();
@@ -60,7 +64,7 @@ export function createPlanAndProposeNode(
       schema: planAndProposeOutputSchema,
       schemaName: PLAN_AND_PROPOSE_SCHEMA_NAME,
       parse: parsePlanAndProposeOutput,
-      temperature: Number.isFinite(temperature) ? temperature : PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE,
+      temperature: resolvedTemperature,
       ...(timeoutMs !== undefined && { timeoutMs }),
       ...(config?.signal !== undefined && { signal: config.signal }),
     });

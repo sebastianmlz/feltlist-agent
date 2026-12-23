@@ -282,15 +282,20 @@ describe('plan_and_propose barrel exports and StateGraph offline integration', (
       expect(finalState.moodSummary).toBe(
         'Selección nocturna sin letras explícitas con clásicos y texturas suaves.',
       );
-      expect(finalState.constraints).toEqual({
+      const { constraints } = finalState;
+      expect(constraints).toBeDefined();
+      expect(constraints).toEqual({
         targetTrackCount: 4,
         allowExplicit: false,
         popularityBalance: 'balanced',
         moodTags: ['nocturnal', 'synthwave', 'rock'],
         excludedArtists: ['Drake'],
       });
-      expect('targetDurationSec' in finalState.constraints!).toBe(false);
-      expect('seedArtists' in finalState.constraints!).toBe(false);
+      if (!constraints) {
+        throw new Error('Expected constraints to be defined');
+      }
+      expect('targetDurationSec' in constraints).toBe(false);
+      expect('seedArtists' in constraints).toBe(false);
 
       expect(finalState.pendingProposals).toHaveLength(6);
       expect(finalState.proposedTracks).toEqual(finalState.pendingProposals);

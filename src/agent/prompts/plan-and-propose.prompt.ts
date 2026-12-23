@@ -12,13 +12,14 @@ import {
   MIN_TARGET_DURATION_SEC,
   MIN_TARGET_TRACK_COUNT,
   POPULARITY_BALANCES,
+  type AgentSchemaName,
 } from '../schemas';
 
 export const CANDIDATE_BUFFER_RATIO = 0.4;
 export const ESTIMATED_AVG_TRACK_DURATION_SEC = 210;
 export const MAX_USER_PROMPT_LENGTH = 1000;
 export const MAX_SYSTEM_PROMPT_CHARS = 2400;
-export const PLAN_AND_PROPOSE_SCHEMA_NAME = 'PlanAndProposeOutput';
+export const PLAN_AND_PROPOSE_SCHEMA_NAME = 'PlanAndProposeOutput' satisfies AgentSchemaName;
 export const PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE = 0.4;
 
 const BUFFER_PERCENT = Math.round(CANDIDATE_BUFFER_RATIO * 100);
