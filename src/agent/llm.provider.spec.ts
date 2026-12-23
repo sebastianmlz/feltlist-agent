@@ -1,9 +1,10 @@
+import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { HttpStatus } from '@nestjs/common';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
 import { DomainException } from '@/common';
 import { AppConfigService, parseEnv } from '@/config';
-import { DEFAULT_LLM_SCHEMA_NAME } from './llm.errors';
+import { DEFAULT_LLM_SCHEMA_NAME, toGeminiJsonSchema } from './llm.errors';
 import {
   GeminiLlmProvider,
   createGeminiChatModel,
@@ -690,5 +691,60 @@ describe('createGeminiChatModel and defaultGeminiChatModelFactory', () => {
     expect(defaultTempModel.caller).toMatchObject({ maxRetries: 0 });
     expect(defaultTempModel.temperature).toBeUndefined();
     expect(typeof defaultGeminiChatModelFactory).toBe('function');
+  });
+
+  it('CA-4: wraps withStructuredOutput offline via defaultGeminiChatModelFactory without network calls', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw new Error('Unexpected network call while building structured runnable offline');
+    });
+
+    const chatModel = defaultGeminiChatModelFactory({
+      apiKey: DEFAULT_API_KEY,
+      model: DEFAULT_MODEL,
+      maxRetries: 0,
+      temperature: 0.3,
+    });
+    const jsonSchema = toGeminiJsonSchema(planAndProposeOutputSchema);
+    const realRunnable = chatModel.withStructuredOutput(jsonSchema, {
+      name: 'PlanAndProposeOutput',
+    });
+
+    expect(typeof realRunnable.invoke).toBe('function');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const innerInvoke = vi.fn().mockResolvedValue({ title: 'Instant Crush' });
+    const withStructuredOutputSpy = vi
+      .spyOn(ChatGoogleGenerativeAI.prototype, 'withStructuredOutput')
+      .mockReturnValue({ invoke: innerInvoke } as unknown as ReturnType<
+        ChatGoogleGenerativeAI['withStructuredOutput']
+      >);
+
+    const wrappedRunnable = chatModel.withStructuredOutput(jsonSchema, {
+      name: 'PlanAndProposeOutput',
+    });
+    const messages: readonly LlmMessage[] = [
+      { role: 'system', content: 'Curate real songs.' },
+      { role: 'user', content: 'Late-night synthwave drive.' },
+    ];
+    const controller = new AbortController();
+    const result = await wrappedRunnable.invoke(messages, {
+      signal: controller.signal,
+      maxRetries: 0,
+    });
+
+    expect(withStructuredOutputSpy).toHaveBeenCalledWith(jsonSchema, {
+      name: 'PlanAndProposeOutput',
+    });
+    expect(innerInvoke).toHaveBeenCalledTimes(1);
+    expect(innerInvoke).toHaveBeenCalledWith(
+      [
+        { role: 'system', content: 'Curate real songs.' },
+        { role: 'user', content: 'Late-night synthwave drive.' },
+      ],
+      { signal: controller.signal, maxRetries: 0 },
+    );
+    expect(innerInvoke.mock.calls[0]?.[0]).not.toBe(messages);
+    expect(result).toEqual({ title: 'Instant Crush' });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

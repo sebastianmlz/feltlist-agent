@@ -84,34 +84,49 @@ function isInvalidOutput(error: JsonRecord): boolean {
   );
 }
 
-function matchesError(error: JsonRecord, pattern: RegExp): boolean {
+function statusCodes(error: JsonRecord): string[] {
   const responseStatus = isRecord(error.response) ? error.response.status : undefined;
-  return [error.status, error.statusCode, error.code, responseStatus, error.message].some(
-    (value) =>
-      (typeof value === 'string' || typeof value === 'number') && pattern.test(String(value)),
-  );
+  return [error.status, error.statusCode, error.code, responseStatus]
+    .filter((value) => typeof value === 'string' || typeof value === 'number')
+    .map((value) => String(value).trim().toUpperCase());
 }
 
-function isTimeout(error: JsonRecord): boolean {
-  return (
-    error.name === 'AbortError' ||
-    error.name === 'TimeoutError' ||
-    matchesError(
-      error,
-      /\b(?:408|504|ETIMEDOUT|DEADLINE_EXCEEDED|UND_ERR_\w+_TIMEOUT|timeout|timed out)\b/i,
-    )
-  );
-}
+function classifyFailure(
+  chain: JsonRecord[],
+  context?: LlmErrorContext,
+): 'timeout' | 'quota' | 'other' {
+  if (
+    context?.timedOut ||
+    context?.aborted ||
+    chain.some(({ name }) => name === 'AbortError' || name === 'TimeoutError')
+  )
+    return 'timeout';
 
-function isQuota(error: JsonRecord): boolean {
-  return matchesError(
-    error,
-    /\b(?:429|RESOURCE_EXHAUSTED|too many requests|quota exceeded|rate limit)\b/i,
-  );
+  const codes = chain.flatMap(statusCodes);
+  if (codes.includes('429') || codes.includes('RESOURCE_EXHAUSTED')) return 'quota';
+  if (
+    codes.some((code) => /^(408|504|ETIMEDOUT|DEADLINE_EXCEEDED|UND_ERR_\w+_TIMEOUT)$/.test(code))
+  ) {
+    return 'timeout';
+  }
+  if (codes.some((code) => /^(?:[45]\d\d|ECONNREFUSED|ENOTFOUND)$/.test(code))) return 'other';
+
+  // Un número aislado dentro del texto puede ser un conteo de tokens.
+  const messages = chain.map(({ message }) => message).filter((value) => typeof value === 'string');
+  const timeout = /\b(ETIMEDOUT|DEADLINE_EXCEEDED|UND_ERR_\w+_TIMEOUT|timeout|timed out)\b/i;
+  const quota = /\b(RESOURCE_EXHAUSTED|too many requests|quota exceeded|rate limit)\b/i;
+  const httpStatus =
+    /(?:\b(?:HTTP|status(?: code)?)[: ]+|\[)(429|408|504)\b|^\s*(429|408|504)\s*$/i;
+  for (const message of messages) {
+    const match = httpStatus.exec(message);
+    if (match) return (match[1] ?? match[2]) === '429' ? 'quota' : 'timeout';
+  }
+  if (messages.some((message) => timeout.test(message))) return 'timeout';
+  return messages.some((message) => quota.test(message)) ? 'quota' : 'other';
 }
 
 function positiveSeconds(value: unknown): number | undefined {
-  if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
@@ -122,7 +137,7 @@ function retryAfter(chain: JsonRecord[]): number | undefined {
       headers instanceof Headers
         ? headers.get('retry-after')
         : isRecord(headers)
-          ? (headers['retry-after'] ?? headers['Retry-After'])
+          ? Object.entries(headers).find(([key]) => key.toLowerCase() === 'retry-after')?.[1]
           : undefined;
     const seconds = positiveSeconds(header);
     if (seconds) return seconds;
@@ -149,14 +164,15 @@ export function mapLlmError(error: unknown, context?: LlmErrorContext): DomainEx
       HttpStatus.SERVICE_UNAVAILABLE,
     );
   }
-  if (context?.timedOut || context?.aborted || chain.some(isTimeout)) {
+  const failure = classifyFailure(chain, context);
+  if (failure === 'timeout') {
     return new DomainException(
       'LLM_UNAVAILABLE',
       'LLM request timed out',
       HttpStatus.GATEWAY_TIMEOUT,
     );
   }
-  if (chain.some(isQuota)) {
+  if (failure === 'quota') {
     const retryAfterSec = retryAfter(chain);
     return new DomainException(
       'LLM_QUOTA_EXCEEDED',

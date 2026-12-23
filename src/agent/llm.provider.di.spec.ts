@@ -1,6 +1,6 @@
 import { Inject, Injectable, Module } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type MockInstance, vi } from 'vitest';
 import { DomainException } from '@/common';
 import { APP_ENV_TOKEN, AppConfigModule, AppConfigService, parseEnv } from '@/config';
 import * as agentBarrel from './index';
@@ -139,34 +139,35 @@ describe('Agent barrel & GeminiLlmProvider NestJS DI (offline)', () => {
       expect(agentBarrel.parseFillGapsOutput).toBe(parseFillGapsOutput);
 
       // Verifica en compilación la re-exportación de los tipos públicos de llm.types y llm.errors.
-      const typeCheck = (
-        role: LlmMessageRole,
-        message: LlmMessage,
-        withSchema: LlmStructuredRequestWithSchema<PlanAndProposeOutput>,
-        withParser: LlmStructuredRequestWithParser<PlanAndProposeOutput>,
-        request: LlmStructuredRequest<PlanAndProposeOutput>,
-        provider: LlmProvider,
-        factoryConfig: GeminiChatModelFactoryConfig,
-        invokeOptions: StructuredInvokeOptions,
-        runnable: StructuredRunnableLike,
-        chatModel: ChatModelLike,
-        factory: GeminiChatModelFactory,
-        errorContext: LlmErrorContext,
-      ) => ({
-        role,
-        message,
-        withSchema,
-        withParser,
-        request,
-        provider,
-        factoryConfig,
-        invokeOptions,
-        runnable,
-        chatModel,
-        factory,
-        errorContext,
-      });
-      expect(typeCheck).toBeTypeOf('function');
+      expectTypeOf<LlmMessageRole>().toEqualTypeOf<'system' | 'user'>();
+      expectTypeOf<LlmMessage>().toEqualTypeOf<{ role: LlmMessageRole; content: string }>();
+      expectTypeOf<LlmStructuredRequestWithSchema<PlanAndProposeOutput>>().toExtend<
+        LlmStructuredRequest<PlanAndProposeOutput>
+      >();
+      expectTypeOf<LlmStructuredRequestWithParser<PlanAndProposeOutput>>().toExtend<
+        LlmStructuredRequest<PlanAndProposeOutput>
+      >();
+      expectTypeOf<LlmProvider['generateStructured']>().toBeFunction();
+      expectTypeOf<GeminiChatModelFactoryConfig>().toExtend<{
+        apiKey: string;
+        model: string;
+        maxRetries: 0;
+        temperature?: number;
+      }>();
+      expectTypeOf<StructuredInvokeOptions>().toExtend<{
+        signal?: AbortSignal;
+        maxRetries?: number;
+      }>();
+      expectTypeOf<StructuredRunnableLike['invoke']>().toBeFunction();
+      expectTypeOf<
+        ChatModelLike['withStructuredOutput']
+      >().returns.toEqualTypeOf<StructuredRunnableLike>();
+      expectTypeOf<GeminiChatModelFactory>().returns.toEqualTypeOf<ChatModelLike>();
+      expectTypeOf<LlmErrorContext>().toExtend<{
+        timedOut?: boolean;
+        aborted?: boolean;
+        schemaName?: string;
+      }>();
     });
   });
 

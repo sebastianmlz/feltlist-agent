@@ -436,7 +436,7 @@ describe('mapLlmError', () => {
     expect(withRetryAfter.details).toEqual({ retryAfterSec: 45 });
   });
 
-  it.each(['abc', '0', '-5'])(
+  it.each(['abc', '0', '-5', '   ', '  -5  ', ' 0 '])(
     'CA-2: omits details when retry-after header is invalid (%s)',
     (headerValue) => {
       const exception = expectDomainException(
@@ -450,6 +450,92 @@ describe('mapLlmError', () => {
       expect(exception.details).toBeUndefined();
     },
   );
+
+  it.each([
+    ['RETRY-AFTER', '30', 30],
+    ['ReTrY-aFtEr', '12', 12],
+    ['Retry-After', '  45  ', 45],
+    ['retry-after', ' 60 ', 60],
+  ])(
+    'CA-2: parses case-insensitive Retry-After header (%s: %s) and trims whitespace',
+    (headerName, headerValue, expectedSeconds) => {
+      const exception = expectDomainException(
+        mapLlmError({ response: { status: 429, headers: { [headerName]: headerValue } } }),
+        {
+          code: 'LLM_QUOTA_EXCEEDED',
+          status: HttpStatus.TOO_MANY_REQUESTS,
+          message: 'LLM quota exceeded',
+        },
+      );
+      expect(exception.details).toEqual({ retryAfterSec: expectedSeconds });
+    },
+  );
+
+  it('CA-2: prioritizes explicit structured 429 quota status over timeout keywords in message', () => {
+    const cases: Array<{ error: unknown; expectedRetryAfterSec?: number }> = [
+      { error: { status: 429, message: 'Quota exceeded before request timeout' } },
+      { error: { statusCode: 429, message: 'Rate limit wait hit deadline' } },
+      {
+        error: {
+          response: { status: 429, headers: { 'Retry-After': ' 20 ' } },
+          message: 'Upstream timed out while throttling',
+        },
+        expectedRetryAfterSec: 20,
+      },
+      {
+        error: {
+          error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'DEADLINE_EXCEEDED' },
+        },
+      },
+      { error: new Error('Request timeout while retrying', { cause: { status: 429 } }) },
+    ];
+
+    for (const testCase of cases) {
+      const exception = expectDomainException(mapLlmError(testCase.error), {
+        code: 'LLM_QUOTA_EXCEEDED',
+        status: HttpStatus.TOO_MANY_REQUESTS,
+        message: 'LLM quota exceeded',
+      });
+      expect(exception.details).toEqual(
+        testCase.expectedRetryAfterSec !== undefined
+          ? { retryAfterSec: testCase.expectedRetryAfterSec }
+          : undefined,
+      );
+    }
+  });
+
+  it('CA-2: prioritizes structured timeout status over quota keywords in message', () => {
+    const cases: unknown[] = [
+      { status: 504, message: 'Gateway timeout after rate limit check' },
+      { statusCode: 408, message: 'Quota exceeded message in timeout body' },
+    ];
+
+    for (const input of cases) {
+      const exception = expectDomainException(mapLlmError(input), {
+        code: 'LLM_UNAVAILABLE',
+        status: HttpStatus.GATEWAY_TIMEOUT,
+        message: 'LLM request timed out',
+      });
+      expect(exception.details).toBeUndefined();
+    }
+  });
+
+  it('CA-2: does not misclassify "429 tokens" messages as quota errors', () => {
+    const cases: unknown[] = [
+      { status: 500, message: 'Failed after processing 429 tokens' },
+      { status: 400, message: 'Prompt exceeded 429 tokens limit' },
+      new Error('Unexpected finish after 429 tokens'),
+    ];
+
+    for (const input of cases) {
+      const exception = expectDomainException(mapLlmError(input), {
+        code: 'LLM_UNAVAILABLE',
+        status: HttpStatus.SERVICE_UNAVAILABLE,
+        message: 'LLM provider is currently unavailable',
+      });
+      expect(exception.details).toBeUndefined();
+    }
+  });
 
   it('CA-2: maps timeout and abort contexts/errors to LLM_UNAVAILABLE 504', () => {
     const timeoutError = new Error('Request expired');
