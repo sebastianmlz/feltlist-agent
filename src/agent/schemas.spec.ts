@@ -588,6 +588,26 @@ describe('parsePlanAndProposeOutput', () => {
         'proposedTracks.0.reason',
       ]),
     );
+
+    const overlongConstraintElements = captureSchemaError(() =>
+      parsePlanAndProposeOutput(
+        createValidPlanPayload({
+          constraints: createValidConstraints({
+            moodTags: ['t'.repeat(MAX_MOOD_TAG_LENGTH + 1)],
+            seedArtists: ['a'.repeat(MAX_ARTIST_NAME_LENGTH + 1)],
+            excludedArtists: ['e'.repeat(MAX_ARTIST_NAME_LENGTH + 1)],
+          }),
+        }),
+      ),
+    );
+    expect(overlongConstraintElements.schemaName).toBe('PlanAndProposeOutput');
+    expect(overlongConstraintElements.issues.map((issue) => issue.path)).toEqual(
+      expect.arrayContaining([
+        'constraints.moodTags.0',
+        'constraints.seedArtists.0',
+        'constraints.excludedArtists.0',
+      ]),
+    );
   });
 
   it('CA-2: rejects invalid root payloads with $root path and ZodError cause', () => {

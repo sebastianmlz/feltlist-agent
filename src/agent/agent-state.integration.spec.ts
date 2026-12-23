@@ -256,6 +256,7 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
 
     const resolveBatches: ProposedTrack[][] = [];
     const executedNodes: string[] = [];
+    let rejectedSeenInFillGaps: ResolvedCatalogTrack[] = [];
 
     const graph = new StateGraph(PlaylistGraphState)
       .addNode('plan_and_propose', () => {
@@ -339,7 +340,8 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
 
         return {
           validatedTracks: cleanTracks,
-          rejectedTracks: explicitTracks,
+          // Pass 2 reports only rejections from its own pass so overwrite semantics are verified.
+          rejectedTracks: pass === 1 ? explicitTracks : [],
           gapReport:
             missingTracks > 0
               ? {
@@ -357,6 +359,7 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
       })
       .addNode('fill_gaps', (state) => {
         executedNodes.push('fill_gaps');
+        rejectedSeenInFillGaps = state.rejectedTracks;
         const fill = parseFillGapsOutput({
           proposedTracks: [
             {
@@ -486,11 +489,12 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
     });
     expect(result.attribution.itunes?.notice).toBe('provided courtesy of iTunes');
 
-    // Overwritten per-pass state reflects pass 2.
+    // Overwritten per-pass state reflects pass 2 (pass 1 rejection seen in fill_gaps is replaced).
+    expect(rejectedSeenInFillGaps).toEqual([kendrickExplicit]);
     expect(result.title).toBe('Midnight Synth Drive');
     expect(result.moodSummary).toBe('Warm nocturnal synths without explicit lyrics.');
     expect(result.validatedTracks).toEqual([daftPunkItunes, tameImpalaDeezer]);
-    expect(result.rejectedTracks).toEqual([kendrickExplicit]);
+    expect(result.rejectedTracks).toEqual([]);
     expect(result.gapReport).toEqual({
       satisfied: true,
       missingTracks: 0,

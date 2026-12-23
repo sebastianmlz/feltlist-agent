@@ -1,9 +1,9 @@
 import { Annotation } from '@langchain/langgraph';
 import {
   buildTrackFallbackKey,
+  CATALOG_PROVIDERS,
   deduplicateTracks,
   DEEZER_ATTRIBUTION,
-  ITUNES_ATTRIBUTION,
   type CatalogAttribution,
   type ResolvedCatalogTrack,
   type UnresolvedCatalogProposal,
@@ -93,17 +93,14 @@ export function mergeCatalogAttribution(
   left: CatalogAttribution,
   right: CatalogAttribution,
 ): CatalogAttribution {
-  const providers = [...left.providers, ...right.providers];
-  if (providers.includes('itunes') || left.itunes || right.itunes) {
-    return {
-      providers: ['deezer', 'itunes'],
-      deezer: DEEZER_ATTRIBUTION,
-      itunes: right.itunes ?? left.itunes ?? ITUNES_ATTRIBUTION,
-    };
-  }
+  const providers = CATALOG_PROVIDERS.filter(
+    (provider) => left.providers.includes(provider) || right.providers.includes(provider),
+  );
+  const itunes = right.itunes ?? left.itunes;
   return {
-    providers: providers.includes('deezer') ? ['deezer'] : [],
+    providers,
     deezer: DEEZER_ATTRIBUTION,
+    ...(itunes && { itunes }),
   };
 }
 

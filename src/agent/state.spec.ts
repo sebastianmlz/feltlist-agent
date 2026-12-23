@@ -348,28 +348,67 @@ describe('mergeCatalogAttribution', () => {
     });
   });
 
-  it('CA-1: enables both deezer and itunes when either side reports itunes provider or block', () => {
-    const empty: CatalogAttribution = { providers: [], deezer: DEEZER_ATTRIBUTION };
-    const itunesOnlyProvider: CatalogAttribution = {
+  it('CA-1: preserves actual providers without forcing deezer and only includes itunes block when provided', () => {
+    const empty: CatalogAttribution = Object.freeze({
+      providers: Object.freeze([]),
+      deezer: DEEZER_ATTRIBUTION,
+    });
+    const deezerOnly: CatalogAttribution = Object.freeze({
+      providers: Object.freeze(['deezer'] as const),
+      deezer: DEEZER_ATTRIBUTION,
+    });
+    const itunesOnlyProviderNoBlock: CatalogAttribution = Object.freeze({
+      providers: Object.freeze(['itunes'] as const),
+      deezer: DEEZER_ATTRIBUTION,
+    });
+    const itunesOnlyWithBlock: CatalogAttribution = Object.freeze({
+      providers: Object.freeze(['itunes'] as const),
+      deezer: DEEZER_ATTRIBUTION,
+      itunes: ITUNES_ATTRIBUTION,
+    });
+    const itunesBlockOnly: CatalogAttribution = Object.freeze({
+      providers: Object.freeze([]),
+      deezer: DEEZER_ATTRIBUTION,
+      itunes: ITUNES_ATTRIBUTION,
+    });
+
+    const providerWithoutBlock = mergeCatalogAttribution(empty, itunesOnlyProviderNoBlock);
+    expect(providerWithoutBlock).toEqual({
       providers: ['itunes'],
       deezer: DEEZER_ATTRIBUTION,
-    };
-    const itunesBlockOnly: CatalogAttribution = {
+    });
+    expect('itunes' in providerWithoutBlock).toBe(false);
+
+    const providerWithBlock = mergeCatalogAttribution(itunesOnlyWithBlock, empty);
+    expect(providerWithBlock).toEqual({
+      providers: ['itunes'],
+      deezer: DEEZER_ATTRIBUTION,
+      itunes: ITUNES_ATTRIBUTION,
+    });
+    expect(providerWithBlock.itunes?.notice).toBe('provided courtesy of iTunes');
+
+    const blockOnly = mergeCatalogAttribution(itunesBlockOnly, empty);
+    expect(blockOnly).toEqual({
       providers: [],
       deezer: DEEZER_ATTRIBUTION,
       itunes: ITUNES_ATTRIBUTION,
-    };
+    });
+    expect(blockOnly.itunes?.notice).toBe('provided courtesy of iTunes');
 
-    expect(mergeCatalogAttribution(empty, itunesOnlyProvider)).toEqual({
+    const deezerAndItunesNoBlock = mergeCatalogAttribution(deezerOnly, itunesOnlyProviderNoBlock);
+    expect(deezerAndItunesNoBlock).toEqual({
+      providers: ['deezer', 'itunes'],
+      deezer: DEEZER_ATTRIBUTION,
+    });
+    expect('itunes' in deezerAndItunesNoBlock).toBe(false);
+
+    const deezerAndItunesWithBlock = mergeCatalogAttribution(deezerOnly, itunesOnlyWithBlock);
+    expect(deezerAndItunesWithBlock).toEqual({
       providers: ['deezer', 'itunes'],
       deezer: DEEZER_ATTRIBUTION,
       itunes: ITUNES_ATTRIBUTION,
     });
-    expect(mergeCatalogAttribution(itunesBlockOnly, empty)).toEqual({
-      providers: ['deezer', 'itunes'],
-      deezer: DEEZER_ATTRIBUTION,
-      itunes: ITUNES_ATTRIBUTION,
-    });
+    expect(deezerAndItunesWithBlock.itunes?.notice).toBe('provided courtesy of iTunes');
   });
 });
 

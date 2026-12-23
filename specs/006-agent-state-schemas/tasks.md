@@ -22,3 +22,9 @@
   - `archivos:` `src/agent/index.ts`, `src/agent/agent-state.integration.spec.ts`
   - `complejidad:` baja
   - Qué cambia y por qué: Crea `src/agent/index.ts` re-exportando toda la API pública de `./schemas` y `./state`. Añade `src/agent/agent-state.integration.spec.ts` compilando un `StateGraph(PlaylistGraphState)` real 100% offline con nodos deterministas en memoria para verificar el ciclo completo de 2 pases (pase inicial → brecha → `fill_gaps` → pase 2 sin re-procesar lote 1 → deduplicación de ISRC → preservación de atribución iTunes y métricas acumuladas → `finalPlaylist`), el caso opuesto de 0 reintentos (`retryCount === 0`, `llmCalls === 1`) y todas las exportaciones del barrel.
+
+- [x] **T4 — Cierre de Gate 2: `mergeCatalogAttribution` consistente y cobertura de regresión**
+  - `cubre:` CA-1, CA-2, CA-4
+  - `archivos:` `src/agent/state.ts`, `src/agent/state.spec.ts`, `src/agent/schemas.spec.ts`, `src/agent/agent-state.integration.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: (H1) En `mergeCatalogAttribution` (`src/agent/state.ts`), respetar los `providers` realmente presentes en `left`/`right` sin forzar `'deezer'` cuando ningún lado lo incluye, y solo incluir el bloque `itunes` cuando algún lado realmente aporta dicho bloque (si `providers` incluye `'itunes'` sin bloque `itunes`, no inventar silenciosamente `ITUNES_ATTRIBUTION`; añadir tests explícitos en `src/agent/state.spec.ts` para `[itunes]` sin `deezer` y preservación de bloque `itunes` cuando existe). (O1) En `src/agent/schemas.spec.ts`, añadir casos negativos de longitud máxima + 1 para elementos de `moodTags`, `seedArtists` y `excludedArtists`. (O2) En `src/agent/agent-state.integration.spec.ts`, variar `rejectedTracks` entre el pase 1 y el pase 2 para demostrar sobrescritura dentro de `StateGraph`.
