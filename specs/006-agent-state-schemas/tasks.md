@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Esquemas Zod estrictos, tipos de restricciones y helpers de parseo**
+- [x] **T1 — Esquemas Zod estrictos, tipos de restricciones y helpers de parseo**
   - `cubre:` CA-2, CA-3, CA-4
   - `archivos:` `src/agent/schemas.ts`, `src/agent/schemas.spec.ts`
   - `complejidad:` media
