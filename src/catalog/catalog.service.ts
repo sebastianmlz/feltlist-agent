@@ -77,8 +77,16 @@ export class CatalogService {
     if (!valid.length) return buildResult(proposals.length, failures);
 
     const concurrency = normalizeConcurrency(options.concurrency, this.config.catalogConcurrency);
+    const preferClean = options.allowExplicit === false;
+    const batchOptions = preferClean
+      ? {
+          ...options,
+          matchOptions: { ...options.matchOptions, preferClean: true },
+          itunesOptions: { ...options.itunesOptions, allowExplicit: false },
+        }
+      : options;
     const matches = await mapWithConcurrency(valid, concurrency, async ({ proposal, index }) => {
-      const result = await this.searchDeezer(proposal, options);
+      const result = await this.searchDeezer(proposal, batchOptions);
       if ('proposal' in result) {
         failures[index] = result;
         return null;
@@ -98,11 +106,14 @@ export class CatalogService {
       );
     }
 
-    const tracks = deduplicateTracks(matches.filter((track) => track !== null));
+    const matchedTracks = matches.filter((track) => track !== null);
+    const tracks = preferClean
+      ? deduplicateTracks(matchedTracks, { preferClean: true })
+      : deduplicateTracks(matchedTracks);
     const used = await mapWithConcurrency(
-      tracks.filter(needsItunesFallback),
+      tracks.filter((track) => needsItunesFallback(track) && !(preferClean && track.explicit)),
       concurrency,
-      (track) => this.completeTrack(track, options),
+      (track) => this.completeTrack(track, batchOptions),
     );
     return buildResult(proposals.length, unresolved, tracks, used.filter(Boolean).length);
   }
@@ -152,6 +163,7 @@ export class CatalogService {
     track: ResolvedCatalogTrack,
     options: CatalogResolveOptions,
   ): Promise<boolean> {
+    if (options.allowExplicit === false && track.explicit) return false;
     const { artist, title, previewUrl, coverUrl } = track;
     let fallback: ItunesFallbackResult | null;
     try {
@@ -163,8 +175,9 @@ export class CatalogService {
       this.logger.warn(`iTunes fallback failed for ${artist} - ${title}: ${String(error)}`);
       return false;
     }
-    track.previewUrl ??= normalizeUrl(fallback?.previewUrl);
-    track.coverUrl ??= normalizeUrl(fallback?.coverUrl);
+    if (!fallback || (options.allowExplicit === false && fallback.explicit === true)) return false;
+    track.previewUrl ??= normalizeUrl(fallback.previewUrl);
+    track.coverUrl ??= normalizeUrl(fallback.coverUrl);
     if (!previewUrl && track.previewUrl) track.previewSource = 'itunes';
     return track.previewUrl !== previewUrl || track.coverUrl !== coverUrl;
   }

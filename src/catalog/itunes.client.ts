@@ -100,12 +100,18 @@ export class ItunesClient {
     if (!tracks) return null;
 
     const proposal = { artist, title };
-    const candidates = filterRequestedVersion(proposal, tracks);
+    let candidates = filterRequestedVersion(proposal, tracks);
+    let { matchOptions } = options;
+    if (options.allowExplicit === false) {
+      candidates = candidates.filter((track) => track.explicit !== true);
+      matchOptions = { ...matchOptions, preferClean: true };
+    }
+
     const bestWith = (field: 'previewUrl' | 'coverUrl') =>
       selectBestTrackMatch(
         proposal,
         candidates.filter((track) => track[field] !== null),
-        options.matchOptions,
+        matchOptions,
       )?.candidate ?? null;
 
     // El preview pesa más que la portada, aunque otro candidato puntúe mejor sin él.

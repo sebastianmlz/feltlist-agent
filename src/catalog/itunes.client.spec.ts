@@ -796,6 +796,357 @@ describe('ItunesClient', () => {
     });
   });
 
+  describe('clean version preference (allowExplicit)', () => {
+    const CLEAN_PREVIEW_M4A =
+      'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/11/22/33/mzaf_clean_preview.plus.aac.p.m4a';
+    const EXPLICIT_PREVIEW_M4A =
+      'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/99/88/77/mzaf_explicit_preview.plus.aac.p.m4a';
+    const UNKNOWN_PREVIEW_M4A =
+      'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/55/44/33/mzaf_unknown_preview.plus.aac.p.m4a';
+
+    it.each([
+      {
+        label: 'HUMBLE. (explicit vs cleaned)',
+        query: { artist: 'Kendrick Lamar', title: 'HUMBLE.' },
+        explicitSong: createRawItunesSong({
+          trackId: 5001,
+          artistName: 'Kendrick Lamar',
+          trackName: 'HUMBLE.',
+          collectionName: 'DAMN.',
+          previewUrl: EXPLICIT_PREVIEW_M4A,
+          trackExplicitness: 'explicit',
+        }),
+        cleanSong: createRawItunesSong({
+          trackId: 5002,
+          artistName: 'Kendrick Lamar',
+          trackName: 'HUMBLE. (Clean)',
+          collectionName: 'DAMN.',
+          previewUrl: CLEAN_PREVIEW_M4A,
+          trackExplicitness: 'cleaned',
+        }),
+      },
+      {
+        label: 'Still D.R.E. (explicit vs notExplicit)',
+        query: { artist: 'Dr. Dre', title: 'Still D.R.E.' },
+        explicitSong: createRawItunesSong({
+          trackId: 5003,
+          artistName: 'Dr. Dre',
+          trackName: 'Still D.R.E.',
+          collectionName: '2001',
+          previewUrl: EXPLICIT_PREVIEW_M4A,
+          trackExplicitness: 'explicit',
+        }),
+        cleanSong: createRawItunesSong({
+          trackId: 5004,
+          artistName: 'Dr. Dre',
+          trackName: 'Still D.R.E. (Clean Version)',
+          collectionName: '2001',
+          previewUrl: CLEAN_PREVIEW_M4A,
+          trackExplicitness: 'notExplicit',
+        }),
+      },
+    ])(
+      'CA-4: selects the clean candidate over an earlier explicit one when allowExplicit is false ($label)',
+      async ({ query, explicitSong, cleanSong }) => {
+        const fetchFn = vi
+          .fn<FetchLike>()
+          .mockResolvedValue(createItunesResponse([explicitSong, cleanSong]));
+        const client = new ItunesClient(createConfig(), fetchFn);
+
+        const result = await client.findFallback(
+          { ...query, previewUrl: null, coverUrl: null },
+          { allowExplicit: false },
+        );
+
+        expect(result?.itunesTrackId).toBe(String(cleanSong.trackId));
+        expect(result?.explicit).toBe(false);
+        expect(result?.previewUrl).toBe(CLEAN_PREVIEW_M4A);
+      },
+    );
+
+    it('CA-4: prioritizes confirmed clean (notExplicit) over untagged (null) when allowExplicit is false', async () => {
+      const untaggedSong = createRawItunesSong({
+        trackId: 5010,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE.',
+        collectionName: 'DAMN.',
+        previewUrl: UNKNOWN_PREVIEW_M4A,
+        trackExplicitness: null,
+      });
+      const cleanSong = createRawItunesSong({
+        trackId: 5011,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE. (Clean)',
+        collectionName: 'DAMN.',
+        previewUrl: CLEAN_PREVIEW_M4A,
+        trackExplicitness: 'notExplicit',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([untaggedSong, cleanSong]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(
+        { artist: 'Kendrick Lamar', title: 'HUMBLE.', previewUrl: null, coverUrl: null },
+        { allowExplicit: false },
+      );
+
+      expect(result?.itunesTrackId).toBe('5011');
+      expect(result?.explicit).toBe(false);
+      expect(result?.previewUrl).toBe(CLEAN_PREVIEW_M4A);
+    });
+
+    it('CA-4: preserves preferClean: true and other matchOptions fields when allowExplicit is false', async () => {
+      const untaggedSong = createRawItunesSong({
+        trackId: 5012,
+        artistName: 'Dr. Dre',
+        trackName: 'Still D.R.E.',
+        collectionName: '2001',
+        previewUrl: UNKNOWN_PREVIEW_M4A,
+        trackExplicitness: null,
+      });
+      const cleanSong = createRawItunesSong({
+        trackId: 5013,
+        artistName: 'Dr. Dre',
+        trackName: 'Still D.R.E. (Clean)',
+        collectionName: '2001',
+        previewUrl: CLEAN_PREVIEW_M4A,
+        trackExplicitness: 'cleaned',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([untaggedSong, cleanSong]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(
+        { artist: 'Dr. Dre', title: 'Still D.R.E.', previewUrl: null, coverUrl: null },
+        { allowExplicit: false, matchOptions: { preferClean: false, minArtistScore: 0.9 } },
+      );
+
+      expect(result?.itunesTrackId).toBe('5013');
+      expect(result?.explicit).toBe(false);
+
+      const collaboratorClean = createRawItunesSong({
+        trackId: 5014,
+        artistName: 'Daft Punk, Pharrell Williams & Nile Rodgers',
+        trackName: 'Get Lucky (Radio Edit)',
+        collectionName: 'Random Access Memories',
+        previewUrl: CLEAN_PREVIEW_M4A,
+        trackExplicitness: 'notExplicit',
+      });
+      const strictFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([collaboratorClean]));
+      const strictClient = new ItunesClient(createConfig(), strictFetch);
+
+      expect(
+        await strictClient.findFallback(
+          { artist: 'Daft Punk', title: 'Get Lucky', previewUrl: null, coverUrl: null },
+          { allowExplicit: false, matchOptions: { minArtistScore: 0.95 } },
+        ),
+      ).toBeNull();
+    });
+
+    it('CA-4: accepts an untagged candidate (trackExplicitness: null) when no clean match exists and allowExplicit is false', async () => {
+      const untaggedSong = createRawItunesSong({
+        trackId: 5020,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE.',
+        collectionName: 'DAMN.',
+        previewUrl: UNKNOWN_PREVIEW_M4A,
+        trackExplicitness: null,
+      });
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([untaggedSong]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(
+        { artist: 'Kendrick Lamar', title: 'HUMBLE.', previewUrl: null, coverUrl: null },
+        { allowExplicit: false },
+      );
+
+      expect(result?.itunesTrackId).toBe('5020');
+      expect(result?.explicit).toBeNull();
+      expect(result?.previewUrl).toBe(UNKNOWN_PREVIEW_M4A);
+    });
+
+    it.each([
+      {
+        label: 'missing previewUrl only',
+        query: { previewUrl: null, coverUrl: DEEZER_COVER_URL },
+      },
+      {
+        label: 'missing coverUrl only',
+        query: { previewUrl: DEEZER_PREVIEW_URL, coverUrl: null },
+      },
+      {
+        label: 'missing both previewUrl and coverUrl',
+        query: { previewUrl: null, coverUrl: null },
+      },
+    ])(
+      'CA-4: returns null when only explicit candidates exist and allowExplicit is false ($label)',
+      async ({ query }) => {
+        const explicitSong = createRawItunesSong({
+          trackId: 5030,
+          artistName: 'Dr. Dre',
+          trackName: 'Still D.R.E.',
+          collectionName: '2001',
+          previewUrl: EXPLICIT_PREVIEW_M4A,
+          trackExplicitness: 'explicit',
+        });
+        const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([explicitSong]));
+        const client = new ItunesClient(createConfig(), fetchFn);
+
+        const result = await client.findFallback(
+          { artist: 'Dr. Dre', title: 'Still D.R.E.', ...query },
+          { allowExplicit: false },
+        );
+
+        expect(result).toBeNull();
+      },
+    );
+
+    it('CA-4: excludes explicit preview candidates before choosing a clean cover-only match when allowExplicit is false', async () => {
+      const explicitWithPreview = createRawItunesSong({
+        trackId: 5031,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE.',
+        collectionName: 'DAMN.',
+        previewUrl: EXPLICIT_PREVIEW_M4A,
+        trackExplicitness: 'explicit',
+      });
+      const cleanCoverOnly = createRawItunesSong({
+        trackId: 5032,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE. (Clean)',
+        collectionName: 'DAMN.',
+        previewUrl: null,
+        trackExplicitness: 'cleaned',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([explicitWithPreview, cleanCoverOnly]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(
+        { artist: 'Kendrick Lamar', title: 'HUMBLE.', previewUrl: null, coverUrl: null },
+        { allowExplicit: false },
+      );
+
+      expect(result?.itunesTrackId).toBe('5032');
+      expect(result?.explicit).toBe(false);
+      expect(result?.previewUrl).toBeNull();
+      expect(result?.coverUrl).toBe(ITUNES_ARTWORK_600);
+    });
+
+    it('CA-4: returns null when a conditional variant (En Vivo) is requested and only the studio version is clean', async () => {
+      const studioClean = createRawItunesSong({
+        trackId: 5040,
+        artistName: 'Soda Stereo',
+        trackName: 'De Música Ligera',
+        collectionName: 'Canción Animal',
+        previewUrl: CLEAN_PREVIEW_M4A,
+        trackExplicitness: 'notExplicit',
+      });
+      const liveExplicit = createRawItunesSong({
+        trackId: 5041,
+        artistName: 'Soda Stereo',
+        trackName: 'De Música Ligera (En Vivo)',
+        collectionName: 'Me Verás Volver',
+        previewUrl: EXPLICIT_PREVIEW_M4A,
+        trackExplicitness: 'explicit',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([studioClean, liveExplicit]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(
+        {
+          artist: 'Soda Stereo',
+          title: 'De Música Ligera (En Vivo)',
+          previewUrl: null,
+          coverUrl: null,
+        },
+        { allowExplicit: false },
+      );
+
+      expect(result).toBeNull();
+    });
+
+    it.each([
+      { label: 'allowExplicit omitted', options: undefined },
+      { label: 'allowExplicit: true', options: { allowExplicit: true } },
+    ])('CA-3: keeps selecting an earlier explicit candidate when $label', async ({ options }) => {
+      const explicitSong = createRawItunesSong({
+        trackId: 5050,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE.',
+        collectionName: 'DAMN.',
+        previewUrl: EXPLICIT_PREVIEW_M4A,
+        trackExplicitness: 'explicit',
+      });
+      const cleanSong = createRawItunesSong({
+        trackId: 5051,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE. (Clean)',
+        collectionName: 'DAMN.',
+        previewUrl: CLEAN_PREVIEW_M4A,
+        trackExplicitness: 'cleaned',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([explicitSong, cleanSong]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(
+        { artist: 'Kendrick Lamar', title: 'HUMBLE.', previewUrl: null, coverUrl: null },
+        options,
+      );
+
+      expect(result?.itunesTrackId).toBe('5050');
+      expect(result?.explicit).toBe(true);
+      expect(result?.previewUrl).toBe(EXPLICIT_PREVIEW_M4A);
+    });
+
+    it.each([
+      { label: 'allowExplicit omitted', options: undefined },
+      { label: 'allowExplicit: true', options: { allowExplicit: true } },
+    ])(
+      'CA-3: keeps selecting an earlier untagged candidate over a later clean one when $label',
+      async ({ options }) => {
+        const untaggedSong = createRawItunesSong({
+          trackId: 5060,
+          artistName: 'Kendrick Lamar',
+          trackName: 'HUMBLE.',
+          collectionName: 'DAMN.',
+          previewUrl: UNKNOWN_PREVIEW_M4A,
+          trackExplicitness: null,
+        });
+        const cleanSong = createRawItunesSong({
+          trackId: 5061,
+          artistName: 'Kendrick Lamar',
+          trackName: 'HUMBLE. (Clean)',
+          collectionName: 'DAMN.',
+          previewUrl: CLEAN_PREVIEW_M4A,
+          trackExplicitness: 'notExplicit',
+        });
+        const fetchFn = vi
+          .fn<FetchLike>()
+          .mockResolvedValue(createItunesResponse([untaggedSong, cleanSong]));
+        const client = new ItunesClient(createConfig(), fetchFn);
+
+        const result = await client.findFallback(
+          { artist: 'Kendrick Lamar', title: 'HUMBLE.', previewUrl: null, coverUrl: null },
+          options,
+        );
+
+        expect(result?.itunesTrackId).toBe('5060');
+        expect(result?.explicit).toBeNull();
+        expect(result?.previewUrl).toBe(UNKNOWN_PREVIEW_M4A);
+      },
+    );
+  });
+
   describe('search term without edition labels (T5)', () => {
     it.each([
       ['De Música Ligera Remasterizado 2007', 'De Música Ligera'],

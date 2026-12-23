@@ -95,6 +95,7 @@ describe('catalog.types', () => {
       deezerOptions?: DeezerSearchOptions;
       itunesOptions?: ItunesSearchOptions;
       matchOptions?: TrackMatchOptions;
+      allowExplicit?: boolean;
     }>();
 
     const proposal: CatalogTrackProposal = {

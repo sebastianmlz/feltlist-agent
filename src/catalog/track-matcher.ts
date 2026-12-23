@@ -3,6 +3,7 @@ import {
   DEFAULT_MIN_MATCH_SCORE,
   DEFAULT_MIN_TITLE_SCORE,
   type DeduplicableTrack,
+  type TrackDeduplicateOptions,
   type TrackMatchCandidate,
   type TrackMatchOptions,
   type TrackMatchResult,
@@ -42,6 +43,26 @@ export function compareTrackQuality(a: TrackMatchCandidate, b: TrackMatchCandida
     presence(a.album) - presence(b.album) ||
     effectiveRank(a) - effectiveRank(b)
   );
+}
+
+function cleanlinessTier(track: TrackMatchCandidate): number {
+  if (track.explicit === false) return 2;
+  if (track.explicit === true) return 0;
+  return 1;
+}
+
+function compareCandidates(
+  a: TrackMatchCandidate,
+  b: TrackMatchCandidate,
+  preferClean: boolean | undefined,
+  scoreDifference: number,
+): number {
+  if (preferClean === true) {
+    const tierDifference = cleanlinessTier(a) - cleanlinessTier(b);
+    if (tierDifference !== 0) return tierDifference;
+  }
+  if (Math.abs(scoreDifference) > SCORE_EPSILON) return scoreDifference;
+  return compareTrackQuality(a, b);
 }
 
 function levenshteinSimilarity(a: string, b: string): number {
@@ -206,15 +227,19 @@ export function selectBestTrackMatch<T extends TrackMatchCandidate>(
     if (!breakdown.matched) continue;
     if (best) {
       const difference = breakdown.score - best.breakdown.score;
-      const tied = Math.abs(difference) <= SCORE_EPSILON;
-      if (tied ? compareTrackQuality(candidate, best.candidate) <= 0 : difference < 0) continue;
+      if (compareCandidates(candidate, best.candidate, options?.preferClean, difference) <= 0) {
+        continue;
+      }
     }
     best = { candidate, index, breakdown };
   }
   return best;
 }
 
-export function deduplicateTracks<T extends DeduplicableTrack>(tracks: readonly T[]): T[] {
+export function deduplicateTracks<T extends DeduplicableTrack>(
+  tracks: readonly T[],
+  options?: TrackDeduplicateOptions,
+): T[] {
   const byIsrc = new Map<string, number>();
   const byFallback = new Map<string, number>();
   const parents = tracks.map((_, index) => index);
@@ -252,7 +277,9 @@ export function deduplicateTracks<T extends DeduplicableTrack>(tracks: readonly 
   for (const [index, track] of tracks.entries()) {
     const group = root(index);
     const winner = winners.get(group);
-    if (!winner || compareTrackQuality(track, winner) > 0) winners.set(group, track);
+    if (!winner || compareCandidates(track, winner, options?.preferClean, 0) > 0) {
+      winners.set(group, track);
+    }
   }
   return [...winners.values()];
 }
