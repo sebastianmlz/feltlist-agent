@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Nodo LangGraph `resolve_catalog`, pre-filtrado entre pases y pruebas unitarias**
+- [x] **T1 — Nodo LangGraph `resolve_catalog`, pre-filtrado entre pases y pruebas unitarias**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/agent/nodes/resolve-catalog.node.ts`, `src/agent/nodes/resolve-catalog.node.spec.ts`
   - `complejidad:` media
