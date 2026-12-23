@@ -11,7 +11,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Crea `src/agent/schemas.ts` con constantes compartidas (`POPULARITY_BALANCES`, `DEFAULT_MIN_TRACKS`, `DEFAULT_MAX_TRACKS`, `DURATION_TOLERANCE_RATIO`, `MAX_LLM_RETRIES` y rangos de validación), tipos de dominio (`ParsedConstraints`, `ProposedTrack`, `PlanAndProposeOutput`, `FillGapsOutput`), esquemas Zod v4 estrictos (`z.strictObject`, sin `.transform()`) compatibles con `z.toJSONSchema()` (`popularityBalanceSchema`, `parsedConstraintsSchema`, `proposedTrackSchema`, `planAndProposeOutputSchema`, `fillGapsOutputSchema`), el error tipado `AgentSchemaError` y los helpers `formatAgentSchemaIssues`, `parseParsedConstraints`, `parsePlanAndProposeOutput` y `parseFillGapsOutput` (que normalizan `null` y arreglos opcionales vacíos a `undefined`). Añade `src/agent/schemas.spec.ts` cubriendo payloads válidos, bordes exactos, compatibilidad JSON Schema, normalización estilo Gemini, llaves extra, whitespace, valores fuera de rango y mensajes accionables de `AgentSchemaError`.
 
-- [ ] **T2 — Dependencia `@langchain/langgraph`, `PlaylistGraphState` (`Annotation.Root`) y reducers puros**
+- [x] **T2 — Dependencia `@langchain/langgraph`, `PlaylistGraphState` (`Annotation.Root`) y reducers puros**
   - `cubre:` CA-1, CA-4
   - `archivos:` `package.json`, `pnpm-lock.yaml`, `src/agent/state.ts`, `src/agent/state.spec.ts`
   - `complejidad:` media

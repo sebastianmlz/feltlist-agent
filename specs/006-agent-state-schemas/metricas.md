@@ -5,7 +5,7 @@
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
 | T1 | codex gpt-6.3-astra (medium) | 0 | ninguno | aprobado en intento 1 |
-| T2 | codex gpt-6.3-astra (medium) | 0 | ninguno | |
+| T2 | codex gpt-6.3-astra (medium) | 0 | ninguno | aprobado en intento 1 (1 ajuste de test en Tester neon medium, no cuenta como rechazo) |
 | T3 | codex gpt-6.3-astra (medium) | 0 | ninguno | |
 
 ## Auditorías
