@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Instala `@langchain/langgraph` (y `@langchain/core` únicamente si es peer dependency requerida) mediante `pnpm add` sin editar `pnpm-lock.yaml` a mano ni instalar `@langchain/google-genai`. Crea `src/agent/state.ts` con las interfaces de estado (`PlaylistGapReport`, `PlaylistGraphMetrics`, `PlaylistGraphMetricsUpdate`, `PlaylistResponseMetrics`, `AssembledPlaylist`), los reducers puros inmutables (`mergeProposedTracks`, `mergeResolvedTracks` reutilizando `deduplicateTracks` de `@/catalog`, `mergeUnresolvedProposals`, `mergeCatalogAttribution`, `mergePlaylistMetrics` y `mergeRetryCount`), el `Annotation.Root` completo `PlaylistGraphState` y sus tipos inferidos `PlaylistGraphStateType` y `PlaylistGraphUpdateType`. Añade `src/agent/state.spec.ts` validando todos los reducers, deduplicación por ISRC y `artist::title`, preservación de atribución iTunes, métricas por delta, monotonicidad de `retryCount`, inmutabilidad y defaults.
 
-- [ ] **T3 — Barrel público `src/agent/index.ts` e integración offline con `StateGraph(PlaylistGraphState)`**
+- [x] **T3 — Barrel público `src/agent/index.ts` e integración offline con `StateGraph(PlaylistGraphState)`**
   - `cubre:` CA-1, CA-3, CA-4
   - `archivos:` `src/agent/index.ts`, `src/agent/agent-state.integration.spec.ts`
   - `complejidad:` baja
