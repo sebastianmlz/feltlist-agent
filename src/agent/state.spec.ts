@@ -185,6 +185,22 @@ describe('mergeResolvedTracks', () => {
     expect(merged[0]).toEqual(withItunesPreview);
   });
 
+  it('CA-1: keeps the clean version regardless of pass order, even over a more complete explicit one', () => {
+    const explicit = createResolvedTrack();
+    const clean = createResolvedTrack({
+      isrc: 'USUM71703086',
+      deezerTrackId: '350171592',
+      title: 'HUMBLE. (Clean)',
+      explicit: false,
+      popularityRank: 1,
+      previewUrl: null,
+      previewSource: 'none',
+    });
+
+    expect(mergeResolvedTracks([explicit], [clean])).toEqual([clean]);
+    expect(mergeResolvedTracks([clean], [explicit])).toEqual([clean]);
+  });
+
   it('CA-1: deduplicates different ISRCs sharing normalized artist::title (original vs remaster)', () => {
     const originalNoPreview = createResolvedTrack({
       isrc: 'ARBB49000010',

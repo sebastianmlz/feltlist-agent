@@ -75,7 +75,8 @@ export function mergeResolvedTracks(
   left: readonly ResolvedCatalogTrack[],
   right: readonly ResolvedCatalogTrack[],
 ): ResolvedCatalogTrack[] {
-  return deduplicateTracks([...left, ...right]);
+  // El reducer no conoce `allowExplicit`: conservar la limpia evita que el filtro pierda la canción.
+  return deduplicateTracks([...left, ...right], { preferClean: true });
 }
 
 export function mergeUnresolvedProposals(
