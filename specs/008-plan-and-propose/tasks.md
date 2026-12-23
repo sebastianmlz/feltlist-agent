@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Crea `src/agent/prompts/plan-and-propose.prompt.ts` con las constantes (`CANDIDATE_BUFFER_RATIO`, `ESTIMATED_AVG_TRACK_DURATION_SEC`, `MAX_USER_PROMPT_LENGTH`, `MAX_SYSTEM_PROMPT_CHARS`, `PLAN_AND_PROPOSE_SCHEMA_NAME`, `PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE`), el helper puro `calculateBufferedCandidateCount` (aritmética entera exacta `+40%` acotada a `MAX_PROPOSED_TRACKS = 75`) y los builders `buildPlanAndProposeSystemPrompt`, `buildPlanAndProposeUserPrompt` y `buildPlanAndProposePrompt`. El system prompt en inglés cabe en `<= 2400` caracteres, instruye los 4 regímenes de restricciones (duración, cantidad, ambos y default `10–15`), filtro explícito, balance de popularidad, artistas semilla/excluidos, colchón `+40%`, idioma del usuario para `title`/`moodSummary`/`reason`, `moodTags` cortos en minúsculas y aislamiento `<user_prompt>` (escapando `</user_prompt>`). Añade `plan-and-propose.prompt.spec.ts` verificando reglas, presupuesto de caracteres, sanitización y cálculo de buffer.
 
-- [ ] **T2 — Nodo LangGraph `plan_and_propose` y pruebas unitarias con proveedor fake**
+- [x] **T2 — Nodo LangGraph `plan_and_propose` y pruebas unitarias con proveedor fake**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/agent/nodes/plan-and-propose.node.ts`, `src/agent/nodes/plan-and-propose.node.spec.ts`
   - `complejidad:` media
