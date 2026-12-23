@@ -28,3 +28,14 @@
   - `archivos:` `src/agent/state.ts`, `src/agent/state.spec.ts`, `src/agent/schemas.spec.ts`, `src/agent/agent-state.integration.spec.ts`
   - `complejidad:` baja
   - Qué cambia y por qué: (H1) En `mergeCatalogAttribution` (`src/agent/state.ts`), respetar los `providers` realmente presentes en `left`/`right` sin forzar `'deezer'` cuando ningún lado lo incluye, y solo incluir el bloque `itunes` cuando algún lado realmente aporta dicho bloque (si `providers` incluye `'itunes'` sin bloque `itunes`, no inventar silenciosamente `ITUNES_ATTRIBUTION`; añadir tests explícitos en `src/agent/state.spec.ts` para `[itunes]` sin `deezer` y preservación de bloque `itunes` cuando existe). (O1) En `src/agent/schemas.spec.ts`, añadir casos negativos de longitud máxima + 1 para elementos de `moodTags`, `seedArtists` y `excludedArtists`. (O2) En `src/agent/agent-state.integration.spec.ts`, variar `rejectedTracks` entre el pase 1 y el pase 2 para demostrar sobrescritura dentro de `StateGraph`.
+
+## Ajustes posteriores (#79)
+
+- Rama: `fix/agent-llm-output-tolerance`
+
+- [x] **T1 — Tolerancia a defectos menores en los helpers `parse*`**
+  - `archivos:` `src/agent/schemas.ts`, `src/agent/schemas.spec.ts`
+- [x] **T2 — `mergeResolvedTracks` conserva la versión no explícita entre pases**
+  - `archivos:` `src/agent/state.ts`, `src/agent/state.spec.ts`
+- [x] **T3 — Spec y arquitectura al día, con la precedencia de cantidad sobre duración**
+  - `archivos:` `specs/006-agent-state-schemas/*`, `docs/architecture.md`

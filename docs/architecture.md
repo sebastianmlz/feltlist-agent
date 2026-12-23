@@ -39,8 +39,10 @@ Presupuesto diseñado para el **tier gratuito de Gemini** (~20 RPD / 5 RPM): **1
 - **Duración vs cantidad:**
   - Si pide tiempo → tolerancia `±5%`.
   - Si pide cantidad → se respeta.
+  - Si pide ambas → la cantidad es exacta y la duración se acerca lo más posible.
   - Si no especifica → rango por defecto `10–15` canciones.
 - **Explícito:** filtro estricto sobre `explicit_lyrics` cuando se pide "nada explícito".
+- **Salida imperfecta del LLM:** los defectos menores se corrigen o se descartan sin gastar otra llamada; solo falla lo que no se puede usar.
 - **Expiración de previews Deezer:** las URLs de preview de Deezer traen token firmado `hdnea=exp=...` (~15 min). En v1.0.0 se reproducen en vivo; en Fase 2 (historial) se refrescarán on-demand por `deezerTrackId`/`isrc`.
 - **ToS y atribución:** solo streaming de previews de 30 s (nunca descargar ni cachear audio en el servidor) + enlace a la plataforma + crédito visible a Deezer y *"provided courtesy of iTunes"* cuando aplique.
 
