@@ -21,7 +21,9 @@ import {
   type StructuredRunnableLike,
 } from './llm.types';
 
-export function createGeminiChatModel(config: GeminiChatModelFactoryConfig): ChatGoogleGenerativeAI {
+export function createGeminiChatModel(
+  config: GeminiChatModelFactoryConfig,
+): ChatGoogleGenerativeAI {
   return new ChatGoogleGenerativeAI({ ...config, maxRetries: 0 });
 }
 
@@ -32,7 +34,10 @@ export const defaultGeminiChatModelFactory: GeminiChatModelFactory = (config) =>
       const runnable = model.withStructuredOutput(schema, options);
       return {
         invoke: (input, invokeOptions) =>
-          runnable.invoke(input.map(({ role, content }) => ({ role, content })), invokeOptions),
+          runnable.invoke(
+            input.map(({ role, content }) => ({ role, content })),
+            invokeOptions,
+          ),
       };
     },
   };

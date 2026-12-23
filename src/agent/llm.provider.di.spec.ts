@@ -1,6 +1,15 @@
 import { Inject, Injectable, Module } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type MockInstance, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  type MockInstance,
+  vi,
+} from 'vitest';
 import { DomainException } from '@/common';
 import { APP_ENV_TOKEN, AppConfigModule, AppConfigService, parseEnv } from '@/config';
 import * as agentBarrel from './index';

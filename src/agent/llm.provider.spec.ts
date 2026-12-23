@@ -379,10 +379,9 @@ describe('GeminiLlmProvider', () => {
     const secretPrompt = 'sensitive rainy drive prompt';
     const harness = createMockFactory(() =>
       Promise.reject(
-        Object.assign(
-          new Error(`Internal error leaking ${DEFAULT_API_KEY} and ${secretPrompt}`),
-          { status: 500 },
-        ),
+        Object.assign(new Error(`Internal error leaking ${DEFAULT_API_KEY} and ${secretPrompt}`), {
+          status: 500,
+        }),
       ),
     );
     const provider = new GeminiLlmProvider(createConfig(), harness.modelFactory);
