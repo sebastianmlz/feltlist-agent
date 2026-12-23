@@ -111,9 +111,7 @@ describe('plan-and-propose.prompt', () => {
       // Duración: targetDurationSec (180..14400), ~210s por track, targetTrackCount: null
       expect(prompt).toContain('targetDurationSec');
       expect(prompt).toContain(String(MIN_TARGET_DURATION_SEC));
-      expect(prompt).toMatch(
-        new RegExp(`(${MAX_TARGET_DURATION_SEC}|14_400|14,400)`),
-      );
+      expect(prompt).toMatch(new RegExp(`(${MAX_TARGET_DURATION_SEC}|14_400|14,400)`));
       expect(prompt).toContain(String(ESTIMATED_AVG_TRACK_DURATION_SEC));
 
       // Cantidad: targetTrackCount (1..50), targetDurationSec: null
@@ -128,9 +126,7 @@ describe('plan-and-propose.prompt', () => {
       expect(prompt).toMatch(/clos|near|approach/i);
 
       // Default sin especificar: 10–15 canciones
-      expect(prompt).toMatch(
-        new RegExp(`${DEFAULT_MIN_TRACKS}\\s*[-–]\\s*${DEFAULT_MAX_TRACKS}`),
-      );
+      expect(prompt).toMatch(new RegExp(`${DEFAULT_MIN_TRACKS}\\s*[-–]\\s*${DEFAULT_MAX_TRACKS}`));
     });
 
     it('CA-1: specifies the +40% candidate buffer capped at MAX_PROPOSED_TRACKS', () => {

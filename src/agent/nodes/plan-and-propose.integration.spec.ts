@@ -301,16 +301,16 @@ describe('plan_and_propose barrel exports and StateGraph offline integration', (
       expect(finalState.proposedTracks).toEqual(finalState.pendingProposals);
       expect(finalState.pendingProposals).not.toBe(finalState.proposedTracks);
       expect(finalState.pendingProposals[0]?.reason).toHaveLength(MAX_TRACK_REASON_LENGTH);
-      expect(finalState.pendingProposals.map((track) => `${track.artist} - ${track.title}`)).toEqual(
-        [
-          'Daft Punk - Instant Crush',
-          'Tame Impala - Let It Happen',
-          'Soda Stereo - De Musica Ligera',
-          'Soda Stereo - De Música Ligera (En Vivo)',
-          'Khruangbin - Time (You and I)',
-          'Julieta Venegas - Limón y Sal',
-        ],
-      );
+      expect(
+        finalState.pendingProposals.map((track) => `${track.artist} - ${track.title}`),
+      ).toEqual([
+        'Daft Punk - Instant Crush',
+        'Tame Impala - Let It Happen',
+        'Soda Stereo - De Musica Ligera',
+        'Soda Stereo - De Música Ligera (En Vivo)',
+        'Khruangbin - Time (You and I)',
+        'Julieta Venegas - Limón y Sal',
+      ]);
 
       expect(finalState.metrics).toEqual({
         llmCalls: 1,
@@ -366,9 +366,7 @@ describe('plan_and_propose barrel exports and StateGraph offline integration', (
     });
 
     it('CA-3: propagates LLM_UNAVAILABLE (504) on provider timeout through graph.invoke without retrying', async () => {
-      const harness = createMockFactory(
-        () => new Promise(() => undefined),
-      );
+      const harness = createMockFactory(() => new Promise(() => undefined));
       const graph = await compileTestGraph(harness, { timeoutMs: 25 });
 
       const error = await captureRejection(graph.invoke({ prompt: 'indie rock for coding' }));

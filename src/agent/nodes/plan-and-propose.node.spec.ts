@@ -732,11 +732,7 @@ describe('plan-and-propose.node', () => {
           HttpStatus.TOO_MANY_REQUESTS,
           { retryAfterSec: 30 },
         ),
-        new DomainException(
-          'LLM_UNAVAILABLE',
-          'LLM request timed out',
-          HttpStatus.GATEWAY_TIMEOUT,
-        ),
+        new DomainException('LLM_UNAVAILABLE', 'LLM request timed out', HttpStatus.GATEWAY_TIMEOUT),
         new DomainException(
           'LLM_UNAVAILABLE',
           'LLM returned invalid structured output',

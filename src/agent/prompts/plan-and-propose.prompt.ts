@@ -30,9 +30,10 @@ export interface PlanAndProposePrompt {
 }
 
 export function calculateBufferedCandidateCount(targetTrackCount: number): number {
-  const base = Number.isFinite(targetTrackCount) && targetTrackCount > 0
-    ? Math.round(targetTrackCount)
-    : DEFAULT_MAX_TRACKS;
+  const base =
+    Number.isFinite(targetTrackCount) && targetTrackCount > 0
+      ? Math.round(targetTrackCount)
+      : DEFAULT_MAX_TRACKS;
   const count = Math.min(MAX_TARGET_TRACK_COUNT, Math.max(MIN_TARGET_TRACK_COUNT, base));
   return Math.min(MAX_PROPOSED_TRACKS, Math.ceil((count * (100 + BUFFER_PERCENT)) / 100));
 }
