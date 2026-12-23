@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Contratos `LlmProvider`, normalización JSON Schema para Gemini y mapeo de errores**
+- [x] **T1 — Contratos `LlmProvider`, normalización JSON Schema para Gemini y mapeo de errores**
   - `cubre:` CA-1, CA-2, CA-4
   - `archivos:` `src/agent/llm.types.ts`, `src/agent/llm.errors.ts`, `src/agent/llm.errors.spec.ts`
   - `complejidad:` media
