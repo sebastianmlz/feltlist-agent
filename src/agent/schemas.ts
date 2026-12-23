@@ -158,6 +158,100 @@ function parsePayload<T>(name: AgentSchemaName, schema: z.ZodType<T>, payload: u
   return result.data;
 }
 
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Copia solo las llaves del esquema: el LLM a veces agrega otras que no usamos. */
+function pickKnownKeys(value: JsonRecord, schema: { shape: object }): JsonRecord {
+  return Object.fromEntries(Object.entries(value).filter(([key]) => key in schema.shape));
+}
+
+function truncateText(value: unknown, maxLength: number): unknown {
+  if (typeof value !== 'string') return value;
+  // El corte puede partir un emoji: se quita la mitad suelta.
+  return value
+    .trim()
+    .slice(0, maxLength)
+    .replace(/[\uD800-\uDBFF]$/, '')
+    .trim();
+}
+
+function keepValidItems(value: unknown, itemSchema: z.ZodType, maxItems: number): unknown {
+  if (!Array.isArray(value)) return value;
+  return value.filter((item) => itemSchema.safeParse(item).success).slice(0, maxItems);
+}
+
+/** Si ningún elemento es válido devuelve la lista intacta, para que el error indique cada ruta. */
+function keepRequiredItems(value: unknown, itemSchema: z.ZodType, maxItems: number): unknown {
+  const valid = keepValidItems(value, itemSchema, maxItems);
+  return Array.isArray(valid) && !valid.length ? value : valid;
+}
+
+/** Un objetivo de cero o menos equivale a no haberlo pedido. */
+function clampTarget(value: unknown, min: number, max: number): unknown {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return value;
+  return value <= 0 ? null : Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function dropBlankItems(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  return value.filter((item) => typeof item !== 'string' || item.trim());
+}
+
+function repairConstraints(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  const { targetDurationSec, targetTrackCount, moodTags, seedArtists, excludedArtists } = payload;
+  return {
+    ...pickKnownKeys(payload, parsedConstraintsSchema),
+    targetDurationSec: clampTarget(
+      targetDurationSec,
+      MIN_TARGET_DURATION_SEC,
+      MAX_TARGET_DURATION_SEC,
+    ),
+    targetTrackCount: clampTarget(targetTrackCount, MIN_TARGET_TRACK_COUNT, MAX_TARGET_TRACK_COUNT),
+    moodTags: keepRequiredItems(moodTags, requiredText(MAX_MOOD_TAG_LENGTH), MAX_MOOD_TAGS),
+    seedArtists: keepValidItems(
+      seedArtists,
+      requiredText(MAX_ARTIST_NAME_LENGTH),
+      MAX_SEED_ARTISTS,
+    ),
+    // Recortar esta lista ignoraría en silencio una exclusión que pidió el usuario.
+    excludedArtists: dropBlankItems(excludedArtists),
+  };
+}
+
+function repairTracks(payload: unknown): unknown {
+  if (!Array.isArray(payload)) return payload;
+  const tracks = payload.map((track: unknown) =>
+    isRecord(track)
+      ? {
+          ...pickKnownKeys(track, proposedTrackSchema),
+          reason: truncateText(track.reason, MAX_TRACK_REASON_LENGTH),
+        }
+      : track,
+  );
+  return keepRequiredItems(tracks, proposedTrackSchema, MAX_PROPOSED_TRACKS);
+}
+
+function repairPlan(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  return {
+    ...pickKnownKeys(payload, planAndProposeOutputSchema),
+    title: truncateText(payload.title, MAX_PLAYLIST_TITLE_LENGTH),
+    moodSummary: truncateText(payload.moodSummary, MAX_MOOD_SUMMARY_LENGTH),
+    constraints: repairConstraints(payload.constraints),
+    proposedTracks: repairTracks(payload.proposedTracks),
+  };
+}
+
+function repairFillGaps(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  return { proposedTracks: repairTracks(payload.proposedTracks) };
+}
+
 function normalizeConstraints(raw: RawParsedConstraints): ParsedConstraints {
   const { targetDurationSec, targetTrackCount, seedArtists, excludedArtists, ...required } = raw;
   const constraints: ParsedConstraints = required;
@@ -169,14 +263,20 @@ function normalizeConstraints(raw: RawParsedConstraints): ParsedConstraints {
 }
 
 export function parseParsedConstraints(payload: unknown): ParsedConstraints {
-  return normalizeConstraints(parsePayload('ParsedConstraints', parsedConstraintsSchema, payload));
+  return normalizeConstraints(
+    parsePayload('ParsedConstraints', parsedConstraintsSchema, repairConstraints(payload)),
+  );
 }
 
 export function parsePlanAndProposeOutput(payload: unknown): PlanAndProposeOutput {
-  const plan = parsePayload('PlanAndProposeOutput', planAndProposeOutputSchema, payload);
+  const plan = parsePayload(
+    'PlanAndProposeOutput',
+    planAndProposeOutputSchema,
+    repairPlan(payload),
+  );
   return { ...plan, constraints: normalizeConstraints(plan.constraints) };
 }
 
 export function parseFillGapsOutput(payload: unknown): FillGapsOutput {
-  return parsePayload('FillGapsOutput', fillGapsOutputSchema, payload);
+  return parsePayload('FillGapsOutput', fillGapsOutputSchema, repairFillGaps(payload));
 }

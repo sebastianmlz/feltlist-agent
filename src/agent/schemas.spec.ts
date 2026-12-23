@@ -337,21 +337,81 @@ describe('parseParsedConstraints', () => {
     expect(upper.moodTags).toHaveLength(8);
   });
 
-  it('CA-2: rejects out-of-range, non-integer, and non-finite numeric targets', () => {
-    for (const invalidDuration of [179, 14_401, 1800.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-      const error = captureSchemaError(() =>
-        parseParsedConstraints(createValidConstraints({ targetDurationSec: invalidDuration })),
-      );
-      expect(error.schemaName).toBe('ParsedConstraints');
-      expect(error.issues.map((issue) => issue.path)).toContain('targetDurationSec');
+  it('CA-2: exported schema stays strict about out-of-range and non-integer targets', () => {
+    for (const targetDurationSec of [179, 14_401, 1800.5]) {
+      const payload = createValidConstraints({ targetDurationSec });
+      expect(parsedConstraintsSchema.safeParse(payload).success).toBe(false);
     }
+    for (const targetTrackCount of [0, 51, 12.5]) {
+      const payload = createValidConstraints({ targetTrackCount });
+      expect(parsedConstraintsSchema.safeParse(payload).success).toBe(false);
+    }
+  });
 
-    for (const invalidCount of [0, 51, 12.5, Number.NaN, Number.NEGATIVE_INFINITY]) {
+  it.each([
+    ['targetDurationSec', 18_000, 14_400],
+    ['targetDurationSec', 60, 180],
+    ['targetDurationSec', 1800.5, 1801],
+    ['targetDurationSec', 0, undefined],
+    ['targetDurationSec', -5, undefined],
+    ['targetTrackCount', 60, 50],
+    ['targetTrackCount', 12.4, 12],
+    ['targetTrackCount', 0.2, 1],
+    ['targetTrackCount', 0, undefined],
+  ] as const)('CA-3: adjusts %s from %s to %s', (field, value, expected) => {
+    const parsed = parseParsedConstraints(createValidConstraints({ [field]: value }));
+    expect(parsed[field]).toBe(expected);
+    expect(field in parsed).toBe(expected !== undefined);
+  });
+
+  it('CA-2: rejects non-finite and non-numeric targets', () => {
+    for (const field of ['targetDurationSec', 'targetTrackCount']) {
+      for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '30']) {
+        const error = captureSchemaError(() =>
+          parseParsedConstraints(createValidConstraints({ [field]: value })),
+        );
+        expect(error.issues.map((issue) => issue.path)).toEqual([field]);
+      }
+    }
+  });
+
+  it('CA-3: drops invalid mood tags and seed artists, then caps both lists', () => {
+    const parsed = parseParsedConstraints(
+      createValidConstraints({
+        moodTags: [' ', 7, 't'.repeat(MAX_MOOD_TAG_LENGTH + 1), ...Array<string>(9).fill(' calm ')],
+        seedArtists: [
+          '',
+          'a'.repeat(MAX_ARTIST_NAME_LENGTH + 1),
+          ...Array<string>(11).fill(' Phoenix '),
+        ],
+      }),
+    );
+    expect(parsed.moodTags).toEqual(Array(MAX_MOOD_TAGS).fill('calm'));
+    expect(parsed.seedArtists).toEqual(Array(MAX_SEED_ARTISTS).fill('Phoenix'));
+
+    const noSeeds = parseParsedConstraints(
+      createValidConstraints({ seedArtists: ['   ', 'a'.repeat(MAX_ARTIST_NAME_LENGTH + 1)] }),
+    );
+    expect('seedArtists' in noSeeds).toBe(false);
+  });
+
+  it('CA-2: drops blank exclusions but never ignores a real one silently', () => {
+    const parsed = parseParsedConstraints(
+      createValidConstraints({ excludedArtists: ['  ', ' Drake '] }),
+    );
+    expect(parsed.excludedArtists).toEqual(['Drake']);
+
+    const tooMany = Array.from({ length: MAX_EXCLUDED_ARTISTS + 1 }, (_, i) => `Excl ${i + 1}`);
+    const tooLong = ['e'.repeat(MAX_ARTIST_NAME_LENGTH + 1)];
+    for (const [excludedArtists, path] of [
+      [tooMany, 'excludedArtists'],
+      [tooLong, 'excludedArtists.0'],
+      [[42], 'excludedArtists.0'],
+    ] as const) {
       const error = captureSchemaError(() =>
-        parseParsedConstraints(createValidConstraints({ targetTrackCount: invalidCount })),
+        parseParsedConstraints(createValidConstraints({ excludedArtists })),
       );
-      expect(error.schemaName).toBe('ParsedConstraints');
-      expect(error.issues.map((issue) => issue.path)).toContain('targetTrackCount');
+      expect(error.issues.map((issue) => issue.path)).toEqual([path]);
     }
   });
 
@@ -437,32 +497,81 @@ describe('parsePlanAndProposeOutput', () => {
     expect(maxBatch.proposedTracks).toHaveLength(75);
   });
 
-  it('CA-2: rejects unknown keys in root, constraints, and proposedTracks items', () => {
-    const rootExtra = captureSchemaError(() =>
-      parsePlanAndProposeOutput(createValidPlanPayload({ extra: true })),
-    );
-    expect(rootExtra.schemaName).toBe('PlanAndProposeOutput');
-    expect(rootExtra.issues.length).toBeGreaterThanOrEqual(1);
+  it('CA-3: ignores unknown keys in root, constraints, and tracks while the schema rejects them', () => {
+    const payload = createValidPlanPayload({
+      extra: true,
+      constraints: createValidConstraints({ bpm: 120 }),
+      proposedTracks: [createValidTrack({ isrc: 'USUM71703085' })],
+    });
 
-    const constraintsExtra = captureSchemaError(() =>
+    expect(planAndProposeOutputSchema.safeParse(payload).success).toBe(false);
+    expect(parsePlanAndProposeOutput(payload)).toEqual({
+      ...createValidPlanPayload(),
+      constraints: createValidConstraints(),
+      proposedTracks: [createValidTrack()],
+    });
+  });
+
+  it('CA-3: truncates long display texts without leaving trailing spaces', () => {
+    const parsed = parsePlanAndProposeOutput(
+      createValidPlanPayload({
+        title: `  ${'T'.repeat(MAX_PLAYLIST_TITLE_LENGTH - 1)} tail`,
+        moodSummary: 'S'.repeat(MAX_MOOD_SUMMARY_LENGTH + 1),
+        proposedTracks: [createValidTrack({ reason: 'R'.repeat(MAX_TRACK_REASON_LENGTH + 1) })],
+      }),
+    );
+    expect(parsed.title).toBe('T'.repeat(MAX_PLAYLIST_TITLE_LENGTH - 1));
+    expect(parsed.moodSummary).toBe('S'.repeat(MAX_MOOD_SUMMARY_LENGTH));
+    expect(parsed.proposedTracks[0]?.reason).toBe('R'.repeat(MAX_TRACK_REASON_LENGTH));
+  });
+
+  it('CA-3: never splits an emoji when truncating', () => {
+    const parsed = parsePlanAndProposeOutput(
+      createValidPlanPayload({ title: `${'T'.repeat(MAX_PLAYLIST_TITLE_LENGTH - 1)}🎧 mix` }),
+    );
+    expect(parsed.title).toBe('T'.repeat(MAX_PLAYLIST_TITLE_LENGTH - 1));
+  });
+
+  it('CA-3: drops only the invalid tracks and caps the batch after filtering', () => {
+    const invalid = [
+      null,
+      'Daft Punk - Instant Crush',
+      createValidTrack({ artist: '  ' }),
+      createValidTrack({ title: 'M'.repeat(MAX_TRACK_TITLE_LENGTH + 1) }),
+      createValidTrack({ artist: 'A'.repeat(MAX_ARTIST_NAME_LENGTH + 1) }),
+      createValidTrack({ reason: undefined }),
+    ];
+    const tracks = makeTracks(MAX_PROPOSED_TRACKS + 1);
+
+    const parsed = parsePlanAndProposeOutput(
+      createValidPlanPayload({ proposedTracks: [...invalid, ...tracks] }),
+    );
+    expect(parsed.proposedTracks).toEqual(tracks.slice(0, MAX_PROPOSED_TRACKS));
+  });
+
+  it('CA-2: rejects proposedTracks and moodTags that are not arrays', () => {
+    const error = captureSchemaError(() =>
       parsePlanAndProposeOutput(
         createValidPlanPayload({
-          constraints: createValidConstraints({ bpm: 120 }),
+          constraints: createValidConstraints({ moodTags: 'calm' }),
+          proposedTracks: { 0: createValidTrack() },
         }),
       ),
     );
-    expect(constraintsExtra.schemaName).toBe('PlanAndProposeOutput');
-    expect(constraintsExtra.issues.map((issue) => issue.path)).toContain('constraints');
+    expect(error.issues.map((issue) => issue.path).sort()).toEqual([
+      'constraints.moodTags',
+      'proposedTracks',
+    ]);
+  });
 
-    const trackExtra = captureSchemaError(() =>
-      parsePlanAndProposeOutput(
-        createValidPlanPayload({
-          proposedTracks: [createValidTrack({ isrc: 'USUM71703085' })],
-        }),
-      ),
-    );
-    expect(trackExtra.schemaName).toBe('PlanAndProposeOutput');
-    expect(trackExtra.issues.map((issue) => issue.path)).toContain('proposedTracks.0');
+  it('CA-3: does not mutate the raw payload', () => {
+    const payload = createValidPlanPayload({
+      extra: true,
+      proposedTracks: [createValidTrack({ artist: '' }), createValidTrack({ album: 'RAM' })],
+    });
+    const snapshot = structuredClone(payload);
+    parsePlanAndProposeOutput(payload);
+    expect(payload).toEqual(snapshot);
   });
 
   it('CA-2: rejects empty or whitespace-only strings with exact paths', () => {
@@ -493,18 +602,6 @@ describe('parsePlanAndProposeOutput', () => {
         }),
         expectedPath: 'constraints.moodTags.0',
       },
-      {
-        payload: createValidPlanPayload({
-          constraints: createValidConstraints({ seedArtists: ['   '] }),
-        }),
-        expectedPath: 'constraints.seedArtists.0',
-      },
-      {
-        payload: createValidPlanPayload({
-          constraints: createValidConstraints({ excludedArtists: [''] }),
-        }),
-        expectedPath: 'constraints.excludedArtists.0',
-      },
     ];
 
     for (const testCase of cases) {
@@ -516,13 +613,13 @@ describe('parsePlanAndProposeOutput', () => {
 
   it('CA-2: rejects invalid enum, wrong types, empty required arrays, and exceeded limits', () => {
     const invalidPayload = {
-      title: 'T'.repeat(MAX_PLAYLIST_TITLE_LENGTH + 1),
-      moodSummary: 'S'.repeat(MAX_MOOD_SUMMARY_LENGTH + 1),
+      title: 42,
+      moodSummary: null,
       constraints: {
         allowExplicit: 'false',
         popularityBalance: 'underground',
         moodTags: [],
-        seedArtists: Array.from({ length: MAX_SEED_ARTISTS + 1 }, (_, i) => `Seed ${i + 1}`),
+        seedArtists: 'Daft Punk',
         excludedArtists: Array.from(
           { length: MAX_EXCLUDED_ARTISTS + 1 },
           (_, i) => `Excl ${i + 1}`,
@@ -548,26 +645,6 @@ describe('parsePlanAndProposeOutput', () => {
       expect(error.message).toContain(`- ${issue.path}: ${issue.message}`);
     }
 
-    const tooManyMoodTags = captureSchemaError(() =>
-      parsePlanAndProposeOutput(
-        createValidPlanPayload({
-          constraints: createValidConstraints({
-            moodTags: Array.from({ length: MAX_MOOD_TAGS + 1 }, (_, i) => `tag-${i + 1}`),
-          }),
-        }),
-      ),
-    );
-    expect(tooManyMoodTags.issues.map((issue) => issue.path)).toContain('constraints.moodTags');
-
-    const tooManyTracks = captureSchemaError(() =>
-      parsePlanAndProposeOutput(
-        createValidPlanPayload({
-          proposedTracks: makeTracks(MAX_PROPOSED_TRACKS + 1),
-        }),
-      ),
-    );
-    expect(tooManyTracks.issues.map((issue) => issue.path)).toContain('proposedTracks');
-
     const overlongTrackFields = captureSchemaError(() =>
       parsePlanAndProposeOutput(
         createValidPlanPayload({
@@ -575,18 +652,14 @@ describe('parsePlanAndProposeOutput', () => {
             {
               artist: 'A'.repeat(MAX_ARTIST_NAME_LENGTH + 1),
               title: 'M'.repeat(MAX_TRACK_TITLE_LENGTH + 1),
-              reason: 'R'.repeat(MAX_TRACK_REASON_LENGTH + 1),
+              reason: 'Fits.',
             },
           ],
         }),
       ),
     );
     expect(overlongTrackFields.issues.map((issue) => issue.path)).toEqual(
-      expect.arrayContaining([
-        'proposedTracks.0.artist',
-        'proposedTracks.0.title',
-        'proposedTracks.0.reason',
-      ]),
+      expect.arrayContaining(['proposedTracks.0.artist', 'proposedTracks.0.title']),
     );
 
     const overlongConstraintElements = captureSchemaError(() =>
@@ -594,7 +667,6 @@ describe('parsePlanAndProposeOutput', () => {
         createValidPlanPayload({
           constraints: createValidConstraints({
             moodTags: ['t'.repeat(MAX_MOOD_TAG_LENGTH + 1)],
-            seedArtists: ['a'.repeat(MAX_ARTIST_NAME_LENGTH + 1)],
             excludedArtists: ['e'.repeat(MAX_ARTIST_NAME_LENGTH + 1)],
           }),
         }),
@@ -602,11 +674,7 @@ describe('parsePlanAndProposeOutput', () => {
     );
     expect(overlongConstraintElements.schemaName).toBe('PlanAndProposeOutput');
     expect(overlongConstraintElements.issues.map((issue) => issue.path)).toEqual(
-      expect.arrayContaining([
-        'constraints.moodTags.0',
-        'constraints.seedArtists.0',
-        'constraints.excludedArtists.0',
-      ]),
+      expect.arrayContaining(['constraints.moodTags.0', 'constraints.excludedArtists.0']),
     );
   });
 
@@ -650,22 +718,19 @@ describe('parseFillGapsOutput', () => {
     expect(maxBatch.proposedTracks).toHaveLength(75);
   });
 
-  it('CA-2: rejects empty arrays, extra keys, oversized batches, and malformed root payloads', () => {
+  it('CA-3: ignores extra keys, drops invalid tracks, and caps oversized batches', () => {
+    const tracks = makeTracks(MAX_PROPOSED_TRACKS + 1);
+    const parsed = parseFillGapsOutput({
+      retry: 1,
+      proposedTracks: [createValidTrack({ title: '' }), ...tracks],
+    });
+    expect(parsed).toEqual({ proposedTracks: tracks.slice(0, MAX_PROPOSED_TRACKS) });
+  });
+
+  it('CA-2: rejects empty arrays and malformed root payloads', () => {
     const emptyError = captureSchemaError(() => parseFillGapsOutput({ proposedTracks: [] }));
     expect(emptyError.schemaName).toBe('FillGapsOutput');
     expect(emptyError.issues.map((issue) => issue.path)).toContain('proposedTracks');
-
-    const extraKeyError = captureSchemaError(() =>
-      parseFillGapsOutput(createValidFillGapsPayload({ retry: 1 })),
-    );
-    expect(extraKeyError.schemaName).toBe('FillGapsOutput');
-    expect(extraKeyError.issues.length).toBeGreaterThanOrEqual(1);
-
-    const tooManyError = captureSchemaError(() =>
-      parseFillGapsOutput({ proposedTracks: makeTracks(MAX_PROPOSED_TRACKS + 1) }),
-    );
-    expect(tooManyError.schemaName).toBe('FillGapsOutput');
-    expect(tooManyError.issues.map((issue) => issue.path)).toContain('proposedTracks');
 
     for (const payload of [null, undefined, 'bad', 123, []]) {
       const rootError = captureSchemaError(() => parseFillGapsOutput(payload));
