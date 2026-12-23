@@ -11,7 +11,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Crea `src/agent/llm.types.ts` con los tokens DI (`LLM_PROVIDER_TOKEN`, `GEMINI_CHAT_MODEL_FACTORY_TOKEN`), la interfaz `LlmProvider`, la unión discriminada `LlmStructuredRequest<T>` (con y sin `parse`), `LlmMessage` y las interfaces mockeables `ChatModelLike`, `StructuredRunnableLike` y `GeminiChatModelFactory`. Crea `src/agent/llm.errors.ts` con los helpers puros `toGeminiJsonSchema` (elimina `$schema` y `additionalProperties`, colapsa ramas `anyOf` / `type` nullable a `nullable: true`), `validateStructuredOutput` (ejecuta `request.parse(raw)` o `request.schema.safeParse(raw)`) y `mapLlmError` (mapea cuota/429/`RESOURCE_EXHAUSTED` → `LLM_QUOTA_EXCEEDED` `429` con `retryAfterSec` opcional, timeout/abort → `LLM_UNAVAILABLE` `504`, y salida inválida/otros fallos → `LLM_UNAVAILABLE` `503` sin filtrar secretos ni prompts). Añade `src/agent/llm.errors.spec.ts` cubriendo todos los casos positivos y negativos.
 
-- [ ] **T2 — Dependencia `@langchain/google-genai` e implementación de `GeminiLlmProvider`**
+- [x] **T2 — Dependencia `@langchain/google-genai` e implementación de `GeminiLlmProvider`**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `package.json`, `pnpm-lock.yaml`, `src/agent/llm.provider.ts`, `src/agent/llm.provider.spec.ts`
   - `complejidad:` media

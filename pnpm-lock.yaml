@@ -11,6 +11,9 @@ importers:
       '@langchain/core':
         specifier: ^1.5.7
         version: 1.5.7
+      '@langchain/google-genai':
+        specifier: ^2.3.12
+        version: 2.3.12(@langchain/core@1.5.7)
       '@langchain/langgraph':
         specifier: ^1.8.2
         version: 1.8.2(@langchain/core@1.5.7)(zod@4.6.7)
@@ -332,6 +335,10 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
+  '@google/generative-ai@0.24.1':
+    resolution: {integrity: sha512-MqO+MLfM6kjxcKoy0p1wRzG3b4ZZXtPI+z2IE26UogS2Cm/XHO+7gGRBh6gcJsOiIVoH93UwKvW4HdgiOZCy9Q==}
+    engines: {node: '>=18.0.0'}
+
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
     engines: {node: '>=18.18.0'}
@@ -529,6 +536,12 @@ packages:
   '@langchain/core@1.5.7':
     resolution: {integrity: sha512-xJRbQnoCqRsgZSL5DxKoyGVyA3KCIPEIiUJBzY69Wi9sJiMTQD1WJje8AflMsxRKq0NOv1RCwU+XzAj8GY3jUw==}
     engines: {node: '>=20'}
+
+  '@langchain/google-genai@2.3.12':
+    resolution: {integrity: sha512-3wn0tQT6zx8nj6OkBBUrlw2C2NYnQLF5xMkG9VvsPsQwDKzuvhpHRpeKweiE/VBsruGGC5Dvp+QPL0yBsyOmHw==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@langchain/core': ^1.5.7
 
   '@langchain/langgraph-checkpoint@1.2.3':
     resolution: {integrity: sha512-7pjMUAA23SgENm4kyrPACmvjh+hVb/dT9nutYlCWEErhZTPbBZe0KWcuAA62ZU+Xqopu7r/wDNxGjRXCrpYFVA==}
@@ -2884,6 +2897,8 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
+  '@google/generative-ai@0.24.1': {}
+
   '@humanfs/core@0.19.2':
     dependencies:
       '@humanfs/types': 0.15.0
@@ -3090,6 +3105,11 @@ snapshots:
       - '@opentelemetry/sdk-trace-base'
       - openai
       - ws
+
+  '@langchain/google-genai@2.3.12(@langchain/core@1.5.7)':
+    dependencies:
+      '@google/generative-ai': 0.24.1
+      '@langchain/core': 1.5.7
 
   '@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.5.7)':
     dependencies:
