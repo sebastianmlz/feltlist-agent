@@ -15,7 +15,7 @@ Implementar el normalizador, evaluador de similitud y deduplicador determinista 
 - **No incluye (para después):**
   - Cliente HTTP de iTunes Search API (`#8` — `003-itunes-fallback`).
   - `CatalogService` con cola de concurrencia, fallback condicional a iTunes y atribución (`#9` — `004-catalog-service`).
-  - Filtrado de contenido explícito, duración `±5%` o balance de popularidad (`#11` — `validate_and_fit`).
+  - Filtrado de contenido explícito, duración `±5%` o balance de popularidad (`#13` — `validate_and_fit`).
   - Dependencias npm externas de fuzzy matching o llamadas de red.
 
 ## Criterios de aceptación

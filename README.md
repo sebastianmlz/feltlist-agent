@@ -6,7 +6,7 @@ Agentic workflow for playlist curation, built with **NestJS** and **LangGraph JS
 
 ## Architecture Overview
 
-> **Status:** in development. The Deezer search client is in place; the agent graph and `POST /playlists/generate` below are the v1.0.0 target. See the [roadmap](https://github.com/sebastianmlz/feltlist-agent/issues/23).
+> **Status:** in development. The music catalog (Deezer search, matching, deduplication and iTunes fallback) is in place; the agent graph and `POST /playlists/generate` below are the v1.0.0 target. See the [roadmap](https://github.com/sebastianmlz/feltlist-agent/issues/23).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">

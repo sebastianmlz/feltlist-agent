@@ -18,8 +18,12 @@ Los nombres de rama y commits van en **inglés**, minúsculas y con guiones, inc
 
 Todo trabajo empieza con un issue en el milestone correspondiente (`v1.0.0 (MVP)`) y termina en un PR que lo cierra (`Closes #N`):
 
-- **Fase / Labels:** `phase:0-foundation`, `phase:1-catalog`, `phase:2-agent`, `phase:3-api-release`, más `sdd`, `agent-workflow`, `ci`, `testing`, `documentation`.
+- **Fase / Labels:** `phase:0-foundation`, `phase:1-catalog`, `phase:2-agent`, `phase:3-api-release`, más `epic`, `sdd`, `agent-workflow`, `ci`, `testing`, `documentation`.
 - **Features SDD:** cada criterio de aceptación (`CA-n`) aparece como checklist en el issue. Al aprobarse cada tarea, el orquestador marca las casillas cubiertas.
+- **Tamaño:** un issue es un resultado verificable que cabe en un PR revisable de una sentada, con 2 a 4 tareas. Si mezcla partes que se podrían mergear o revertir por separado, se divide. No se divide solo para sumar issues: cada feature SDD cuesta otra planificación y otra auditoría.
+- **Jerarquía:** el roadmap (#23) agrupa un issue por fase (label `epic`) y cada fase agrupa los suyos como **sub-issues**. El avance se lee ahí, no en listas marcadas a mano.
+- **Orden:** las dependencias se marcan con **"blocked by"**. El número de spec (`NNN`) de cada feature está reservado en el issue de su fase.
+- **Tipo:** `Feature` (capacidad nueva), `Bug` (algo mergeado que falla) o `Task` (documentación, infra, seguimiento).
 - **Seguimiento:** los hallazgos descartados de auditoría o límites conocidos que valga la pena resolver después se abren como issues propios.
 
 ## Commits
