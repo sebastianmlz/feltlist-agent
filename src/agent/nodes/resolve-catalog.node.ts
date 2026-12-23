@@ -106,7 +106,8 @@ export function createResolveCatalogNode(
         pendingProposals: [],
         unresolvedProposals: proposals.map((proposal) => ({
           proposal,
-          reason: proposal.artist.trim() && proposal.title.trim() ? 'deezer_error' : 'invalid_proposal',
+          reason:
+            proposal.artist.trim() && proposal.title.trim() ? 'deezer_error' : 'invalid_proposal',
         })),
       };
     }

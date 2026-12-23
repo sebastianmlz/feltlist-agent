@@ -940,7 +940,11 @@ describe('resolve-catalog.node', () => {
     it('CA-3: propagates non-CATALOG_UNAVAILABLE errors unchanged on retry even when resolvedTracks is non-empty', async () => {
       const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       const otherErrors: readonly Error[] = [
-        new DomainException('INTERNAL_ERROR', 'Unexpected internal error', HttpStatus.INTERNAL_SERVER_ERROR),
+        new DomainException(
+          'INTERNAL_ERROR',
+          'Unexpected internal error',
+          HttpStatus.INTERNAL_SERVER_ERROR,
+        ),
         new Error('unexpected failure'),
       ];
 

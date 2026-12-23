@@ -24,11 +24,7 @@ import {
 import { DomainException } from '@/common/errors';
 import { APP_ENV_TOKEN, AppConfigModule, parseEnv } from '@/config';
 import * as agentBarrel from '../index';
-import type {
-  CatalogResolver,
-  ResolveCatalogNodeFn,
-  ResolveCatalogNodeOptions,
-} from '../index';
+import type { CatalogResolver, ResolveCatalogNodeFn, ResolveCatalogNodeOptions } from '../index';
 import type { ProposedTrack } from '../schemas';
 import {
   PlaylistGraphState,
@@ -639,9 +635,7 @@ describe('resolve_catalog barrel exports and StateGraph offline integration', ()
       expect(globalFetchSpy).not.toHaveBeenCalled();
       expect(deezerFetch).toHaveBeenCalledTimes(4);
       expect(itunesFetch).not.toHaveBeenCalled();
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Keeping 2 resolved tracks'),
-      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Keeping 2 resolved tracks'));
 
       expect(finalState.retryCount).toBe(1);
       expect(finalState.pendingProposals).toEqual([]);
