@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Implementa `PLAN_AND_PROPOSE_NODE_NAME` y la factory pura `createPlanAndProposeNode(llmProvider, options?)` en `src/agent/nodes/plan-and-propose.node.ts`. Valida `state.prompt.trim()` antes de llamar al LLM (`DomainException('VALIDATION_ERROR', ..., 400)` si está vacío o supera `MAX_USER_PROMPT_LENGTH`), invoca `llmProvider.generateStructured` exactamente una vez pasando `planAndProposeOutputSchema`, `PLAN_AND_PROPOSE_SCHEMA_NAME`, `parsePlanAndProposeOutput`, `temperature` (default `0.4`), `timeoutMs` opcional y `signal` desde `LangGraphRunnableConfig`, deduplica `proposedTracks` con `mergeProposedTracks` antes de escribir `pendingProposals` y `proposedTracks`, tolera sin error respuestas con menos del `+40%`, registra `metrics` (`llmCallsDelta: 1` y `startedAtMs` solo cuando `state.metrics.startedAtMs <= 0`), y propaga sin alterar cualquier error del proveedor. Añade `plan-and-propose.node.spec.ts` con un fake `LlmProvider` cubriendo los 4 regímenes de restricciones, reparación/normalización vía `parsePlanAndProposeOutput`, deduplicación, validación local con `0` llamadas, opciones/`AbortSignal`/`startedAtMs` y propagación exacta de errores.
 
-- [ ] **T3 — Exportaciones en barrel `src/agent/index.ts` e integración offline con `StateGraph(PlaylistGraphState)`**
+- [x] **T3 — Exportaciones en barrel `src/agent/index.ts` e integración offline con `StateGraph(PlaylistGraphState)`**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/agent/index.ts`, `src/agent/nodes/plan-and-propose.integration.spec.ts`
   - `complejidad:` baja
