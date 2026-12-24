@@ -11,7 +11,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Implementa `VALIDATE_AND_FIT_NODE_NAME`, `GAP_REASONS`, los tipos exportados (`GapReason`, `FilterTracksResult`, `FilterRejectionSummary`, `TrackSelectionResult`, `TrackSelectorFn`, `ValidateAndFitNodeOptions`, `ValidateAndFitResult`, `ValidateAndFitNodeFn`), los helpers puros `filterEligibleTracks` (filtro estricto de `explicit === true` cuando `allowExplicit === false` y filtro determinista de `excludedArtists` reutilizando `normalizeArtist` y `splitArtistMembers` de `@/catalog` más créditos `feat./ft./with` sin falsos positivos por subcadena) y `selectTracksByCount` (cantidad exacta `targetTrackCount`, rango por defecto `10–15`, preservación sin truncado en modo solo `targetDurationSec` y fallback seguro con `constraints: null`), además de `validateAndFit` y la factory `createValidateAndFitNode(options?)` con seam `options.selectTracks` para `#68`. Añade `src/agent/nodes/validate-and-fit.node.spec.ts` cubriendo pureza/determinismo/inmutabilidad con cero I/O, rechazo 100% explícito (all-explicit), rechazo por artistas excluidos y doble infracción, preservación de pistas con `previewUrl: null`, bordes exactos de `targetTrackCount` y default `10–15`, pool insuficiente con `missingTracks` exacto y todos los `GAP_REASONS`, modo solo duración, `constraints: null`, seam `options.selectTracks` y contratos tipados con `expectTypeOf`.
 
-- [ ] **T2 — Exportaciones en barrel `src/agent/index.ts` e integración offline con `StateGraph`**
+- [x] **T2 — Exportaciones en barrel `src/agent/index.ts` e integración offline con `StateGraph`**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/agent/index.ts`, `src/agent/nodes/validate-and-fit.integration.spec.ts`
   - `complejidad:` baja

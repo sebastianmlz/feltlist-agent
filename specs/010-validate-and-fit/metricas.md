@@ -5,7 +5,7 @@
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
 | T1 | codex (`gpt-6.3-astra`, `medium`) | 0 | ninguno | Evaluador aprobó sin observaciones |
-| T2 | pendiente | 0 | ninguno | |
+| T2 | antigravity (`gemini-4-neon`, `high`) | 0 | Codex agotó cuota (`usageLimitReached`) → `gemini-4-neon` (`high`) | Evaluador aprobó sin observaciones |
 
 ## Auditorías
 
