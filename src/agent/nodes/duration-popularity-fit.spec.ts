@@ -184,10 +184,7 @@ describe('duration-popularity-fit', () => {
       >();
 
       expectTypeOf(orderTrackIndicesByPopularity).toEqualTypeOf<
-        (
-          tracks: readonly ResolvedCatalogTrack[],
-          popularityBalance: PopularityBalance,
-        ) => number[]
+        (tracks: readonly ResolvedCatalogTrack[], popularityBalance: PopularityBalance) => number[]
       >();
 
       expectTypeOf(fitTracksToDurationAndPopularity).toEqualTypeOf<
@@ -599,18 +596,8 @@ describe('duration-popularity-fit', () => {
         toleranceRatio: DURATION_TOLERANCE_RATIO,
       });
 
-      const firstFit = fitTracksToDurationAndPopularity(
-        frozenPool,
-        900,
-        'hits',
-        frozenOptions,
-      );
-      const secondFit = fitTracksToDurationAndPopularity(
-        frozenPool,
-        900,
-        'hits',
-        frozenOptions,
-      );
+      const firstFit = fitTracksToDurationAndPopularity(frozenPool, 900, 'hits', frozenOptions);
+      const secondFit = fitTracksToDurationAndPopularity(frozenPool, 900, 'hits', frozenOptions);
       const firstSelect = selectTracksByDurationAndPopularity(
         frozenPool,
         frozenConstraints,
