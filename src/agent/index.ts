@@ -6,4 +6,5 @@ export * from './llm.provider';
 export * from './prompts/plan-and-propose.prompt';
 export * from './nodes/plan-and-propose.node';
 export * from './nodes/resolve-catalog.node';
+export * from './nodes/duration-popularity-fit';
 export * from './nodes/validate-and-fit.node';

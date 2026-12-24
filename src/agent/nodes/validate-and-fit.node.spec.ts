@@ -238,6 +238,8 @@ describe('validate-and-fit.node', () => {
         'all_tracks_filtered',
         'no_resolved_tracks',
         'insufficient_tracks',
+        'insufficient_duration',
+        'duration_exceeds_target',
       ]);
 
       expectTypeOf<GapReason>().toEqualTypeOf<
@@ -246,6 +248,8 @@ describe('validate-and-fit.node', () => {
         | 'all_tracks_filtered'
         | 'no_resolved_tracks'
         | 'insufficient_tracks'
+        | 'insufficient_duration'
+        | 'duration_exceeds_target'
       >();
 
       expectTypeOf<FilterRejectionSummary>().toEqualTypeOf<
@@ -736,15 +740,20 @@ describe('validate-and-fit.node', () => {
       });
     });
 
-    it('CA-3 & CA-4: preserves all eligible tracks in duration-only mode and reports missingTracks 1 only when empty', () => {
-      const pool = buildTrackPool(22);
+    it('CA-1 & CA-2: fits duration-only mode within ±5% by default and reports exact missingDurationSec or overshoot', () => {
+      const exactPool = [
+        createTrack({ isrc: 'ZZFIT0000001', deezerTrackId: '7001', durationSec: 300 }),
+        createTrack({ isrc: 'ZZFIT0000002', deezerTrackId: '7002', durationSec: 300 }),
+        createTrack({ isrc: 'ZZFIT0000003', deezerTrackId: '7003', durationSec: 400 }),
+        createTrack({ isrc: 'ZZFIT0000004', deezerTrackId: '7004', durationSec: 200 }),
+      ];
 
       const satisfied = validateAndFit({
-        resolvedTracks: pool,
-        constraints: createConstraints({ targetDurationSec: 5400 }),
+        resolvedTracks: exactPool,
+        constraints: createConstraints({ targetDurationSec: 1000 }),
       });
 
-      expect(satisfied.validatedTracks).toEqual(pool);
+      expect(satisfied.validatedTracks).toEqual(exactPool.slice(0, 3));
       expect(satisfied.rejectedTracks).toEqual([]);
       expect(satisfied.gapReport).toEqual({
         satisfied: true,
@@ -752,6 +761,51 @@ describe('validate-and-fit.node', () => {
         missingDurationSec: 0,
       });
       expect('reason' in satisfied.gapReport).toBe(false);
+
+      const insufficientPool = [
+        createTrack({ isrc: 'ZZINS0000001', deezerTrackId: '7011', durationSec: 300 }),
+        createTrack({ isrc: 'ZZINS0000002', deezerTrackId: '7012', durationSec: 250 }),
+        createTrack({ isrc: 'ZZINS0000003', deezerTrackId: '7013', durationSec: 200 }),
+      ];
+
+      const insufficient = validateAndFit({
+        resolvedTracks: insufficientPool,
+        constraints: createConstraints({ targetDurationSec: 1000 }),
+      });
+
+      expect(insufficient.validatedTracks).toEqual(insufficientPool);
+      expect(insufficient.rejectedTracks).toEqual([]);
+      expect(insufficient.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 0,
+        missingDurationSec: 250,
+        reason: 'insufficient_duration',
+      });
+
+      const shortOvershoot = createTrack({
+        isrc: 'ZZOVR0000001',
+        deezerTrackId: '7021',
+        durationSec: 1100,
+      });
+      const longOvershoot = createTrack({
+        isrc: 'ZZOVR0000002',
+        deezerTrackId: '7022',
+        durationSec: 1200,
+      });
+
+      const overshoot = validateAndFit({
+        resolvedTracks: [longOvershoot, shortOvershoot],
+        constraints: createConstraints({ targetDurationSec: 1000 }),
+      });
+
+      expect(overshoot.validatedTracks).toEqual([shortOvershoot]);
+      expect(overshoot.rejectedTracks).toEqual([]);
+      expect(overshoot.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        reason: 'duration_exceeds_target',
+      });
 
       const empty = validateAndFit({
         resolvedTracks: [],
@@ -762,8 +816,8 @@ describe('validate-and-fit.node', () => {
       expect(empty.rejectedTracks).toEqual([]);
       expect(empty.gapReport).toEqual({
         satisfied: false,
-        missingTracks: 1,
-        missingDurationSec: 0,
+        missingTracks: 0,
+        missingDurationSec: 2700,
         reason: 'no_resolved_tracks',
       });
 
@@ -779,9 +833,218 @@ describe('validate-and-fit.node', () => {
       ]);
       expect(allExplicit.gapReport).toEqual({
         satisfied: false,
-        missingTracks: 1,
-        missingDurationSec: 0,
+        missingTracks: 0,
+        missingDurationSec: 2700,
         reason: 'all_tracks_explicit',
+      });
+    });
+
+    it('CA-3 & CA-4: keeps selectTracksByCount preserving all eligible tracks in duration-only mode', () => {
+      const pool = buildTrackPool(22);
+
+      const satisfied = selectTracksByCount(pool, createConstraints({ targetDurationSec: 5400 }));
+      expect(satisfied).toEqual({
+        selectedTracks: pool,
+        gapReport: {
+          satisfied: true,
+          missingTracks: 0,
+          missingDurationSec: 0,
+        },
+      });
+      expect('reason' in satisfied.gapReport).toBe(false);
+
+      const empty = selectTracksByCount([], createConstraints({ targetDurationSec: 2700 }));
+      expect(empty).toEqual({
+        selectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 1,
+          missingDurationSec: 0,
+          reason: 'no_resolved_tracks',
+        },
+      });
+
+      const allExplicit = selectTracksByCount(
+        [],
+        createConstraints({ allowExplicit: false, targetDurationSec: 2700 }),
+        { rejectedExplicitCount: 2, rejectedExcludedArtistCount: 0 },
+      );
+      expect(allExplicit).toEqual({
+        selectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 1,
+          missingDurationSec: 0,
+          reason: 'all_tracks_explicit',
+        },
+      });
+    });
+
+    it('CA-1 & CA-4: applies hard filters before fitting ±5% duration and popularityBalance without breaking constraints', () => {
+      const explicitHit = createTrack({
+        isrc: 'ZZCMP0000001',
+        deezerTrackId: '8001',
+        artist: 'Kendrick Lamar',
+        title: 'Explicit Hit',
+        durationSec: 300,
+        explicit: true,
+        popularityRank: 990000,
+      });
+      const excludedCollab = createTrack({
+        isrc: 'ZZCMP0000002',
+        deezerTrackId: '8002',
+        artist: 'Future feat. Drake',
+        title: 'Excluded Collab',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 980000,
+      });
+      const discoveryA = createTrack({
+        isrc: 'ZZCMP0000003',
+        deezerTrackId: '8003',
+        artist: 'Men I Trust',
+        title: 'Show Me How',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 150000,
+      });
+      const hitA = createTrack({
+        isrc: 'ZZCMP0000004',
+        deezerTrackId: '8004',
+        artist: 'Daft Punk',
+        title: 'Get Lucky',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 920000,
+      });
+      const discoveryB = createTrack({
+        isrc: 'ZZCMP0000005',
+        deezerTrackId: '8005',
+        artist: 'Crumb',
+        title: 'Locket',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 120000,
+      });
+      const hitB = createTrack({
+        isrc: 'ZZCMP0000006',
+        deezerTrackId: '8006',
+        artist: 'The Weeknd',
+        title: 'Starboy',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 900000,
+      });
+
+      const resolvedTracks = [explicitHit, excludedCollab, discoveryA, hitA, discoveryB, hitB];
+
+      const hitsResult = validateAndFit({
+        resolvedTracks,
+        constraints: createConstraints({
+          allowExplicit: false,
+          excludedArtists: ['Drake'],
+          targetDurationSec: 600,
+          popularityBalance: 'hits',
+        }),
+      });
+
+      expect(hitsResult.validatedTracks).toEqual([hitA, hitB]);
+      expect(hitsResult.rejectedTracks).toEqual([explicitHit, excludedCollab]);
+      expect(hitsResult.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+
+      const discoveryResult = validateAndFit({
+        resolvedTracks,
+        constraints: createConstraints({
+          allowExplicit: false,
+          excludedArtists: ['Drake'],
+          targetDurationSec: 600,
+          popularityBalance: 'discovery',
+        }),
+      });
+
+      expect(discoveryResult.validatedTracks).toEqual([discoveryA, discoveryB]);
+      expect(discoveryResult.rejectedTracks).toEqual([explicitHit, excludedCollab]);
+      expect(discoveryResult.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+
+      const discoveryLong = createTrack({
+        isrc: 'ZZCMP0000007',
+        deezerTrackId: '8007',
+        artist: 'Parcels',
+        title: 'Tieduprightnow (Long)',
+        durationSec: 400,
+        explicit: false,
+        popularityRank: 100000,
+      });
+
+      const constrainedByDuration = validateAndFit({
+        resolvedTracks: [discoveryLong, hitA, hitB],
+        constraints: createConstraints({
+          allowExplicit: false,
+          targetDurationSec: 600,
+          popularityBalance: 'discovery',
+        }),
+      });
+
+      expect(constrainedByDuration.validatedTracks).toEqual([hitA, hitB]);
+      expect(constrainedByDuration.rejectedTracks).toEqual([]);
+      expect(constrainedByDuration.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+    });
+
+    it('CA-4: picks closest duration subset in combined mode and honors popularityBalance on default 10-15 surplus', () => {
+      const combinedPool = [
+        createTrack({ isrc: 'ZZCMB0000001', deezerTrackId: '8101', durationSec: 150 }),
+        createTrack({ isrc: 'ZZCMB0000002', deezerTrackId: '8102', durationSec: 150 }),
+        createTrack({ isrc: 'ZZCMB0000003', deezerTrackId: '8103', durationSec: 300 }),
+        createTrack({ isrc: 'ZZCMB0000004', deezerTrackId: '8104', durationSec: 300 }),
+      ];
+
+      const combinedResult = validateAndFit({
+        resolvedTracks: combinedPool,
+        constraints: createConstraints({
+          targetTrackCount: 2,
+          targetDurationSec: 600,
+        }),
+      });
+
+      expect(combinedResult.validatedTracks).toEqual(combinedPool.slice(2, 4));
+      expect(combinedResult.rejectedTracks).toEqual([]);
+      expect(combinedResult.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+
+      const rankedPool = Array.from({ length: 18 }, (_, index) =>
+        createTrack({
+          isrc: `ZZRNK00000${String(index + 1).padStart(2, '0')}`,
+          deezerTrackId: `820${index + 1}`,
+          popularityRank: index < 15 ? 100000 + index * 1000 : 900000 + (index - 15) * 1000,
+        }),
+      );
+
+      const hitsDefault = validateAndFit({
+        resolvedTracks: rankedPool,
+        constraints: createConstraints({ popularityBalance: 'hits' }),
+      });
+
+      expect(hitsDefault.validatedTracks).toEqual(rankedPool.slice(3, 18));
+      expect(hitsDefault.rejectedTracks).toEqual([]);
+      expect(hitsDefault.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
       });
     });
 
