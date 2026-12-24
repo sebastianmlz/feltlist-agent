@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
-| T1 | pendiente | 0 | ninguno | |
+| T1 | Codex gpt-6.3-astra (medium) | 0 | ninguno | Checks en verde (585 unit, 3 e2e); aprobado por evaluador (gemini-4-neon high) |
 | T2 | pendiente | 0 | ninguno | |
 
 ## Auditorías
@@ -18,3 +18,5 @@
 
 | Tarea | Observación | ¿Se tomó? |
 | --- | --- | :-: |
+| T1 | `src/agent/nodes/duration-popularity-fit.ts`: en `chooseSubset` sin cantidad fija (`!count`), una pista saneada a `duration 0` antes de pistas válidas puede sumarse al subconjunto elegido al empatar total y score -> propuesta: omitir `duration === 0` dentro del DP cuando `!count`. | no |
+| T1 | `src/agent/nodes/duration-popularity-fit.spec.ts`: modo combinado cubre pool menor y mayor a `targetTrackCount`, y default 10-15 cubre déficit y excedente -> propuesta: sumar casos breves de paso directo para `length === targetTrackCount` y rango 10-15 sin recorte. | no |

@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Algoritmo puro de ajuste por duración `±5%` y balance de popularidad + pruebas unitarias**
+- [x] **T1 — Algoritmo puro de ajuste por duración `±5%` y balance de popularidad + pruebas unitarias**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/agent/nodes/duration-popularity-fit.ts`, `src/agent/nodes/duration-popularity-fit.spec.ts`
   - `complejidad:` alta
