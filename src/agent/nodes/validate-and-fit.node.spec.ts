@@ -7,11 +7,7 @@ import {
   MIN_TARGET_TRACK_COUNT,
   type ParsedConstraints,
 } from '../schemas';
-import type {
-  PlaylistGapReport,
-  PlaylistGraphStateType,
-  PlaylistGraphUpdateType,
-} from '../state';
+import type { PlaylistGapReport, PlaylistGraphStateType, PlaylistGraphUpdateType } from '../state';
 import {
   GAP_REASONS,
   VALIDATE_AND_FIT_NODE_NAME,
