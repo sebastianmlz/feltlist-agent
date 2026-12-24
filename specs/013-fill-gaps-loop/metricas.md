@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
-| T1 | Astra medium | 0 | ninguno | |
+| T1 | Astra medium | 0 | ninguno | Aprobado en intento 1 |
 | T2 | Astra medium | 0 | ninguno | |
 | T3 | Astra medium | 0 | ninguno | |
 

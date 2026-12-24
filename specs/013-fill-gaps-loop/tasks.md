@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Prompt determinista de cierre de brechas (`fill-gaps.prompt`)**
+- [x] **T1 — Prompt determinista de cierre de brechas (`fill-gaps.prompt`)**
   - `cubre:` CA-2
   - `archivos:` `src/agent/prompts/fill-gaps.prompt.ts`, `src/agent/prompts/fill-gaps.prompt.spec.ts`
   - `complejidad:` baja
