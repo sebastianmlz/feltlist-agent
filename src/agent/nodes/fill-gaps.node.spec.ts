@@ -1,0 +1,669 @@
+import type { LangGraphRunnableConfig } from '@langchain/langgraph';
+import { HttpStatus, Logger } from '@nestjs/common';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import {
+  DEEZER_ATTRIBUTION,
+  type ResolvedCatalogTrack,
+  type UnresolvedCatalogProposal,
+} from '@/catalog';
+import { DomainException } from '@/common/errors';
+import type { LlmProvider, LlmStructuredRequest } from '../llm.types';
+import {
+  FILL_GAPS_DEFAULT_TEMPERATURE,
+  FILL_GAPS_SCHEMA_NAME,
+  buildFillGapsPrompt,
+} from '../prompts/fill-gaps.prompt';
+import {
+  AgentSchemaError,
+  MAX_LLM_RETRIES,
+  MAX_TRACK_REASON_LENGTH,
+  fillGapsOutputSchema,
+  parseFillGapsOutput,
+  type ParsedConstraints,
+  type ProposedTrack,
+} from '../schemas';
+import type { PlaylistGapReport, PlaylistGraphStateType, PlaylistGraphUpdateType } from '../state';
+import {
+  FILL_GAPS_NODE_NAME,
+  createFillGapsNode,
+  filterNewFillGapsProposals,
+} from './fill-gaps.node';
+import type { FillGapsNodeFn, FillGapsNodeOptions } from './fill-gaps.node';
+
+const DEFAULT_CONSTRAINTS: ParsedConstraints = {
+  targetTrackCount: 3,
+  allowExplicit: false,
+  popularityBalance: 'balanced',
+  moodTags: ['indie', 'dreamy'],
+  excludedArtists: ['Drake'],
+};
+
+const DEFAULT_GAP_REPORT: PlaylistGapReport = {
+  satisfied: false,
+  missingTracks: 1,
+  missingDurationSec: 0,
+  reason: 'insufficient_tracks',
+};
+
+function makeProposal(overrides: Partial<ProposedTrack> = {}): ProposedTrack {
+  return {
+    artist: 'Phoenix',
+    title: '1901',
+    reason: 'Bright indie synth energy matching the playlist mood.',
+    ...overrides,
+  };
+}
+
+function makeResolvedTrack(overrides: Partial<ResolvedCatalogTrack> = {}): ResolvedCatalogTrack {
+  return {
+    isrc: 'FRZ010900010',
+    deezerTrackId: '1001',
+    title: 'Midnight City',
+    artist: 'M83',
+    album: 'Hurry Up, We Are Dreaming',
+    durationSec: 243,
+    explicit: false,
+    popularityRank: 850000,
+    coverUrl: 'https://cdn-images.dzcdn.net/images/cover/abc/500x500.jpg',
+    previewUrl: 'https://cdnt-preview.dzcdn.net/api/1/1/abc.mp3',
+    previewSource: 'deezer',
+    externalUrl: 'https://www.deezer.com/track/1001',
+    reason: 'Atmospheric synth anthem for night drives.',
+    ...overrides,
+  };
+}
+
+function makeUnresolvedProposal(
+  overrides: Partial<UnresolvedCatalogProposal> = {},
+): UnresolvedCatalogProposal {
+  return {
+    proposal: {
+      artist: 'Ghost Artist',
+      title: 'Phantom Song',
+      reason: 'Fits the dreamy vibe.',
+    },
+    reason: 'not_found',
+    ...overrides,
+  };
+}
+
+function makeState(overrides: Partial<PlaylistGraphStateType> = {}): PlaylistGraphStateType {
+  const validatedTrack = makeResolvedTrack({
+    deezerTrackId: '1',
+    artist: 'M83',
+    title: 'Midnight City',
+    durationSec: 243,
+  });
+
+  return {
+    prompt: 'Three dreamy indie songs without explicit lyrics and no Drake',
+    title: 'Dreamy Indie Night',
+    moodSummary: 'Soft nocturnal synths and clean indie melodies.',
+    constraints: { ...DEFAULT_CONSTRAINTS },
+    pendingProposals: [],
+    proposedTracks: [],
+    resolvedTracks: [validatedTrack],
+    unresolvedProposals: [],
+    attribution: {
+      providers: ['deezer'],
+      deezer: DEEZER_ATTRIBUTION,
+    },
+    validatedTracks: [validatedTrack],
+    rejectedTracks: [],
+    gapReport: { ...DEFAULT_GAP_REPORT },
+    retryCount: 0,
+    metrics: {
+      llmCalls: 1,
+      fallbackUsedCount: 0,
+      startedAtMs: 1_700_000_000_000,
+    },
+    finalPlaylist: null,
+    ...overrides,
+  };
+}
+
+interface FakeLlmProviderHarness {
+  provider: LlmProvider;
+  requests: LlmStructuredRequest<unknown>[];
+  generateStructured: ReturnType<typeof vi.fn<(request: LlmStructuredRequest<unknown>) => void>>;
+}
+
+function createFakeLlmProvider(options: {
+  rawResponse?: unknown;
+  error?: Error;
+}): FakeLlmProviderHarness {
+  const requests: LlmStructuredRequest<unknown>[] = [];
+  const generateStructured = vi.fn<(request: LlmStructuredRequest<unknown>) => void>((request) => {
+    requests.push(request);
+  });
+
+  const provider: LlmProvider = {
+    generateStructured<T>(request: LlmStructuredRequest<T>): Promise<T> {
+      generateStructured(request);
+      if (options.error !== undefined) {
+        return Promise.reject(options.error);
+      }
+      const parsed = request.parse
+        ? request.parse(options.rawResponse)
+        : request.schema.parse(options.rawResponse);
+      return Promise.resolve(parsed);
+    },
+  };
+
+  return {
+    provider,
+    requests,
+    generateStructured,
+  };
+}
+
+async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error('Expected promise to reject');
+}
+
+describe('fill-gaps.node', () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw new Error('Unexpected real network call in fill-gaps.node.spec.ts');
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('exports and types', () => {
+    it('CA-2: exports FILL_GAPS_NODE_NAME and matches the LangGraph node contract types', () => {
+      expect(FILL_GAPS_NODE_NAME).toBe('fill_gaps');
+
+      expectTypeOf<FillGapsNodeOptions>().toEqualTypeOf<{
+        temperature?: number;
+        timeoutMs?: number;
+      }>();
+
+      expectTypeOf<FillGapsNodeFn>().toEqualTypeOf<
+        (
+          state: PlaylistGraphStateType,
+          config?: LangGraphRunnableConfig,
+        ) => Promise<PlaylistGraphUpdateType>
+      >();
+
+      const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [makeProposal()] } });
+      const node = createFillGapsNode(fake.provider);
+      expectTypeOf(node).toEqualTypeOf<FillGapsNodeFn>();
+    });
+  });
+
+  describe('CA-2: filterNewFillGapsProposals', () => {
+    it('CA-2: removes internal duplicates and matches already present across proposed, resolved, rejected, and unresolved lists', () => {
+      const state = {
+        proposedTracks: [makeProposal({ artist: 'Soda Stereo', title: 'De Música Ligera' })],
+        resolvedTracks: [
+          makeResolvedTrack({
+            deezerTrackId: '10',
+            artist: 'Tame Impala',
+            title: 'Let It Happen',
+          }),
+        ],
+        rejectedTracks: [
+          makeResolvedTrack({
+            deezerTrackId: '11',
+            artist: 'Childish Gambino',
+            title: 'Redbone',
+            explicit: true,
+          }),
+        ],
+        unresolvedProposals: [
+          makeUnresolvedProposal({
+            proposal: { artist: 'Café Tacvba', title: 'Eres', reason: 'Missing in catalog' },
+            reason: 'not_found',
+          }),
+        ],
+      };
+
+      const freshFirst = makeProposal({
+        artist: 'Beach House',
+        title: 'Space Song',
+        reason: 'Dreamy replacement track.',
+      });
+      const freshLiveVariant = makeProposal({
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera (En Vivo)',
+        reason: 'Distinct live version kept by variant-aware fallback key.',
+      });
+      const freshSecond = makeProposal({
+        artist: 'Parcels',
+        title: 'Tieduprightnow',
+        reason: 'Groovy clean closer.',
+      });
+
+      const candidates: ProposedTrack[] = [
+        // Duplicados contra proposedTracks (acentos, mayúsculas, edición entre paréntesis)
+        makeProposal({ artist: '  SODA STEREO  ', title: 'De Musica Ligera (Remastered)' }),
+        // Duplicado contra resolvedTracks (paréntesis de edición)
+        makeProposal({ artist: 'tame impala', title: 'Let It Happen (Radio Edit)' }),
+        // Duplicado contra rejectedTracks
+        makeProposal({ artist: 'Childish Gambino', title: 'Redbone' }),
+        // Duplicado contra unresolvedProposals (acentos)
+        makeProposal({ artist: 'Cafe Tacvba', title: 'Eres (2015 Remaster)' }),
+        // Nuevas válidas + duplicado interno de freshFirst
+        freshFirst,
+        makeProposal({
+          artist: 'BEACH HOUSE',
+          title: 'Space Song (Deluxe Edition)',
+          reason: 'Internal duplicate that must be dropped.',
+        }),
+        freshLiveVariant,
+        freshSecond,
+      ];
+
+      const result = filterNewFillGapsProposals(candidates, state);
+
+      expect(result).toEqual([freshFirst, freshLiveVariant, freshSecond]);
+    });
+
+    it('CA-2: falls back to lowercase artist::title comparison when buildTrackFallbackKey returns null', () => {
+      const state = {
+        proposedTracks: [makeProposal({ artist: '!!!', title: '???' })],
+        resolvedTracks: [],
+        rejectedTracks: [],
+        unresolvedProposals: [],
+      };
+      const novel = makeProposal({ artist: 'Air', title: 'Sexy Boy' });
+
+      const result = filterNewFillGapsProposals(
+        [makeProposal({ artist: '  !!!  ', title: '  ???  ' }), novel],
+        state,
+      );
+
+      expect(result).toEqual([novel]);
+    });
+
+    it('CA-2: returns an empty array when candidates are empty or all already attempted', () => {
+      const state = {
+        proposedTracks: [makeProposal({ artist: 'M83', title: 'Midnight City' })],
+        resolvedTracks: [],
+        rejectedTracks: [],
+        unresolvedProposals: [],
+      };
+
+      expect(filterNewFillGapsProposals([], state)).toEqual([]);
+      expect(
+        filterNewFillGapsProposals(
+          [makeProposal({ artist: 'M83', title: 'Midnight City' })],
+          state,
+        ),
+      ).toEqual([]);
+    });
+  });
+
+  describe('CA-2: successful structured call and state update', () => {
+    it('CA-2: calls generateStructured once with exact prompt, schema, parser, and default temperature and filters duplicates', async () => {
+      const existing = makeResolvedTrack({
+        deezerTrackId: '1',
+        artist: 'M83',
+        title: 'Midnight City',
+      });
+      const rejected = makeResolvedTrack({
+        deezerTrackId: '2',
+        artist: 'Drake',
+        title: 'Gods Plan',
+        explicit: true,
+      });
+      const unresolved = makeUnresolvedProposal({
+        proposal: { artist: 'Ghost Band', title: 'Lost Track', reason: 'Not found' },
+        reason: 'not_found',
+      });
+      const state = makeState({
+        proposedTracks: [
+          makeProposal({ artist: 'M83', title: 'Midnight City' }),
+          makeProposal({ artist: 'Drake', title: 'Gods Plan' }),
+          makeProposal({ artist: 'Ghost Band', title: 'Lost Track' }),
+        ],
+        resolvedTracks: [existing, rejected],
+        validatedTracks: [existing],
+        rejectedTracks: [rejected],
+        unresolvedProposals: [unresolved],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 2,
+          missingDurationSec: 0,
+          reason: 'insufficient_tracks',
+        },
+        retryCount: 0,
+      });
+
+      const freshTrackA = makeProposal({ artist: 'Phoenix', title: '1901' });
+      const freshTrackB = makeProposal({ artist: 'Alvvays', title: 'Archie, Marry Me' });
+      const fake = createFakeLlmProvider({
+        rawResponse: {
+          proposedTracks: [
+            makeProposal({ artist: 'M83', title: 'Midnight City' }),
+            freshTrackA,
+            makeProposal({ artist: 'phoenix', title: '1901 (Remastered)' }),
+            freshTrackB,
+          ],
+        },
+      });
+      const node = createFillGapsNode(fake.provider);
+
+      const update = await node(state);
+
+      expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+      const request = fake.requests[0];
+      expect(request).toBeDefined();
+      if (!request) {
+        throw new Error('Expected generateStructured request');
+      }
+
+      const expectedPrompt = buildFillGapsPrompt({
+        ...state,
+        gapReport: state.gapReport ?? DEFAULT_GAP_REPORT,
+      });
+      expect(request.systemPrompt).toBe(expectedPrompt.systemPrompt);
+      expect(request.userPrompt).toBe(expectedPrompt.userPrompt);
+      expect(request.schema).toBe(fillGapsOutputSchema);
+      expect(request.schemaName).toBe(FILL_GAPS_SCHEMA_NAME);
+      expect(request.parse).toBe(parseFillGapsOutput);
+      expect(request.temperature).toBe(FILL_GAPS_DEFAULT_TEMPERATURE);
+      expect('timeoutMs' in request).toBe(false);
+      expect('signal' in request).toBe(false);
+
+      expect(update).toEqual({
+        pendingProposals: [freshTrackA, freshTrackB],
+        proposedTracks: [freshTrackA, freshTrackB],
+        retryCount: 1,
+        metrics: { llmCallsDelta: 1 },
+      });
+      expect(update.pendingProposals).not.toBe(update.proposedTracks);
+    });
+
+    it('CA-2: repairs minor LLM payload defects via parseFillGapsOutput before filtering', async () => {
+      const overlongReason = 'r'.repeat(MAX_TRACK_REASON_LENGTH + 30);
+      const fake = createFakeLlmProvider({
+        rawResponse: {
+          extraField: 'ignored',
+          proposedTracks: [
+            {
+              artist: 'Beach House',
+              title: 'Silver Soul',
+              reason: overlongReason,
+              extraTrackField: true,
+            },
+            {
+              artist: '',
+              title: 'Broken Entry',
+              reason: 'Should be dropped by parser.',
+            },
+          ],
+        },
+      });
+      const node = createFillGapsNode(fake.provider);
+
+      const update = await node(makeState());
+
+      expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+      const pendingProposals = update.pendingProposals;
+      expect(Array.isArray(pendingProposals)).toBe(true);
+      if (!Array.isArray(pendingProposals)) {
+        throw new Error('Expected pendingProposals to be an array');
+      }
+      expect(pendingProposals).toHaveLength(1);
+      expect(pendingProposals[0]?.artist).toBe('Beach House');
+      expect(pendingProposals[0]?.reason).toHaveLength(MAX_TRACK_REASON_LENGTH);
+      expect(update.retryCount).toBe(1);
+      expect(update.metrics).toEqual({ llmCallsDelta: 1 });
+    });
+
+    it('CA-2: emits empty pendingProposals and proposedTracks while incrementing retryCount when LLM only returns duplicates', async () => {
+      const fake = createFakeLlmProvider({
+        rawResponse: {
+          proposedTracks: [
+            makeProposal({ artist: 'M83', title: 'Midnight City' }),
+            makeProposal({ artist: 'm83', title: 'Midnight City (Radio Edit)' }),
+          ],
+        },
+      });
+      const node = createFillGapsNode(fake.provider);
+
+      const update = await node(makeState());
+
+      expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+      expect(update).toEqual({
+        pendingProposals: [],
+        proposedTracks: [],
+        retryCount: 1,
+        metrics: { llmCallsDelta: 1 },
+      });
+    });
+
+    it('CA-2: forwards explicit temperature, timeoutMs, and config.signal and clamps temperature to [0, 2]', async () => {
+      const controller = new AbortController();
+      const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [makeProposal()] } });
+      const node = createFillGapsNode(fake.provider, {
+        temperature: 0,
+        timeoutMs: 9_000,
+      });
+
+      await node(makeState(), { signal: controller.signal });
+
+      expect(fake.requests).toHaveLength(1);
+      const request = fake.requests[0];
+      expect(request?.temperature).toBe(0);
+      expect(request?.timeoutMs).toBe(9_000);
+      expect(request?.signal).toBe(controller.signal);
+
+      for (const { input, expected } of [
+        { input: -0.5, expected: 0 },
+        { input: 2, expected: 2 },
+        { input: 3.5, expected: 2 },
+        { input: Number.NaN, expected: FILL_GAPS_DEFAULT_TEMPERATURE },
+        { input: Number.POSITIVE_INFINITY, expected: FILL_GAPS_DEFAULT_TEMPERATURE },
+        { input: Number.NEGATIVE_INFINITY, expected: FILL_GAPS_DEFAULT_TEMPERATURE },
+        { input: undefined, expected: FILL_GAPS_DEFAULT_TEMPERATURE },
+      ]) {
+        const harness = createFakeLlmProvider({
+          rawResponse: { proposedTracks: [makeProposal()] },
+        });
+        const fillNode = createFillGapsNode(harness.provider, { temperature: input });
+        await fillNode(makeState());
+        expect(harness.requests[0]?.temperature).toBe(expected);
+      }
+    });
+  });
+
+  describe('CA-4: defense-in-depth guards', () => {
+    it('CA-4: returns empty pendingProposals with zero LLM calls when retryCount >= MAX_LLM_RETRIES', async () => {
+      for (const retryCount of [MAX_LLM_RETRIES, MAX_LLM_RETRIES + 1]) {
+        const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [makeProposal()] } });
+        const node = createFillGapsNode(fake.provider);
+
+        const update = await node(makeState({ retryCount }));
+
+        expect(fake.generateStructured).not.toHaveBeenCalled();
+        expect(update).toEqual({ pendingProposals: [] });
+      }
+    });
+
+    it('CA-4: returns empty pendingProposals with zero LLM calls when gapReport is null or already satisfied', async () => {
+      for (const gapReport of [
+        null,
+        { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
+      ] as const) {
+        const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [makeProposal()] } });
+        const node = createFillGapsNode(fake.provider);
+
+        const update = await node(makeState({ gapReport }));
+
+        expect(fake.generateStructured).not.toHaveBeenCalled();
+        expect(update).toEqual({ pendingProposals: [] });
+      }
+    });
+  });
+
+  describe('CA-5: graceful degradation and strict error propagation', () => {
+    it.each([
+      {
+        label: 'LLM_QUOTA_EXCEEDED (429)',
+        error: new DomainException(
+          'LLM_QUOTA_EXCEEDED',
+          'LLM quota exceeded',
+          HttpStatus.TOO_MANY_REQUESTS,
+          { retryAfterSec: 30 },
+        ),
+      },
+      {
+        label: 'LLM_UNAVAILABLE (503)',
+        error: new DomainException(
+          'LLM_UNAVAILABLE',
+          'LLM unavailable',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+      },
+      {
+        label: 'LLM_UNAVAILABLE (504)',
+        error: new DomainException(
+          'LLM_UNAVAILABLE',
+          'LLM request timed out',
+          HttpStatus.GATEWAY_TIMEOUT,
+        ),
+      },
+      {
+        label: 'LLM_UNAVAILABLE (503 invalid structured output)',
+        error: new DomainException(
+          'LLM_UNAVAILABLE',
+          'LLM returned invalid structured output',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+      },
+      {
+        label: 'AgentSchemaError',
+        error: new AgentSchemaError('FillGapsOutput', [
+          { path: 'proposedTracks', message: 'Required', code: 'invalid_type' },
+        ]),
+      },
+    ])(
+      'CA-5: degrades gracefully on $label when validatedTracks has tracks from pass 1 and signal is not aborted',
+      async ({ error }) => {
+        const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const controller = new AbortController();
+        const fake = createFakeLlmProvider({ error });
+        const node = createFillGapsNode(fake.provider);
+
+        const update = await node(makeState(), { signal: controller.signal });
+
+        expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(update).toEqual({
+          pendingProposals: [],
+          retryCount: 1,
+          metrics: { llmCallsDelta: 1 },
+        });
+      },
+    );
+
+    it('CA-5: propagates LLM_QUOTA_EXCEEDED, LLM_UNAVAILABLE, and AgentSchemaError unchanged when validatedTracks is empty', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const errors = [
+        new DomainException(
+          'LLM_QUOTA_EXCEEDED',
+          'LLM quota exceeded',
+          HttpStatus.TOO_MANY_REQUESTS,
+        ),
+        new DomainException('LLM_UNAVAILABLE', 'LLM request timed out', HttpStatus.GATEWAY_TIMEOUT),
+        new DomainException(
+          'LLM_UNAVAILABLE',
+          'LLM returned invalid structured output',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+        new AgentSchemaError('FillGapsOutput', [
+          { path: 'proposedTracks', message: 'Required', code: 'invalid_type' },
+        ]),
+      ];
+
+      for (const providerError of errors) {
+        const fake = createFakeLlmProvider({ error: providerError });
+        const node = createFillGapsNode(fake.provider);
+
+        const caught = await captureRejection(
+          node(makeState({ validatedTracks: [], resolvedTracks: [] })),
+        );
+
+        expect(caught).toBe(providerError);
+        expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+      }
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it('CA-5: propagates errors unchanged when config.signal is already aborted even if validatedTracks is non-empty', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const controller = new AbortController();
+      controller.abort();
+
+      const abortError = new DOMException('Request aborted', 'AbortError');
+      const quotaError = new DomainException(
+        'LLM_QUOTA_EXCEEDED',
+        'LLM quota exceeded',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+      const unavailableError = new DomainException(
+        'LLM_UNAVAILABLE',
+        'LLM unavailable',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+      const invalidOutputError = new DomainException(
+        'LLM_UNAVAILABLE',
+        'LLM returned invalid structured output',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+      const schemaError = new AgentSchemaError('FillGapsOutput', [
+        { path: 'proposedTracks', message: 'Required', code: 'invalid_type' },
+      ]);
+
+      for (const providerError of [
+        quotaError,
+        unavailableError,
+        invalidOutputError,
+        schemaError,
+        abortError,
+      ]) {
+        const fake = createFakeLlmProvider({ error: providerError });
+        const node = createFillGapsNode(fake.provider);
+
+        const caught = await captureRejection(node(makeState(), { signal: controller.signal }));
+
+        expect(caught).toBe(providerError);
+        expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+      }
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it('CA-5: propagates non-recoverable DomainException and unexpected errors unchanged even when validatedTracks is non-empty', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const errors = [
+        new DomainException(
+          'CATALOG_UNAVAILABLE',
+          'Catalog unavailable',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+        new Error('Unexpected failure'),
+      ];
+
+      for (const providerError of errors) {
+        const fake = createFakeLlmProvider({ error: providerError });
+        const node = createFillGapsNode(fake.provider);
+
+        const caught = await captureRejection(node(makeState()));
+
+        expect(caught).toBe(providerError);
+        expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+      }
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+});

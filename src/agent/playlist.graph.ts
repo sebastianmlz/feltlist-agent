@@ -3,6 +3,11 @@ import { END, START, StateGraph } from '@langchain/langgraph';
 import { CatalogService } from '@/catalog';
 import { LLM_PROVIDER_TOKEN, type LlmProvider } from './llm.types';
 import {
+  FILL_GAPS_NODE_NAME,
+  createFillGapsNode,
+  type FillGapsNodeOptions,
+} from './nodes/fill-gaps.node';
+import {
   PLAN_AND_PROPOSE_NODE_NAME,
   createPlanAndProposeNode,
   type PlanAndProposeNodeOptions,
@@ -18,6 +23,7 @@ import {
   createValidateAndFitNode,
   type ValidateAndFitNodeOptions,
 } from './nodes/validate-and-fit.node';
+import { MAX_LLM_RETRIES } from './schemas';
 import {
   PlaylistGraphState,
   type PlaylistGraphStateType,
@@ -25,6 +31,8 @@ import {
 } from './state';
 
 export const PLAYLIST_GRAPH_OPTIONS_TOKEN = Symbol('PLAYLIST_GRAPH_OPTIONS_TOKEN');
+
+export type PostValidationRoute = typeof FILL_GAPS_NODE_NAME | typeof END;
 
 export interface PlaylistGraphDeps {
   llmProvider: LlmProvider;
@@ -35,6 +43,7 @@ export interface PlaylistGraphOptions {
   planAndPropose?: PlanAndProposeNodeOptions;
   resolveCatalog?: ResolveCatalogNodeOptions;
   validateAndFit?: ValidateAndFitNodeOptions;
+  fillGaps?: FillGapsNodeOptions;
   now?: () => number;
 }
 
@@ -47,6 +56,19 @@ export interface CompiledPlaylistGraph {
     input: PlaylistGraphUpdateType,
     options?: PlaylistGraphRunOptions,
   ): Promise<PlaylistGraphStateType>;
+}
+
+export function routeAfterValidateAndFit(
+  state: Pick<PlaylistGraphStateType, 'gapReport' | 'retryCount'>,
+): PostValidationRoute {
+  if (
+    state.gapReport !== null &&
+    !state.gapReport.satisfied &&
+    state.retryCount < MAX_LLM_RETRIES
+  ) {
+    return FILL_GAPS_NODE_NAME;
+  }
+  return END;
 }
 
 export function compilePlaylistGraph(
@@ -67,10 +89,15 @@ export function compilePlaylistGraph(
       createResolveCatalogNode(deps.catalogResolver, options?.resolveCatalog),
     )
     .addNode(VALIDATE_AND_FIT_NODE_NAME, createValidateAndFitNode(options?.validateAndFit))
+    .addNode(FILL_GAPS_NODE_NAME, createFillGapsNode(deps.llmProvider, options?.fillGaps))
     .addEdge(START, PLAN_AND_PROPOSE_NODE_NAME)
     .addEdge(PLAN_AND_PROPOSE_NODE_NAME, RESOLVE_CATALOG_NODE_NAME)
     .addEdge(RESOLVE_CATALOG_NODE_NAME, VALIDATE_AND_FIT_NODE_NAME)
-    .addEdge(VALIDATE_AND_FIT_NODE_NAME, END)
+    .addConditionalEdges(VALIDATE_AND_FIT_NODE_NAME, routeAfterValidateAndFit, [
+      FILL_GAPS_NODE_NAME,
+      END,
+    ])
+    .addEdge(FILL_GAPS_NODE_NAME, RESOLVE_CATALOG_NODE_NAME)
     .compile();
 }
 
