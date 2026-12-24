@@ -898,6 +898,56 @@ describe('duration-popularity-fit', () => {
         reason: 'insufficient_tracks',
       });
     });
+
+    it('CA-5: passes through all tracks in combined mode when eligibleTracks.length equals targetTrackCount', () => {
+      const exactPool = createPoolFromSpecs([
+        { durationSec: 180, popularityRank: 900_000 },
+        { durationSec: 210, popularityRank: 200_000 },
+        { durationSec: 240, popularityRank: 600_000 },
+      ]);
+
+      const result = selectTracksByDurationAndPopularity(
+        exactPool,
+        createConstraints({
+          targetTrackCount: 3,
+          targetDurationSec: 1800,
+          popularityBalance: 'hits',
+        }),
+      );
+
+      expect(result.selectedTracks).toEqual(exactPool);
+      expect(result.selectedTracks).not.toBe(exactPool);
+      expect(result.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect('reason' in result.gapReport).toBe(false);
+    });
+
+    it('CA-5: passes through all tracks without trimming in default 10-15 mode when count is in range', () => {
+      const inRangePool = Array.from({ length: 12 }, (_, index) =>
+        createTrack(index, {
+          durationSec: 210,
+          popularityRank: 100_000 + index * 70_000,
+        }),
+      );
+
+      const result = selectTracksByDurationAndPopularity(
+        inRangePool,
+        createConstraints({ popularityBalance: 'discovery' }),
+      );
+
+      expect(result.selectedTracks).toEqual(inRangePool);
+      expect(result.selectedTracks).not.toBe(inRangePool);
+      expect(result.selectedTracks).toHaveLength(12);
+      expect(result.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect('reason' in result.gapReport).toBe(false);
+    });
   });
 
   describe('CA-3 & CA-5: defensive sanitization of non-positive or NaN values', () => {
@@ -938,6 +988,55 @@ describe('duration-popularity-fit', () => {
         totalDurationSec: 0,
         withinTolerance: false,
         missingDurationSec: 0,
+      });
+    });
+
+    it('CA-1: omits tracks sanitized to zero duration in duration-only DP while keeping all-zero pool as insufficient_duration', () => {
+      const mixedPool = createPoolFromSpecs([
+        { durationSec: 0, popularityRank: 950_000 },
+        { durationSec: -30, popularityRank: 900_000 },
+        { durationSec: 300, popularityRank: 400_000 },
+        { durationSec: 300, popularityRank: 350_000 },
+      ]);
+
+      const mixedFit = fitTracksToDurationAndPopularity(mixedPool, 600, 'hits');
+      expect(mixedFit).toEqual({
+        selectedTracks: [mixedPool[2], mixedPool[3]],
+        totalDurationSec: 600,
+        withinTolerance: true,
+        missingDurationSec: 0,
+      });
+
+      const mixedSelection = selectTracksByDurationAndPopularity(
+        mixedPool,
+        createConstraints({ targetDurationSec: 600, popularityBalance: 'hits' }),
+      );
+      expect(mixedSelection).toEqual({
+        selectedTracks: [mixedPool[2], mixedPool[3]],
+        gapReport: {
+          satisfied: true,
+          missingTracks: 0,
+          missingDurationSec: 0,
+        },
+      });
+      expect('reason' in mixedSelection.gapReport).toBe(false);
+
+      const allZeroPool = createPoolFromSpecs([
+        { durationSec: 0, popularityRank: 500_000 },
+        { durationSec: 0, popularityRank: 450_000 },
+      ]);
+      const allZeroSelection = selectTracksByDurationAndPopularity(
+        allZeroPool,
+        createConstraints({ targetDurationSec: 600, popularityBalance: 'balanced' }),
+      );
+      expect(allZeroSelection).toEqual({
+        selectedTracks: [...allZeroPool],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 0,
+          missingDurationSec: 600,
+          reason: 'insufficient_duration',
+        },
       });
     });
   });

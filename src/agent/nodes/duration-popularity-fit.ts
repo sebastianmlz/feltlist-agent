@@ -143,6 +143,7 @@ function chooseSubset(
   // Sin cantidad fija basta una fila. Con cantidad fija, cada fila representa un tamaño.
   for (let i = tracks.length - 1; i >= 0; i--) {
     const duration = durations[i] ?? 0;
+    if (!count && duration === 0) continue;
     const score = duration * (weights[i] ?? 1);
     const bit = 1n << BigInt(i);
     const minCount = count ? Math.max(1, count - i) : 0;
@@ -152,7 +153,7 @@ function chooseSubset(
       if (!source || !destination) continue;
       for (let s = source.length - 1; s >= 0; s--) {
         const prior = source[s];
-        if (!prior || (!count && !duration && !prior.mask)) continue;
+        if (!prior) continue;
         const total = prior.total + duration;
         // Superado el límite solo importa el menor exceso por tamaño: nada puede restar tiempo.
         const bucket = total > bounds.maxDurationSec ? overflow : Math.ceil(total / step);
@@ -168,10 +169,7 @@ function chooseSubset(
       }
     }
   }
-  // La suma cero de la DP representa el conjunto vacío, que no se puede devolver.
-  const zero = durations.indexOf(0);
-  let best: Candidate | undefined =
-    !count && zero >= 0 ? { total: 0, score: 0, mask: 1n << BigInt(zero) } : undefined;
+  let best: Candidate | undefined;
   for (const candidate of rows[count ?? 0] ?? []) {
     if (candidate?.mask && (!best || betterFit(candidate, best, bounds))) best = candidate;
   }
