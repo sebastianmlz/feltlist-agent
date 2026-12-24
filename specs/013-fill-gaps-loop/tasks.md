@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Crea los constructores puros del prompt de `fill_gaps` (`calculateFillGapsCandidateCount`, `buildFillGapsSystemPrompt`, `buildFillGapsUserPrompt`, `buildFillGapsPrompt`) con pistas ya seleccionadas, fallidas/rechazadas, déficit exacto (`missingTracks`, `missingDurationSec`, `duration_exceeds_target`), restricciones activas y escape anti-inyección.
 
-- [ ] **T2 — Nodo `fill_gaps` con filtrado de duplicados y degradación graciosa**
+- [x] **T2 — Nodo `fill_gaps` con filtrado de duplicados y degradación graciosa**
   - `cubre:` CA-2, CA-4, CA-5
   - `archivos:` `src/agent/nodes/fill-gaps.node.ts`, `src/agent/nodes/fill-gaps.node.spec.ts`
   - `complejidad:` media

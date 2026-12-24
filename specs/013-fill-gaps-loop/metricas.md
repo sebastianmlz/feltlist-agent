@@ -5,7 +5,7 @@
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
 | T1 | Astra medium | 0 | ninguno | Aprobado en intento 1 |
-| T2 | Astra medium | 0 | ninguno | |
+| T2 | Astra medium | 0 | ninguno | Aprobado en intento 1 |
 | T3 | Astra medium | 0 | ninguno | |
 
 ## Auditorías
@@ -19,3 +19,4 @@
 
 | Tarea | Observación | ¿Se tomó? |
 | --- | --- | :-: |
+| T2 | `proposalKey` está repetida en `fill-gaps.node.ts`, `fill-gaps.prompt.ts` y `resolve-catalog.node.ts`. | pendiente |
