@@ -1174,9 +1174,7 @@ describe('playlist.graph', () => {
       const llm = createFakeLlm((request) => {
         if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
           return Promise.resolve<FillGapsOutput>({
-            proposedTracks: [
-              createProposal({ artist: '  artist one ', title: 'track one' }),
-            ],
+            proposedTracks: [createProposal({ artist: '  artist one ', title: 'track one' })],
           });
         }
         return Promise.resolve<PlanAndProposeOutput>({

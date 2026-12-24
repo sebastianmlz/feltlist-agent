@@ -61,7 +61,11 @@ export interface CompiledPlaylistGraph {
 export function routeAfterValidateAndFit(
   state: Pick<PlaylistGraphStateType, 'gapReport' | 'retryCount'>,
 ): PostValidationRoute {
-  if (state.gapReport !== null && !state.gapReport.satisfied && state.retryCount < MAX_LLM_RETRIES) {
+  if (
+    state.gapReport !== null &&
+    !state.gapReport.satisfied &&
+    state.retryCount < MAX_LLM_RETRIES
+  ) {
     return FILL_GAPS_NODE_NAME;
   }
   return END;
