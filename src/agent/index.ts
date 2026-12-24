@@ -8,3 +8,5 @@ export * from './nodes/plan-and-propose.node';
 export * from './nodes/resolve-catalog.node';
 export * from './nodes/duration-popularity-fit';
 export * from './nodes/validate-and-fit.node';
+export * from './playlist.graph';
+export * from './agent.module';

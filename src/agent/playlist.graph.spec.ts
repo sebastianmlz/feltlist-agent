@@ -1,0 +1,1035 @@
+import { HttpStatus } from '@nestjs/common';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import {
+  DEEZER_ATTRIBUTION,
+  ITUNES_ATTRIBUTION,
+  type CatalogResolutionResult,
+  type CatalogResolveOptions,
+  type CatalogTrackProposal,
+  type ResolvedCatalogTrack,
+  type UnresolvedCatalogProposal,
+} from '@/catalog';
+import { DomainException } from '@/common/errors';
+import { LLM_PROVIDER_TOKEN, type LlmProvider, type LlmStructuredRequest } from './llm.types';
+import type { PlanAndProposeOutput, ProposedTrack } from './schemas';
+import type { CatalogResolver } from './nodes/resolve-catalog.node';
+import type { TrackSelectorFn } from './nodes/validate-and-fit.node';
+import type { PlaylistGraphStateType, PlaylistGraphUpdateType } from './state';
+import {
+  PLAYLIST_GRAPH_OPTIONS_TOKEN,
+  PlaylistGraphRunner,
+  compilePlaylistGraph,
+  type CompiledPlaylistGraph,
+  type PlaylistGraphDeps,
+  type PlaylistGraphOptions,
+  type PlaylistGraphRunOptions,
+} from './playlist.graph';
+
+const FIXED_NOW_MS = 1_700_000_000_000;
+
+function createProposal(overrides: Partial<ProposedTrack> = {}): ProposedTrack {
+  return {
+    artist: 'Daft Punk',
+    title: 'Instant Crush',
+    reason: 'Nostalgic synth-pop pulse matching the reflective mood.',
+    ...overrides,
+  };
+}
+
+function createTrack(overrides: Partial<ResolvedCatalogTrack> = {}): ResolvedCatalogTrack {
+  return {
+    isrc: 'GBDUW1300024',
+    deezerTrackId: '67238735',
+    title: 'Instant Crush',
+    artist: 'Daft Punk',
+    album: 'Random Access Memories',
+    durationSec: 337,
+    explicit: false,
+    popularityRank: 850_000,
+    coverUrl: 'https://e-cdns-images.dzcdn.net/images/cover/instant-crush/500x500.jpg',
+    previewUrl: 'https://cdns-preview-d.dzcdn.net/stream/c-instant-crush.mp3',
+    previewSource: 'deezer',
+    externalUrl: 'https://www.deezer.com/track/67238735',
+    reason: 'Nostalgic synth-pop pulse matching the reflective mood.',
+    ...overrides,
+  };
+}
+
+function createResolutionResult(
+  overrides: Partial<CatalogResolutionResult> = {},
+): CatalogResolutionResult {
+  const tracks = overrides.tracks ?? [];
+  const unresolved = overrides.unresolved ?? [];
+  const fallbackUsedCount =
+    overrides.stats?.fallbackUsedCount ??
+    tracks.filter((track) => track.previewSource === 'itunes').length;
+  const missingPreviewCount =
+    overrides.stats?.missingPreviewCount ?? tracks.filter((track) => !track.previewUrl).length;
+
+  return {
+    tracks,
+    unresolved,
+    stats: overrides.stats ?? {
+      proposedCount: tracks.length + unresolved.length,
+      resolvedCount: tracks.length,
+      fallbackUsedCount,
+      missingPreviewCount,
+    },
+    attribution: overrides.attribution ?? {
+      deezer: DEEZER_ATTRIBUTION,
+      providers: fallbackUsedCount > 0 ? ['deezer', 'itunes'] : tracks.length > 0 ? ['deezer'] : [],
+      ...(fallbackUsedCount > 0 ? { itunes: ITUNES_ATTRIBUTION } : {}),
+    },
+  };
+}
+
+interface FakeLlmHarness {
+  provider: LlmProvider;
+  generateStructured: ReturnType<
+    typeof vi.fn<(request: LlmStructuredRequest<unknown>) => Promise<unknown>>
+  >;
+}
+
+function createFakeLlm(
+  implementation: (request: LlmStructuredRequest<unknown>) => Promise<unknown>,
+): FakeLlmHarness {
+  const generateStructured = vi.fn(implementation);
+  return {
+    provider: {
+      generateStructured: async <T>(request: LlmStructuredRequest<T>): Promise<T> => {
+        const result = await generateStructured(request);
+        return (request.parse ? request.parse(result) : result) as T;
+      },
+    },
+    generateStructured,
+  };
+}
+
+interface FakeCatalogHarness {
+  resolver: CatalogResolver;
+  resolveBatch: ReturnType<
+    typeof vi.fn<
+      (
+        proposals: readonly CatalogTrackProposal[],
+        options?: CatalogResolveOptions,
+      ) => Promise<CatalogResolutionResult>
+    >
+  >;
+}
+
+function createFakeCatalog(
+  implementation: (
+    proposals: readonly CatalogTrackProposal[],
+    options?: CatalogResolveOptions,
+  ) => Promise<CatalogResolutionResult>,
+): FakeCatalogHarness {
+  const resolveBatch = vi.fn(implementation);
+  return {
+    resolver: { resolveBatch },
+    resolveBatch,
+  };
+}
+
+async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error('Expected promise to reject');
+}
+
+function createAbortError(): Error {
+  const error = new Error('The operation was aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+describe('playlist.graph', () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.reject(new Error('Real network calls are forbidden in playlist.graph.spec.ts')),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('CA-1 & CA-4: exports, type contracts, and lazy compilation', () => {
+    it('CA-4: exports PLAYLIST_GRAPH_OPTIONS_TOKEN and matches public type contracts', () => {
+      expect(typeof PLAYLIST_GRAPH_OPTIONS_TOKEN).toBe('symbol');
+      expect(PLAYLIST_GRAPH_OPTIONS_TOKEN).not.toBe(LLM_PROVIDER_TOKEN);
+
+      expectTypeOf<PlaylistGraphDeps>().toEqualTypeOf<{
+        llmProvider: LlmProvider;
+        catalogResolver: CatalogResolver;
+      }>();
+      expectTypeOf<PlaylistGraphRunOptions>().toEqualTypeOf<{
+        signal?: AbortSignal;
+      }>();
+      expectTypeOf<CompiledPlaylistGraph>().toEqualTypeOf<{
+        invoke(
+          input: PlaylistGraphUpdateType,
+          options?: PlaylistGraphRunOptions,
+        ): Promise<PlaylistGraphStateType>;
+      }>();
+      expectTypeOf(compilePlaylistGraph).returns.toEqualTypeOf<CompiledPlaylistGraph>();
+      expectTypeOf<PlaylistGraphOptions>().toExtend<{
+        now?: () => number;
+      }>();
+
+      const llm = createFakeLlm(() => Promise.reject(new Error('unused')));
+      const catalog = createFakeCatalog(() => Promise.reject(new Error('unused')));
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver);
+      expectTypeOf(runner.run).toEqualTypeOf<
+        (prompt: string, options?: PlaylistGraphRunOptions) => Promise<PlaylistGraphStateType>
+      >();
+    });
+
+    it('CA-1: compiles and constructs runner lazily without calling LLM or catalog', () => {
+      const llm = createFakeLlm(() => Promise.reject(new Error('must not be called')));
+      const catalog = createFakeCatalog(() => Promise.reject(new Error('must not be called')));
+
+      const compiled = compilePlaylistGraph({
+        llmProvider: llm.provider,
+        catalogResolver: catalog.resolver,
+      });
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver);
+
+      expect(typeof compiled.invoke).toBe('function');
+      expect(typeof runner.run).toBe('function');
+      expect(llm.generateStructured).not.toHaveBeenCalled();
+      expect(catalog.resolveBatch).not.toHaveBeenCalled();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CA-1 & CA-2: linear graph execution and full state preservation', () => {
+    it('CA-1: executes plan_and_propose -> resolve_catalog -> validate_and_fit in order and CA-2: preserves state in count mode with partial failures and iTunes fallback', async () => {
+      const callOrder: string[] = [];
+
+      const tameProposal = createProposal({
+        artist: 'Tame Impala',
+        title: 'Let It Happen',
+        reason: 'Hypnotic psychedelic pulse for late-night drives.',
+      });
+      const sodaProposal = createProposal({
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        reason: 'Iconic rock groove with clean lyrics.',
+      });
+      const sodaDuplicate = createProposal({
+        artist: '  soda stereo  ',
+        title: 'De Musica Ligera',
+        reason: 'Duplicate proposal that should be deduplicated before catalog.',
+      });
+      const kendrickProposal = createProposal({
+        artist: 'Kendrick Lamar',
+        title: 'HUMBLE.',
+        reason: 'High-energy hip-hop track to test explicit filtering.',
+      });
+      const drakeCollabProposal = createProposal({
+        artist: 'Future & Drake',
+        title: 'Wait For U',
+        reason: 'Collaboration that must be rejected by excludedArtists.',
+      });
+      const notFoundProposal = createProposal({
+        artist: 'Unknown Band',
+        title: 'Midnight Ghost',
+        reason: 'Nonexistent track producing not_found.',
+      });
+      const noMatchProposal = createProposal({
+        artist: 'Soda Stereo',
+        title: 'Música Ligera Fake Cover',
+        reason: 'Unmatched cover producing no_match.',
+      });
+      const deezerErrorProposal = createProposal({
+        artist: 'Khruangbin',
+        title: 'Time (You and I)',
+        reason: 'Transient Deezer failure producing deezer_error.',
+      });
+
+      const planOutput: PlanAndProposeOutput = {
+        title: 'Nocturnal Clean Gems',
+        moodSummary: 'Late-night grooves with zero explicit lyrics and no Drake.',
+        constraints: {
+          targetTrackCount: 3,
+          allowExplicit: false,
+          popularityBalance: 'balanced',
+          moodTags: ['nocturnal', 'clean'],
+          excludedArtists: ['Drake'],
+        },
+        proposedTracks: [
+          tameProposal,
+          sodaProposal,
+          sodaDuplicate,
+          kendrickProposal,
+          drakeCollabProposal,
+          notFoundProposal,
+          noMatchProposal,
+          deezerErrorProposal,
+        ],
+      };
+
+      const tameTrack = createTrack({
+        isrc: 'AUUM71500342',
+        deezerTrackId: '104215938',
+        artist: 'Tame Impala',
+        title: 'Let It Happen',
+        durationSec: 467,
+        explicit: false,
+        previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/let-it-happen.m4a',
+        previewSource: 'itunes',
+        reason: undefined,
+      });
+      const sodaTrack = createTrack({
+        isrc: 'ARBB09000012',
+        deezerTrackId: '7194652',
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        durationSec: 212,
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+        reason: sodaProposal.reason,
+      });
+      const kendrickTrack = createTrack({
+        isrc: 'USUM71703085',
+        deezerTrackId: '350171281',
+        artist: 'Kendrick Lamar',
+        title: 'HUMBLE.',
+        durationSec: 177,
+        explicit: true,
+        reason: kendrickProposal.reason,
+      });
+      const drakeCollabTrack = createTrack({
+        isrc: 'USSM12203901',
+        deezerTrackId: '1732920147',
+        artist: 'Future & Drake',
+        title: 'Wait For U',
+        durationSec: 189,
+        explicit: false,
+        reason: drakeCollabProposal.reason,
+      });
+
+      const unresolved: UnresolvedCatalogProposal[] = [
+        { proposal: notFoundProposal, reason: 'not_found' },
+        { proposal: noMatchProposal, reason: 'no_match' },
+        { proposal: deezerErrorProposal, reason: 'deezer_error' },
+      ];
+
+      const llm = createFakeLlm(() => {
+        callOrder.push('llm');
+        return Promise.resolve(planOutput);
+      });
+      const catalog = createFakeCatalog(() => {
+        callOrder.push('catalog');
+        return Promise.resolve(
+          createResolutionResult({
+            tracks: [tameTrack, sodaTrack, kendrickTrack, drakeCollabTrack],
+            unresolved,
+            stats: {
+              proposedCount: 7,
+              resolvedCount: 4,
+              fallbackUsedCount: 1,
+              missingPreviewCount: 1,
+            },
+            attribution: {
+              providers: ['deezer', 'itunes'],
+              deezer: DEEZER_ATTRIBUTION,
+              itunes: ITUNES_ATTRIBUTION,
+            },
+          }),
+        );
+      });
+
+      const prompt = '3 canciones nocturnas sin letras explícitas ni Drake';
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+
+      const finalState = await runner.run(prompt);
+
+      expect(callOrder).toEqual(['llm', 'catalog']);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+
+      const expectedDedupedProposals = [
+        tameProposal,
+        sodaProposal,
+        kendrickProposal,
+        drakeCollabProposal,
+        notFoundProposal,
+        noMatchProposal,
+        deezerErrorProposal,
+      ];
+      expect(catalog.resolveBatch).toHaveBeenCalledWith(expectedDedupedProposals, {
+        allowExplicit: false,
+      });
+
+      const expectedTameWithReason: ResolvedCatalogTrack = {
+        ...tameTrack,
+        reason: tameProposal.reason,
+      };
+
+      expect(finalState.prompt).toBe(prompt);
+      expect(finalState.title).toBe(planOutput.title);
+      expect(finalState.moodSummary).toBe(planOutput.moodSummary);
+      expect(finalState.constraints).toEqual(planOutput.constraints);
+      expect(finalState.proposedTracks).toEqual(expectedDedupedProposals);
+      expect(finalState.pendingProposals).toEqual([]);
+      expect(finalState.resolvedTracks).toEqual([
+        expectedTameWithReason,
+        sodaTrack,
+        kendrickTrack,
+        drakeCollabTrack,
+      ]);
+      expect(finalState.unresolvedProposals).toEqual(unresolved);
+      expect(finalState.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(finalState.validatedTracks).toEqual([expectedTameWithReason, sodaTrack]);
+      expect(finalState.rejectedTracks).toEqual([kendrickTrack, drakeCollabTrack]);
+      expect(finalState.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 1,
+        missingDurationSec: 0,
+        reason: 'insufficient_tracks',
+      });
+      expect(finalState.retryCount).toBe(0);
+      expect(finalState.finalPlaylist).toBeNull();
+      expect(finalState.metrics).toEqual({
+        llmCalls: 1,
+        fallbackUsedCount: 1,
+        startedAtMs: FIXED_NOW_MS,
+      });
+    });
+
+    it('CA-1 & CA-2: fits targetDurationSec within ±5% favoring discovery tracks without rejecting surplus eligible tracks', async () => {
+      const discoveryA = createTrack({
+        isrc: 'DISC00000001',
+        deezerTrackId: '101',
+        artist: 'Khruangbin',
+        title: 'Time (You and I)',
+        durationSec: 300,
+        popularityRank: 100,
+        reason: 'Discovery groove 1.',
+      });
+      const discoveryB = createTrack({
+        isrc: 'DISC00000002',
+        deezerTrackId: '102',
+        artist: 'Parcels',
+        title: 'Tieduprightnow',
+        durationSec: 300,
+        popularityRank: 200,
+        reason: 'Discovery groove 2.',
+      });
+      const discoveryC = createTrack({
+        isrc: 'DISC00000003',
+        deezerTrackId: '103',
+        artist: 'Men I Trust',
+        title: 'Show Me How',
+        durationSec: 300,
+        popularityRank: 300,
+        reason: 'Discovery groove 3.',
+      });
+      const hitD = createTrack({
+        isrc: 'HITS00000004',
+        deezerTrackId: '201',
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        durationSec: 300,
+        popularityRank: 850_000,
+        reason: 'Popular hit 1.',
+      });
+      const hitE = createTrack({
+        isrc: 'HITS00000005',
+        deezerTrackId: '202',
+        artist: 'Tame Impala',
+        title: 'The Less I Know The Better',
+        durationSec: 240,
+        popularityRank: 900_000,
+        reason: 'Popular hit 2.',
+      });
+      const hitF = createTrack({
+        isrc: 'HITS00000006',
+        deezerTrackId: '203',
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        durationSec: 210,
+        popularityRank: 950_000,
+        reason: 'Popular hit 3.',
+      });
+
+      const allTracks = [hitD, discoveryA, hitE, discoveryB, hitF, discoveryC];
+      const proposals = allTracks.map((track) => ({
+        artist: track.artist,
+        title: track.title,
+        reason: track.reason ?? 'Fits mood.',
+      }));
+
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Deep Discovery Drive',
+          moodSummary: 'Underrated indie gems totalling around 15 minutes.',
+          constraints: {
+            targetDurationSec: 900,
+            allowExplicit: true,
+            popularityBalance: 'discovery',
+            moodTags: ['indie', 'discovery'],
+          },
+          proposedTracks: proposals,
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(
+          createResolutionResult({
+            tracks: allTracks,
+            stats: {
+              proposedCount: allTracks.length,
+              resolvedCount: allTracks.length,
+              fallbackUsedCount: 0,
+              missingPreviewCount: 0,
+            },
+          }),
+        ),
+      );
+
+      const graph = compilePlaylistGraph(
+        { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+        { now: () => FIXED_NOW_MS },
+      );
+
+      const finalState = await graph.invoke({ prompt: '15 min discovery indie playlist' });
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+      expect(finalState.validatedTracks).toEqual([discoveryA, discoveryB, discoveryC]);
+      const totalDuration = finalState.validatedTracks.reduce(
+        (sum, track) => sum + track.durationSec,
+        0,
+      );
+      expect(totalDuration).toBeGreaterThanOrEqual(855);
+      expect(totalDuration).toBeLessThanOrEqual(945);
+      expect(finalState.rejectedTracks).toEqual([]);
+      expect(finalState.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect(finalState.gapReport?.reason).toBeUndefined();
+      expect(finalState.pendingProposals).toEqual([]);
+      expect(finalState.retryCount).toBe(0);
+      expect(finalState.finalPlaylist).toBeNull();
+      expect(finalState.metrics).toEqual({
+        llmCalls: 1,
+        fallbackUsedCount: 0,
+        startedAtMs: FIXED_NOW_MS,
+      });
+    });
+
+    it('CA-2: handles 100% not_found catalog resolution without throwing and reports no_resolved_tracks', async () => {
+      const missingOne = createProposal({
+        artist: 'Ghost Ensemble',
+        title: 'Invisible Signal',
+        reason: 'Atmospheric instrumental.',
+      });
+      const missingTwo = createProposal({
+        artist: 'Phantom Quartet',
+        title: 'Lost Tape',
+        reason: 'Lo-fi dreamscape.',
+      });
+      const unresolved: UnresolvedCatalogProposal[] = [
+        { proposal: missingOne, reason: 'not_found' },
+        { proposal: missingTwo, reason: 'not_found' },
+      ];
+
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Obscure Ambient',
+          moodSummary: 'Extremely rare ambient tracks.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'discovery',
+            moodTags: ['ambient'],
+          },
+          proposedTracks: [missingOne, missingTwo],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(
+          createResolutionResult({
+            tracks: [],
+            unresolved,
+            stats: {
+              proposedCount: 2,
+              resolvedCount: 0,
+              fallbackUsedCount: 0,
+              missingPreviewCount: 0,
+            },
+            attribution: {
+              providers: [],
+              deezer: DEEZER_ATTRIBUTION,
+            },
+          }),
+        ),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+
+      const finalState = await runner.run('2 obscure ambient tracks');
+
+      expect(finalState.resolvedTracks).toEqual([]);
+      expect(finalState.unresolvedProposals).toEqual(unresolved);
+      expect(finalState.pendingProposals).toEqual([]);
+      expect(finalState.validatedTracks).toEqual([]);
+      expect(finalState.rejectedTracks).toEqual([]);
+      expect(finalState.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 2,
+        missingDurationSec: 0,
+        reason: 'no_resolved_tracks',
+      });
+      expect(finalState.metrics).toEqual({
+        llmCalls: 1,
+        fallbackUsedCount: 0,
+        startedAtMs: FIXED_NOW_MS,
+      });
+    });
+  });
+
+  describe('CA-1 & CA-2: options forwarding, startedAtMs, AbortSignal, and run isolation', () => {
+    it('CA-2: initializes metrics.startedAtMs from runner options.now without letting plan_and_propose overwrite it and forwards node options', async () => {
+      const proposal = createProposal();
+      const resolvedTrack = createTrack();
+      const customSelectTracks = vi.fn<TrackSelectorFn>((eligibleTracks) => ({
+        selectedTracks: [...eligibleTracks],
+        gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
+      }));
+
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Option Check',
+          moodSummary: 'Verifies option forwarding.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'hits',
+            moodTags: ['synth'],
+          },
+          proposedTracks: [proposal],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [resolvedTrack] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => 1_700_000_000_123,
+        planAndPropose: {
+          temperature: 0.4,
+          timeoutMs: 12_000,
+          now: () => 1_700_000_999_999,
+        },
+        resolveCatalog: {
+          resolveOptions: {
+            concurrency: 2,
+          },
+        },
+        validateAndFit: {
+          selectTracks: customSelectTracks,
+        },
+      });
+
+      const finalState = await runner.run('synth hits');
+
+      expect(llm.generateStructured).toHaveBeenCalledWith(
+        expect.objectContaining({
+          temperature: 0.4,
+          timeoutMs: 12_000,
+        }),
+      );
+      expect(catalog.resolveBatch).toHaveBeenCalledWith([proposal], {
+        concurrency: 2,
+        allowExplicit: true,
+      });
+      expect(customSelectTracks).toHaveBeenCalledTimes(1);
+      expect(finalState.metrics.startedAtMs).toBe(1_700_000_000_123);
+    });
+
+    it('CA-1: gives options.planAndPropose.now precedence over options.now when invoking compilePlaylistGraph directly', async () => {
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Precedence Test',
+          moodSummary: 'Checks node now override.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['rock'],
+          },
+          proposedTracks: [createProposal()],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [createTrack()] })),
+      );
+
+      const graph = compilePlaylistGraph(
+        { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+        {
+          now: () => 1_700_000_000_100,
+          planAndPropose: {
+            now: () => 1_700_000_000_200,
+          },
+        },
+      );
+
+      const finalState = await graph.invoke({ prompt: 'rock anthem' });
+      expect(finalState.metrics.startedAtMs).toBe(1_700_000_000_200);
+    });
+
+    it('CA-2: isolates consecutive and concurrent runs on the same PlaylistGraphRunner instance', async () => {
+      let clockTick = 1_700_000_010_000;
+      const now = () => {
+        clockTick += 1_000;
+        return clockTick;
+      };
+
+      const alphaProposal = createProposal({
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        reason: 'Run alpha track.',
+      });
+      const betaProposal = createProposal({
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        reason: 'Run beta track.',
+      });
+      const alphaTrack = createTrack({
+        isrc: 'GBDUW1300024',
+        deezerTrackId: '67238735',
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        previewSource: 'deezer',
+      });
+      const betaTrack = createTrack({
+        isrc: 'ARBB09000012',
+        deezerTrackId: '7194652',
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        previewUrl: 'https://audio-ssl.itunes.apple.com/itunes-assets/musica-ligera.m4a',
+        previewSource: 'itunes',
+      });
+      const betaUnresolvedProposal = createProposal({
+        artist: 'Unknown Beta',
+        title: 'Missing Beta',
+      });
+      const betaUnresolved: UnresolvedCatalogProposal = {
+        proposal: betaUnresolvedProposal,
+        reason: 'not_found',
+      };
+
+      const llm = createFakeLlm((request) => {
+        if (request.userPrompt.includes('alpha')) {
+          return Promise.resolve<PlanAndProposeOutput>({
+            title: 'Alpha Playlist',
+            moodSummary: 'Alpha mood.',
+            constraints: {
+              targetTrackCount: 1,
+              allowExplicit: true,
+              popularityBalance: 'hits',
+              moodTags: ['alpha'],
+            },
+            proposedTracks: [alphaProposal],
+          });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Beta Playlist',
+          moodSummary: 'Beta mood.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'discovery',
+            moodTags: ['beta'],
+          },
+          proposedTracks: [betaProposal, betaUnresolvedProposal],
+        });
+      });
+
+      const catalog = createFakeCatalog(async (proposals) => {
+        const isAlpha = proposals.some((proposal) => proposal.artist === 'Daft Punk');
+        if (isAlpha) {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          return createResolutionResult({
+            tracks: [alphaTrack],
+            unresolved: [],
+            stats: {
+              proposedCount: 1,
+              resolvedCount: 1,
+              fallbackUsedCount: 0,
+              missingPreviewCount: 0,
+            },
+            attribution: {
+              providers: ['deezer'],
+              deezer: DEEZER_ATTRIBUTION,
+            },
+          });
+        }
+        return createResolutionResult({
+          tracks: [betaTrack],
+          unresolved: [betaUnresolved],
+          stats: {
+            proposedCount: 2,
+            resolvedCount: 1,
+            fallbackUsedCount: 1,
+            missingPreviewCount: 0,
+          },
+          attribution: {
+            providers: ['deezer', 'itunes'],
+            deezer: DEEZER_ATTRIBUTION,
+            itunes: ITUNES_ATTRIBUTION,
+          },
+        });
+      });
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, { now });
+
+      const first = await runner.run('alpha first');
+      const second = await runner.run('beta second');
+      const [concurrentAlpha, concurrentBeta] = await Promise.all([
+        runner.run('alpha concurrent'),
+        runner.run('beta concurrent'),
+      ]);
+
+      expect(first.proposedTracks).toEqual([alphaProposal]);
+      expect(first.resolvedTracks).toEqual([alphaTrack]);
+      expect(first.unresolvedProposals).toEqual([]);
+      expect(first.attribution).toEqual({ providers: ['deezer'], deezer: DEEZER_ATTRIBUTION });
+      expect(first.metrics).toEqual({
+        llmCalls: 1,
+        fallbackUsedCount: 0,
+        startedAtMs: 1_700_000_011_000,
+      });
+
+      expect(second.proposedTracks).toEqual([betaProposal, betaUnresolvedProposal]);
+      expect(second.resolvedTracks).toEqual([betaTrack]);
+      expect(second.unresolvedProposals).toEqual([betaUnresolved]);
+      expect(second.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(second.metrics).toEqual({
+        llmCalls: 1,
+        fallbackUsedCount: 1,
+        startedAtMs: 1_700_000_012_000,
+      });
+
+      expect(concurrentAlpha.proposedTracks).toEqual([alphaProposal]);
+      expect(concurrentAlpha.resolvedTracks).toEqual([alphaTrack]);
+      expect(concurrentAlpha.unresolvedProposals).toEqual([]);
+      expect(concurrentAlpha.attribution.providers).toEqual(['deezer']);
+      expect(concurrentAlpha.metrics).toEqual({
+        llmCalls: 1,
+        fallbackUsedCount: 0,
+        startedAtMs: 1_700_000_013_000,
+      });
+
+      expect(concurrentBeta.proposedTracks).toEqual([betaProposal, betaUnresolvedProposal]);
+      expect(concurrentBeta.resolvedTracks).toEqual([betaTrack]);
+      expect(concurrentBeta.unresolvedProposals).toEqual([betaUnresolved]);
+      expect(concurrentBeta.attribution.providers).toEqual(['deezer', 'itunes']);
+      expect(concurrentBeta.metrics).toEqual({
+        llmCalls: 1,
+        fallbackUsedCount: 1,
+        startedAtMs: 1_700_000_014_000,
+      });
+    });
+
+    it('CA-2: forwards options.signal to LangGraph and LlmProvider and aborts an in-flight call', async () => {
+      let capturedSignal: AbortSignal | undefined;
+      let markSignalCaptured: (() => void) | undefined;
+      const signalCaptured = new Promise<void>((resolve) => {
+        markSignalCaptured = resolve;
+      });
+      const controller = new AbortController();
+
+      const llm = createFakeLlm((request) => {
+        capturedSignal = request.signal;
+        markSignalCaptured?.();
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(createAbortError());
+          if (request.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          request.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      });
+      const catalog = createFakeCatalog(() =>
+        Promise.reject(new Error('Catalog must not run after abort')),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver);
+      const pending = runner.run('late night synthwave', { signal: controller.signal });
+
+      await signalCaptured;
+      controller.abort();
+
+      const caught = await captureRejection(pending);
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).name).toBe('AbortError');
+      expect(catalog.resolveBatch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CA-3: transparent propagation of DomainException and unexpected errors', () => {
+    it('CA-3: rejects blank and >1000-character prompts with VALIDATION_ERROR 400 and 0 LLM/catalog calls', async () => {
+      const llm = createFakeLlm(() => Promise.reject(new Error('LLM must not be called')));
+      const catalog = createFakeCatalog(() =>
+        Promise.reject(new Error('Catalog must not be called')),
+      );
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver);
+
+      for (const badPrompt of ['   ', 'a'.repeat(1001)]) {
+        const caught = await captureRejection(runner.run(badPrompt));
+        expect(caught).toBeInstanceOf(DomainException);
+        const domainError = caught as DomainException;
+        expect(domainError.code).toBe('VALIDATION_ERROR');
+        expect(domainError.getStatus()).toBe(HttpStatus.BAD_REQUEST);
+      }
+
+      expect(llm.generateStructured).not.toHaveBeenCalled();
+      expect(catalog.resolveBatch).not.toHaveBeenCalled();
+    });
+
+    it('CA-3: propagates LLM_QUOTA_EXCEEDED 429 with exact same reference and details without calling catalog', async () => {
+      const quotaError = new DomainException(
+        'LLM_QUOTA_EXCEEDED',
+        'LLM quota exceeded',
+        HttpStatus.TOO_MANY_REQUESTS,
+        { retryAfterSec: 45 },
+      );
+      const llm = createFakeLlm(() => Promise.reject(quotaError));
+      const catalog = createFakeCatalog(() =>
+        Promise.reject(new Error('Catalog must not be called')),
+      );
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver);
+
+      const caught = await captureRejection(runner.run('upbeat workout hits'));
+
+      expect(caught).toBe(quotaError);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(catalog.resolveBatch).not.toHaveBeenCalled();
+    });
+
+    it('CA-3: propagates LLM_UNAVAILABLE 504 timeout and 503 service errors with exact same reference', async () => {
+      const timeoutError = new DomainException(
+        'LLM_UNAVAILABLE',
+        'LLM request timed out',
+        HttpStatus.GATEWAY_TIMEOUT,
+      );
+      const invalidOutputError = new DomainException(
+        'LLM_UNAVAILABLE',
+        'LLM returned invalid output',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+
+      for (const expectedError of [timeoutError, invalidOutputError]) {
+        const llm = createFakeLlm(() => Promise.reject(expectedError));
+        const catalog = createFakeCatalog(() =>
+          Promise.reject(new Error('Catalog must not be called')),
+        );
+        const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver);
+
+        const caught = await captureRejection(runner.run('calm piano study'));
+
+        expect(caught).toBe(expectedError);
+        expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+        expect(catalog.resolveBatch).not.toHaveBeenCalled();
+      }
+    });
+
+    it('CA-3: propagates CATALOG_UNAVAILABLE 503 on pass 1 with exact same reference and stops before validate_and_fit', async () => {
+      const catalogError = new DomainException(
+        'CATALOG_UNAVAILABLE',
+        'Music catalog provider (Deezer) is currently unavailable',
+        HttpStatus.SERVICE_UNAVAILABLE,
+        { attemptedCount: 3, failedCount: 3 },
+      );
+      const selectTracksSpy = vi.fn<TrackSelectorFn>(() => ({
+        selectedTracks: [],
+        gapReport: { satisfied: false, missingTracks: 0, missingDurationSec: 0 },
+      }));
+
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Road Trip',
+          moodSummary: 'Classic road trip tracks.',
+          constraints: {
+            targetTrackCount: 3,
+            allowExplicit: true,
+            popularityBalance: 'hits',
+            moodTags: ['roadtrip'],
+          },
+          proposedTracks: [
+            createProposal({ artist: 'Daft Punk', title: 'Instant Crush' }),
+            createProposal({ artist: 'Tame Impala', title: 'Let It Happen' }),
+            createProposal({ artist: 'Soda Stereo', title: 'De Música Ligera' }),
+          ],
+        }),
+      );
+      const catalog = createFakeCatalog(() => Promise.reject(catalogError));
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        validateAndFit: { selectTracks: selectTracksSpy },
+      });
+
+      const caught = await captureRejection(runner.run('classic road trip'));
+
+      expect(caught).toBe(catalogError);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+      expect(selectTracksSpy).not.toHaveBeenCalled();
+    });
+
+    it('CA-3: propagates unexpected non-DomainException Error with exact same reference', async () => {
+      const unexpectedError = new Error('unexpected catalog crash');
+      const selectTracksSpy = vi.fn<TrackSelectorFn>(() => ({
+        selectedTracks: [],
+        gapReport: { satisfied: false, missingTracks: 0, missingDurationSec: 0 },
+      }));
+
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Indie Mix',
+          moodSummary: 'Relaxed indie tracks.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [createProposal()],
+        }),
+      );
+      const catalog = createFakeCatalog(() => Promise.reject(unexpectedError));
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        validateAndFit: { selectTracks: selectTracksSpy },
+      });
+
+      const caught = await captureRejection(runner.run('relaxed indie'));
+
+      expect(caught).toBe(unexpectedError);
+      expect(selectTracksSpy).not.toHaveBeenCalled();
+    });
+  });
+});
