@@ -9,6 +9,7 @@ import {
   buildFillGapsPrompt,
 } from '../prompts/fill-gaps.prompt';
 import {
+  AgentSchemaError,
   MAX_LLM_RETRIES,
   fillGapsOutputSchema,
   parseFillGapsOutput,
@@ -28,6 +29,17 @@ export type FillGapsNodeFn = (
   state: PlaylistGraphStateType,
   config?: LangGraphRunnableConfig,
 ) => Promise<PlaylistGraphUpdateType>;
+
+function getRecoverableErrorReason(error: unknown): string | null {
+  if (error instanceof AgentSchemaError) return error.name;
+  if (
+    error instanceof DomainException &&
+    (error.code === 'LLM_QUOTA_EXCEEDED' || error.code === 'LLM_UNAVAILABLE')
+  ) {
+    return error.code;
+  }
+  return null;
+}
 
 function proposalKey({ artist, title }: Pick<ProposedTrack, 'artist' | 'title'>): string {
   return (
@@ -88,15 +100,11 @@ export function createFillGapsNode(
         ...(signal !== undefined && { signal }),
       });
     } catch (error) {
-      if (
-        signal?.aborted ||
-        state.validatedTracks.length === 0 ||
-        !(error instanceof DomainException) ||
-        (error.code !== 'LLM_QUOTA_EXCEEDED' && error.code !== 'LLM_UNAVAILABLE')
-      ) {
+      const reason = getRecoverableErrorReason(error);
+      if (signal?.aborted || state.validatedTracks.length === 0 || reason === null) {
         throw error;
       }
-      logger.warn(`Retry failed (${error.code}). Keeping tracks from the first pass.`);
+      logger.warn(`Retry failed (${reason}). Keeping tracks from the first pass.`);
       return { ...attempt, pendingProposals: [] };
     }
 

@@ -22,3 +22,9 @@
   - `archivos:` `src/agent/playlist.graph.ts`, `src/agent/index.ts`, `src/agent/playlist.graph.spec.ts`, `src/agent/agent.module.spec.ts`
   - `complejidad:` media
   - Qué cambia y por qué: Exporta `routeAfterValidateAndFit` y `PostValidationRoute`, agrega `fillGaps?: FillGapsNodeOptions`, cablea `fill_gaps` y `addConditionalEdges` (`validate_and_fit → fill_gaps | END`, `fill_gaps → resolve_catalog`), re-exporta los nuevos módulos en `src/agent/index.ts` y actualiza/amplía los tests unitarios del grafo y de integración DI offline para cubrir 0-retry, recuperación en 1 reintento, tope estricto en `retryCount === 1` y degradaciones.
+
+- [x] **T4 — Cierre Gate 2: degradar defensivamente ante `AgentSchemaError` y probar salida inválida en `fill_gaps`**
+  - `cubre:` CA-5
+  - `archivos:` `src/agent/nodes/fill-gaps.node.ts`, `src/agent/nodes/fill-gaps.node.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: (Hallazgo H1 de auditoría de rama) Sin agregar ningún `ERROR_CODE` nuevo, extiende el fallback de degradación graciosa en `fill-gaps.node.ts` para incluir `AgentSchemaError` (de `../schemas`) además de `DomainException` (`LLM_QUOTA_EXCEEDED` / `LLM_UNAVAILABLE`, donde `mapLlmError` ya mapea salidas inválidas) cuando `validatedTracks.length > 0` y `!config?.signal?.aborted`, manteniendo propagación intacta si `validatedTracks.length === 0` o `config?.signal?.aborted === true`. Agrega tests unitarios cubriendo salida inválida tanto vía `DomainException('LLM_UNAVAILABLE', ...)` como vía `AgentSchemaError` (con `validatedTracks` no vacío y vacío).

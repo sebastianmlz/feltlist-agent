@@ -14,6 +14,7 @@ import {
   buildFillGapsPrompt,
 } from '../prompts/fill-gaps.prompt';
 import {
+  AgentSchemaError,
   MAX_LLM_RETRIES,
   MAX_TRACK_REASON_LENGTH,
   fillGapsOutputSchema,
@@ -532,6 +533,20 @@ describe('fill-gaps.node', () => {
           HttpStatus.GATEWAY_TIMEOUT,
         ),
       },
+      {
+        label: 'LLM_UNAVAILABLE (503 invalid structured output)',
+        error: new DomainException(
+          'LLM_UNAVAILABLE',
+          'LLM returned invalid structured output',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+      },
+      {
+        label: 'AgentSchemaError',
+        error: new AgentSchemaError('FillGapsOutput', [
+          { path: 'proposedTracks', message: 'Required', code: 'invalid_type' },
+        ]),
+      },
     ])(
       'CA-5: degrades gracefully on $label when validatedTracks has tracks from pass 1 and signal is not aborted',
       async ({ error }) => {
@@ -552,7 +567,7 @@ describe('fill-gaps.node', () => {
       },
     );
 
-    it('CA-5: propagates LLM_QUOTA_EXCEEDED and LLM_UNAVAILABLE unchanged when validatedTracks is empty', async () => {
+    it('CA-5: propagates LLM_QUOTA_EXCEEDED, LLM_UNAVAILABLE, and AgentSchemaError unchanged when validatedTracks is empty', async () => {
       const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       const errors = [
         new DomainException(
@@ -561,6 +576,14 @@ describe('fill-gaps.node', () => {
           HttpStatus.TOO_MANY_REQUESTS,
         ),
         new DomainException('LLM_UNAVAILABLE', 'LLM request timed out', HttpStatus.GATEWAY_TIMEOUT),
+        new DomainException(
+          'LLM_UNAVAILABLE',
+          'LLM returned invalid structured output',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+        new AgentSchemaError('FillGapsOutput', [
+          { path: 'proposedTracks', message: 'Required', code: 'invalid_type' },
+        ]),
       ];
 
       for (const providerError of errors) {
@@ -593,8 +616,22 @@ describe('fill-gaps.node', () => {
         'LLM unavailable',
         HttpStatus.SERVICE_UNAVAILABLE,
       );
+      const invalidOutputError = new DomainException(
+        'LLM_UNAVAILABLE',
+        'LLM returned invalid structured output',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+      const schemaError = new AgentSchemaError('FillGapsOutput', [
+        { path: 'proposedTracks', message: 'Required', code: 'invalid_type' },
+      ]);
 
-      for (const providerError of [quotaError, unavailableError, abortError]) {
+      for (const providerError of [
+        quotaError,
+        unavailableError,
+        invalidOutputError,
+        schemaError,
+        abortError,
+      ]) {
         const fake = createFakeLlmProvider({ error: providerError });
         const node = createFillGapsNode(fake.provider);
 
