@@ -5,7 +5,7 @@
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
 | T1 | Codex gpt-6.3-astra (medium) | 0 | ninguno | Checks en verde (585 unit, 3 e2e); aprobado por evaluador (gemini-4-neon high) |
-| T2 | pendiente | 0 | ninguno | |
+| T2 | Codex gpt-6.3-astra (medium) | 0 | ninguno | Checks en verde (590 unit, 3 e2e); aprobado por evaluador (gemini-4-neon high), sin observaciones |
 
 ## Auditorías
 

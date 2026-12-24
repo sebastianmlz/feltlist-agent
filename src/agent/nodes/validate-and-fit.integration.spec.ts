@@ -12,8 +12,14 @@ import {
 import type { ResolvedCatalogTrack } from '@/catalog';
 import * as agentBarrel from '../index';
 import type {
+  DurationAndPopularitySelectionResult,
+  DurationBounds,
+  DurationFitGapReason,
+  DurationFitOptions,
+  DurationFitResult,
   FilterRejectionSummary,
   FilterTracksResult,
+  FitFilterSummary,
   GapReason,
   TrackSelectionResult,
   TrackSelectorFn,
@@ -28,6 +34,7 @@ import {
   type PlaylistGraphStateType,
   type PlaylistGraphUpdateType,
 } from '../state';
+import * as durationFitModule from './duration-popularity-fit';
 import * as nodeModule from './validate-and-fit.node';
 
 type ValidateAndFitInput = Pick<PlaylistGraphStateType, 'resolvedTracks' | 'constraints'>;
@@ -201,12 +208,34 @@ describe('validate_and_fit barrel exports and StateGraph offline integration', (
       expect(agentBarrel.validateAndFit).toBe(nodeModule.validateAndFit);
       expect(agentBarrel.createValidateAndFitNode).toBe(nodeModule.createValidateAndFitNode);
 
+      expect(agentBarrel.DURATION_FIT_GAP_REASONS).toBe(durationFitModule.DURATION_FIT_GAP_REASONS);
+      expect(agentBarrel.computeDurationBounds).toBe(durationFitModule.computeDurationBounds);
+      expect(agentBarrel.orderTrackIndicesByPopularity).toBe(
+        durationFitModule.orderTrackIndicesByPopularity,
+      );
+      expect(agentBarrel.fitTracksToDurationAndPopularity).toBe(
+        durationFitModule.fitTracksToDurationAndPopularity,
+      );
+      expect(agentBarrel.selectTracksByDurationAndPopularity).toBe(
+        durationFitModule.selectTracksByDurationAndPopularity,
+      );
+
+      expectTypeOf<DurationFitGapReason>().toEqualTypeOf<durationFitModule.DurationFitGapReason>();
+      expectTypeOf<DurationBounds>().toEqualTypeOf<durationFitModule.DurationBounds>();
+      expectTypeOf<DurationFitOptions>().toEqualTypeOf<durationFitModule.DurationFitOptions>();
+      expectTypeOf<FitFilterSummary>().toEqualTypeOf<durationFitModule.FitFilterSummary>();
+      expectTypeOf<DurationFitResult>().toEqualTypeOf<durationFitModule.DurationFitResult>();
+      expectTypeOf<DurationAndPopularitySelectionResult>().toEqualTypeOf<durationFitModule.DurationAndPopularitySelectionResult>();
+      expectTypeOf(agentBarrel.selectTracksByDurationAndPopularity).toExtend<TrackSelectorFn>();
+
       expectTypeOf<GapReason>().toEqualTypeOf<
         | 'all_tracks_explicit'
         | 'all_tracks_excluded_artist'
         | 'all_tracks_filtered'
         | 'no_resolved_tracks'
         | 'insufficient_tracks'
+        | 'insufficient_duration'
+        | 'duration_exceeds_target'
       >();
       expectTypeOf<FilterTracksResult>().toEqualTypeOf<nodeModule.FilterTracksResult>();
       expectTypeOf<FilterRejectionSummary>().toEqualTypeOf<
@@ -386,6 +415,168 @@ describe('validate_and_fit barrel exports and StateGraph offline integration', (
         missingDurationSec: 0,
         reason: 'all_tracks_explicit',
       });
+    });
+
+    it('CA-1, CA-3, CA-4: fits ±5% duration with popularityBalance discovery after explicit filtering in a single pass', async () => {
+      const explicitHit = createTrack({
+        isrc: 'ZZINT0000001',
+        deezerTrackId: '9101',
+        artist: 'Kendrick Lamar',
+        title: 'Explicit Hit',
+        durationSec: 300,
+        explicit: true,
+        popularityRank: 990000,
+      });
+      const discoveryA = createTrack({
+        isrc: 'ZZINT0000002',
+        deezerTrackId: '9102',
+        artist: 'Men I Trust',
+        title: 'Show Me How',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 120000,
+      });
+      const hitA = createTrack({
+        isrc: 'ZZINT0000003',
+        deezerTrackId: '9103',
+        artist: 'Daft Punk',
+        title: 'Get Lucky',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 920000,
+      });
+      const discoveryB = createTrack({
+        isrc: 'ZZINT0000004',
+        deezerTrackId: '9104',
+        artist: 'Crumb',
+        title: 'Locket',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 110000,
+      });
+      const hitB = createTrack({
+        isrc: 'ZZINT0000005',
+        deezerTrackId: '9105',
+        artist: 'Phoenix',
+        title: '1901',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 900000,
+      });
+
+      const { graph, fillGapsNode, assembleNode } = compileTestGraph({});
+
+      const finalState = await graph.invoke({
+        prompt: '10 minutes of clean discovery tracks',
+        constraints: createConstraints({
+          allowExplicit: false,
+          targetDurationSec: 600,
+          popularityBalance: 'discovery',
+        }),
+        resolvedTracks: [explicitHit, discoveryA, hitA, discoveryB, hitB],
+      });
+
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+      expect(fillGapsNode).not.toHaveBeenCalled();
+      expect(assembleNode).toHaveBeenCalledTimes(1);
+      expect(finalState.retryCount).toBe(0);
+      expect(finalState.validatedTracks).toEqual([discoveryA, discoveryB]);
+      expect(finalState.rejectedTracks).toEqual([explicitHit]);
+      expect(finalState.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect(finalState.gapReport !== null && 'reason' in finalState.gapReport).toBe(false);
+    });
+
+    it('CA-1, CA-2, CA-3, CA-5: recovers exact missingDurationSec in 2 passes via fill_gaps', async () => {
+      const trackA = createTrack({
+        isrc: 'ZZDUR0000001',
+        deezerTrackId: '9201',
+        artist: 'Soda Stereo',
+        title: 'Persiana Americana',
+        durationSec: 300,
+        explicit: false,
+        popularityRank: 800000,
+      });
+      const trackB = createTrack({
+        isrc: 'ZZDUR0000002',
+        deezerTrackId: '9202',
+        artist: 'Gustavo Cerati',
+        title: 'Puente',
+        durationSec: 350,
+        explicit: false,
+        popularityRank: 700000,
+      });
+      const trackC = createTrack({
+        isrc: 'ZZDUR0000003',
+        deezerTrackId: '9203',
+        artist: 'Khruangbin',
+        title: 'White Gloves',
+        durationSec: 280,
+        explicit: false,
+        popularityRank: 650000,
+      });
+      const trackD = createTrack({
+        isrc: 'ZZDUR0000004',
+        deezerTrackId: '9204',
+        artist: 'Parcels',
+        title: 'Overnight',
+        durationSec: 270,
+        explicit: false,
+        popularityRank: 600000,
+      });
+
+      const passSnapshots: PassSnapshot[] = [];
+      const { graph, fillGapsNode, assembleNode } = compileTestGraph({
+        onFillGaps: (state) => {
+          passSnapshots.push({
+            validatedTracks: state.validatedTracks,
+            rejectedTracks: state.rejectedTracks,
+            gapReport: state.gapReport,
+          });
+          return {
+            retryCount: state.retryCount + 1,
+            resolvedTracks: [trackC, trackD],
+          };
+        },
+      });
+
+      const finalState = await graph.invoke({
+        prompt: '20 minutes of clean chill rock',
+        constraints: createConstraints({
+          allowExplicit: false,
+          targetDurationSec: 1200,
+          popularityBalance: 'balanced',
+        }),
+        resolvedTracks: [trackA, trackB, FIXTURE_KENDRICK_EXPLICIT],
+      });
+
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+      expect(fillGapsNode).toHaveBeenCalledTimes(1);
+      expect(assembleNode).toHaveBeenCalledTimes(1);
+      expect(passSnapshots).toEqual([
+        {
+          validatedTracks: [trackA, trackB],
+          rejectedTracks: [FIXTURE_KENDRICK_EXPLICIT],
+          gapReport: {
+            satisfied: false,
+            missingTracks: 0,
+            missingDurationSec: 550,
+            reason: 'insufficient_duration',
+          },
+        },
+      ]);
+      expect(finalState.retryCount).toBe(MAX_LLM_RETRIES);
+      expect(finalState.validatedTracks).toEqual([trackA, trackB, trackC, trackD]);
+      expect(finalState.rejectedTracks).toEqual([FIXTURE_KENDRICK_EXPLICIT]);
+      expect(finalState.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect(finalState.gapReport !== null && 'reason' in finalState.gapReport).toBe(false);
     });
   });
 });

@@ -1,6 +1,10 @@
 import { normalizeArtist, splitArtistMembers, type ResolvedCatalogTrack } from '@/catalog';
 import { DEFAULT_MAX_TRACKS, DEFAULT_MIN_TRACKS, type ParsedConstraints } from '../schemas';
 import type { PlaylistGapReport, PlaylistGraphStateType } from '../state';
+import {
+  DURATION_FIT_GAP_REASONS,
+  selectTracksByDurationAndPopularity,
+} from './duration-popularity-fit';
 
 export const VALIDATE_AND_FIT_NODE_NAME = 'validate_and_fit';
 
@@ -10,6 +14,7 @@ export const GAP_REASONS = [
   'all_tracks_filtered',
   'no_resolved_tracks',
   'insufficient_tracks',
+  ...DURATION_FIT_GAP_REASONS,
 ] as const;
 
 export type GapReason = (typeof GAP_REASONS)[number];
@@ -38,7 +43,7 @@ export type TrackSelectorFn = (
 ) => TrackSelectionResult;
 
 export interface ValidateAndFitNodeOptions {
-  /** Estrategia pura de selección sobre pistas elegibles (default: `selectTracksByCount`; seam para `#68`). */
+  /** Sustituye la selección por duración y popularidad sobre las pistas elegibles. */
   selectTracks?: TrackSelectorFn;
 }
 
@@ -117,7 +122,7 @@ export function selectTracksByCount(
   const duration = constraints?.targetDurationSec ?? 0;
   const hasDuration = Number.isFinite(duration) && duration > 0;
 
-  // Hasta #68, solo duración exige al menos una pista y conserva todas las elegibles.
+  // El selector por cantidad conserva todas las pistas si solo se pide duración.
   const minimum = target ?? (hasDuration ? 1 : DEFAULT_MIN_TRACKS);
   const maximum = target ?? (hasDuration ? eligibleTracks.length : DEFAULT_MAX_TRACKS);
   const selectedTracks = eligibleTracks.slice(0, maximum);
@@ -141,7 +146,7 @@ export function validateAndFit(
     state.resolvedTracks,
     state.constraints,
   );
-  const selectTracks = options?.selectTracks ?? selectTracksByCount;
+  const selectTracks = options?.selectTracks ?? selectTracksByDurationAndPopularity;
   const { selectedTracks, gapReport } = selectTracks(eligibleTracks, state.constraints, summary);
   return { validatedTracks: selectedTracks, rejectedTracks, gapReport };
 }
