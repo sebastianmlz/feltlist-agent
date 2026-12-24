@@ -5,7 +5,7 @@
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
 | T1 | codex gpt-6.3-astra (medium) | 0 | Tester → gemini-4-neon (medium) por 2 errores en test | Aprobado al 1er intento de código (0 rechazos) |
-| T2 | pendiente | 0 | ninguno | |
+| T2 | codex gpt-6.3-astra (medium) | 0 | Tester → gemini-4-neon (medium) por TS2344 en test | Aprobado al 1er intento de código (0 rechazos, observaciones: ninguna) |
 
 ## Auditorías
 
