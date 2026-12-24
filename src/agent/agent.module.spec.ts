@@ -30,9 +30,14 @@ import { AgentModule } from './agent.module';
 import * as agentBarrel from './index';
 import type {
   CompiledPlaylistGraph as BarrelCompiledPlaylistGraph,
+  FillGapsNodeFn as BarrelFillGapsNodeFn,
+  FillGapsNodeOptions as BarrelFillGapsNodeOptions,
+  FillGapsPrompt as BarrelFillGapsPrompt,
+  FillGapsPromptInput as BarrelFillGapsPromptInput,
   PlaylistGraphDeps as BarrelPlaylistGraphDeps,
   PlaylistGraphOptions as BarrelPlaylistGraphOptions,
   PlaylistGraphRunOptions as BarrelPlaylistGraphRunOptions,
+  PostValidationRoute as BarrelPostValidationRoute,
 } from './index';
 import { GeminiLlmProvider } from './llm.provider';
 import {
@@ -45,15 +50,35 @@ import {
   type StructuredRunnableLike,
 } from './llm.types';
 import {
+  FILL_GAPS_NODE_NAME,
+  createFillGapsNode,
+  filterNewFillGapsProposals,
+  type FillGapsNodeFn,
+  type FillGapsNodeOptions,
+} from './nodes/fill-gaps.node';
+import {
   PLAYLIST_GRAPH_OPTIONS_TOKEN,
   PlaylistGraphRunner,
   compilePlaylistGraph,
+  routeAfterValidateAndFit,
   type CompiledPlaylistGraph,
   type PlaylistGraphDeps,
   type PlaylistGraphOptions,
   type PlaylistGraphRunOptions,
+  type PostValidationRoute,
 } from './playlist.graph';
-import type { PlanAndProposeOutput, ProposedTrack } from './schemas';
+import {
+  FILL_GAPS_DEFAULT_TEMPERATURE,
+  FILL_GAPS_MAX_SYSTEM_PROMPT_CHARS,
+  FILL_GAPS_SCHEMA_NAME,
+  buildFillGapsPrompt,
+  buildFillGapsSystemPrompt,
+  buildFillGapsUserPrompt,
+  calculateFillGapsCandidateCount,
+  type FillGapsPrompt,
+  type FillGapsPromptInput,
+} from './prompts/fill-gaps.prompt';
+import type { FillGapsOutput, PlanAndProposeOutput, ProposedTrack } from './schemas';
 
 const FIXED_NOW_MS = 1_700_000_000_000;
 const TEST_GEMINI_API_KEY = 'test-gemini-key-offline';
@@ -220,17 +245,36 @@ describe('AgentModule & agent barrel', () => {
     vi.restoreAllMocks();
   });
 
-  describe('CA-4: public barrel exports (src/agent/index.ts)', () => {
-    it('CA-4: re-exports AgentModule, PLAYLIST_GRAPH_OPTIONS_TOKEN, compilePlaylistGraph, PlaylistGraphRunner, and graph types', () => {
+  describe('CA-4 & CA-5: public barrel exports (src/agent/index.ts)', () => {
+    it('CA-4, CA-5: re-exports AgentModule, graph, fill-gaps prompt/node, and route contracts', () => {
       expect(agentBarrel.AgentModule).toBe(AgentModule);
       expect(agentBarrel.PLAYLIST_GRAPH_OPTIONS_TOKEN).toBe(PLAYLIST_GRAPH_OPTIONS_TOKEN);
       expect(agentBarrel.compilePlaylistGraph).toBe(compilePlaylistGraph);
       expect(agentBarrel.PlaylistGraphRunner).toBe(PlaylistGraphRunner);
+      expect(typeof routeAfterValidateAndFit).toBe('function');
+      expect(agentBarrel.routeAfterValidateAndFit).toBe(routeAfterValidateAndFit);
+
+      expect(agentBarrel.FILL_GAPS_SCHEMA_NAME).toBe(FILL_GAPS_SCHEMA_NAME);
+      expect(agentBarrel.FILL_GAPS_DEFAULT_TEMPERATURE).toBe(FILL_GAPS_DEFAULT_TEMPERATURE);
+      expect(agentBarrel.FILL_GAPS_MAX_SYSTEM_PROMPT_CHARS).toBe(FILL_GAPS_MAX_SYSTEM_PROMPT_CHARS);
+      expect(agentBarrel.calculateFillGapsCandidateCount).toBe(calculateFillGapsCandidateCount);
+      expect(agentBarrel.buildFillGapsSystemPrompt).toBe(buildFillGapsSystemPrompt);
+      expect(agentBarrel.buildFillGapsUserPrompt).toBe(buildFillGapsUserPrompt);
+      expect(agentBarrel.buildFillGapsPrompt).toBe(buildFillGapsPrompt);
+
+      expect(agentBarrel.FILL_GAPS_NODE_NAME).toBe(FILL_GAPS_NODE_NAME);
+      expect(agentBarrel.filterNewFillGapsProposals).toBe(filterNewFillGapsProposals);
+      expect(agentBarrel.createFillGapsNode).toBe(createFillGapsNode);
 
       expectTypeOf<BarrelPlaylistGraphDeps>().toEqualTypeOf<PlaylistGraphDeps>();
       expectTypeOf<BarrelPlaylistGraphOptions>().toEqualTypeOf<PlaylistGraphOptions>();
       expectTypeOf<BarrelPlaylistGraphRunOptions>().toEqualTypeOf<PlaylistGraphRunOptions>();
       expectTypeOf<BarrelCompiledPlaylistGraph>().toEqualTypeOf<CompiledPlaylistGraph>();
+      expectTypeOf<BarrelPostValidationRoute>().toEqualTypeOf<PostValidationRoute>();
+      expectTypeOf<BarrelFillGapsPromptInput>().toEqualTypeOf<FillGapsPromptInput>();
+      expectTypeOf<BarrelFillGapsPrompt>().toEqualTypeOf<FillGapsPrompt>();
+      expectTypeOf<BarrelFillGapsNodeOptions>().toEqualTypeOf<FillGapsNodeOptions>();
+      expectTypeOf<BarrelFillGapsNodeFn>().toEqualTypeOf<FillGapsNodeFn>();
     });
   });
 
@@ -306,7 +350,7 @@ describe('AgentModule & agent barrel', () => {
         title: 'DI Nocturnal Set',
         moodSummary: 'Clean nocturnal tracks orchestrated through NestJS DI.',
         constraints: {
-          targetTrackCount: 3,
+          targetTrackCount: 2,
           allowExplicit: false,
           popularityBalance: 'balanced',
           moodTags: ['nocturnal', 'clean'],
@@ -426,10 +470,9 @@ describe('AgentModule & agent barrel', () => {
       expect(finalState.validatedTracks).toEqual([expectedTameWithReason, sodaTrack]);
       expect(finalState.rejectedTracks).toEqual([kendrickTrack]);
       expect(finalState.gapReport).toEqual({
-        satisfied: false,
-        missingTracks: 1,
+        satisfied: true,
+        missingTracks: 0,
         missingDurationSec: 0,
-        reason: 'insufficient_tracks',
       });
       expect(finalState.retryCount).toBe(0);
       expect(finalState.finalPlaylist).toBeNull();
@@ -703,6 +746,323 @@ describe('AgentModule & agent barrel', () => {
       expect(finalState.metrics).toEqual({
         llmCalls: 1,
         fallbackUsedCount: 1,
+        startedAtMs: FIXED_NOW_MS,
+      });
+    });
+
+    it('CA-1, CA-3, CA-4, CA-5: recovers in 1 fill_gaps retry via overridden LLM_PROVIDER_TOKEN and CatalogService', async () => {
+      const callOrder: string[] = [];
+
+      const tameProposal = createProposal({
+        artist: 'Tame Impala',
+        title: 'Let It Happen',
+        reason: 'Hypnotic psychedelic groove.',
+      });
+      const sodaProposal = createProposal({
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        reason: 'Clean classic rock energy.',
+      });
+      const kendrickProposal = createProposal({
+        artist: 'Kendrick Lamar',
+        title: 'HUMBLE.',
+        reason: 'Explicit track filtered out.',
+      });
+      const khruangbinProposal = createProposal({
+        artist: 'Khruangbin',
+        title: 'Time (You and I)',
+        reason: 'Warm groove added during fill_gaps retry.',
+      });
+
+      const tameTrack = createTrack({
+        isrc: 'AUUM71500342',
+        deezerTrackId: '104215938',
+        artist: 'Tame Impala',
+        title: 'Let It Happen',
+        explicit: false,
+        previewSource: 'deezer',
+        reason: tameProposal.reason,
+      });
+      const sodaTrack = createTrack({
+        isrc: 'ARBB09000012',
+        deezerTrackId: '7194652',
+        artist: 'Soda Stereo',
+        title: 'De Música Ligera',
+        explicit: false,
+        previewSource: 'deezer',
+        reason: sodaProposal.reason,
+      });
+      const kendrickTrack = createTrack({
+        isrc: 'USUM71703085',
+        deezerTrackId: '350171281',
+        artist: 'Kendrick Lamar',
+        title: 'HUMBLE.',
+        explicit: true,
+        reason: kendrickProposal.reason,
+      });
+      const khruangbinTrack = createTrack({
+        isrc: 'GBDUL2000101',
+        deezerTrackId: '987654321',
+        artist: 'Khruangbin',
+        title: 'Time (You and I)',
+        explicit: false,
+        previewUrl: ITUNES_PREVIEW_URL,
+        previewSource: 'itunes',
+        reason: khruangbinProposal.reason,
+      });
+
+      const llm = createFakeLlm((request) => {
+        callOrder.push('llm');
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({
+            proposedTracks: [khruangbinProposal],
+          });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'DI Retry Set',
+          moodSummary: 'Recovers on retry through NestJS DI.',
+          constraints: {
+            targetTrackCount: 3,
+            allowExplicit: false,
+            popularityBalance: 'balanced',
+            moodTags: ['nocturnal', 'clean'],
+          },
+          proposedTracks: [tameProposal, sodaProposal, kendrickProposal],
+        });
+      });
+
+      const catalog = createFakeCatalog((proposals) => {
+        callOrder.push('catalog');
+        if (proposals.length === 1 && proposals[0]?.artist === 'Khruangbin') {
+          return Promise.resolve({
+            tracks: [khruangbinTrack],
+            unresolved: [],
+            stats: {
+              proposedCount: 1,
+              resolvedCount: 1,
+              fallbackUsedCount: 1,
+              missingPreviewCount: 0,
+            },
+            attribution: {
+              providers: ['deezer', 'itunes'],
+              deezer: DEEZER_ATTRIBUTION,
+              itunes: ITUNES_ATTRIBUTION,
+            },
+          });
+        }
+        return Promise.resolve({
+          tracks: [tameTrack, sodaTrack, kendrickTrack],
+          unresolved: [],
+          stats: {
+            proposedCount: 3,
+            resolvedCount: 3,
+            fallbackUsedCount: 0,
+            missingPreviewCount: 0,
+          },
+          attribution: {
+            providers: ['deezer'],
+            deezer: DEEZER_ATTRIBUTION,
+          },
+        });
+      });
+
+      const OfflineGraphOptionsModule = createOfflineBoundaryModule({
+        graphOptions: { now: () => FIXED_NOW_MS },
+      });
+
+      moduleRef = await Test.createTestingModule({
+        imports: [OfflineGraphOptionsModule, AppModule],
+      })
+        .overrideProvider(APP_ENV_TOKEN)
+        .useValue(parseEnv({ NODE_ENV: 'test', GEMINI_API_KEY: '' }))
+        .overrideProvider(LLM_PROVIDER_TOKEN)
+        .useValue(llm.provider)
+        .overrideProvider(CatalogService)
+        .useValue(catalog.service)
+        .compile();
+
+      const runner = moduleRef.get(PlaylistGraphRunner);
+      const finalState = await runner.run('3 canciones nocturnas limpias');
+
+      expect(callOrder).toEqual(['llm', 'catalog', 'llm', 'catalog']);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenNthCalledWith(2, [khruangbinProposal], {
+        allowExplicit: false,
+      });
+      expect(finalState.validatedTracks).toEqual([tameTrack, sodaTrack, khruangbinTrack]);
+      expect(finalState.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect(finalState.retryCount).toBe(1);
+      expect(finalState.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(finalState.metrics).toEqual({
+        llmCalls: 2,
+        fallbackUsedCount: 1,
+        startedAtMs: FIXED_NOW_MS,
+      });
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('CA-3, CA-4, CA-5: recovers in 1 fill_gaps retry with the real GeminiLlmProvider + CatalogService stack offline via boundary tokens', async () => {
+      let invokeCount = 0;
+      const modelHarness = createMockModelFactory(() => {
+        invokeCount += 1;
+        if (invokeCount === 1) {
+          return Promise.resolve({
+            title: 'Offline Retry Clean Set',
+            moodSummary: 'Clean tracks completed with one fill_gaps call.',
+            constraints: {
+              targetTrackCount: 2,
+              allowExplicit: false,
+              popularityBalance: 'balanced',
+              moodTags: ['focus', 'clean'],
+            },
+            proposedTracks: [
+              {
+                artist: 'Soda Stereo',
+                title: 'De Música Ligera',
+                reason: 'Classic clean rock groove.',
+              },
+              {
+                artist: 'Kendrick Lamar',
+                title: 'HUMBLE.',
+                reason: 'Explicit track filtered out.',
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          proposedTracks: [
+            {
+              artist: 'Khruangbin',
+              title: 'Time (You and I)',
+              reason: 'Clean groove added on retry.',
+            },
+          ],
+        });
+      });
+
+      const deezerFetch = vi.fn<FetchLike>((input) => {
+        const query = parseSearchQuery(input).toLowerCase();
+        if (query.includes('soda stereo')) {
+          return Promise.resolve(
+            createJsonResponse({
+              data: [
+                {
+                  id: 7194652,
+                  isrc: 'ARBB09000012',
+                  title: 'De Música Ligera',
+                  artist: { name: 'Soda Stereo' },
+                  album: { title: 'Canción Animal', cover_xl: DEEZER_COVER_URL },
+                  duration: 212,
+                  rank: 820_000,
+                  explicit_lyrics: false,
+                  preview: DEEZER_PREVIEW_URL,
+                  link: 'https://www.deezer.com/track/7194652',
+                },
+              ],
+            }),
+          );
+        }
+        if (query.includes('kendrick lamar')) {
+          return Promise.resolve(
+            createJsonResponse({
+              data: [
+                {
+                  id: 350171281,
+                  isrc: 'USUM71703085',
+                  title: 'HUMBLE.',
+                  artist: { name: 'Kendrick Lamar' },
+                  album: { title: 'DAMN.', cover_xl: DEEZER_COVER_URL },
+                  duration: 177,
+                  rank: 950_000,
+                  explicit_lyrics: true,
+                  preview: DEEZER_PREVIEW_URL,
+                  link: 'https://www.deezer.com/track/350171281',
+                },
+              ],
+            }),
+          );
+        }
+        if (query.includes('khruangbin')) {
+          return Promise.resolve(
+            createJsonResponse({
+              data: [
+                {
+                  id: 987654321,
+                  isrc: 'GBDUL2000101',
+                  title: 'Time (You and I)',
+                  artist: { name: 'Khruangbin' },
+                  album: { title: 'Mordechai', cover_xl: DEEZER_COVER_URL },
+                  duration: 342,
+                  rank: 650_000,
+                  explicit_lyrics: false,
+                  preview: DEEZER_PREVIEW_URL,
+                  link: 'https://www.deezer.com/track/987654321',
+                },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(createJsonResponse({ data: [] }));
+      });
+
+      const itunesFetch = vi.fn<FetchLike>(() =>
+        Promise.resolve(createJsonResponse({ resultCount: 0, results: [] })),
+      );
+
+      const OfflineBoundaryModule = createOfflineBoundaryModule({
+        geminiModelFactory: modelHarness.modelFactory,
+        deezerFetch,
+        itunesFetch,
+        graphOptions: { now: () => FIXED_NOW_MS },
+      });
+
+      moduleRef = await Test.createTestingModule({
+        imports: [AppConfigModule, OfflineBoundaryModule, AgentModule],
+      })
+        .overrideProvider(APP_ENV_TOKEN)
+        .useValue(
+          parseEnv({
+            NODE_ENV: 'test',
+            GEMINI_API_KEY: TEST_GEMINI_API_KEY,
+            GEMINI_MODEL: TEST_GEMINI_MODEL,
+            CATALOG_CONCURRENCY: '2',
+          }),
+        )
+        .compile();
+
+      const runner = moduleRef.get(PlaylistGraphRunner);
+      const finalState = await runner.run('2 canciones limpias para concentrarme');
+
+      expect(modelHarness.modelFactory).toHaveBeenCalledTimes(1);
+      expect(modelHarness.invoke).toHaveBeenCalledTimes(2);
+      expect(deezerFetch).toHaveBeenCalledTimes(3);
+      expect(itunesFetch).not.toHaveBeenCalled();
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+
+      expect(finalState.validatedTracks).toHaveLength(2);
+      expect(finalState.validatedTracks.map((t) => t.artist)).toEqual([
+        'Soda Stereo',
+        'Khruangbin',
+      ]);
+      expect(finalState.rejectedTracks.map((t) => t.artist)).toEqual(['Kendrick Lamar']);
+      expect(finalState.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect(finalState.retryCount).toBe(1);
+      expect(finalState.metrics).toEqual({
+        llmCalls: 2,
+        fallbackUsedCount: 0,
         startedAtMs: FIXED_NOW_MS,
       });
     });

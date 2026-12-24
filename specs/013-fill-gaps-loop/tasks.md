@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Implementa `FILL_GAPS_NODE_NAME`, `filterNewFillGapsProposals` y `createFillGapsNode` usando `fillGapsOutputSchema`/`parseFillGapsOutput`, guardias de tope `retryCount >= MAX_LLM_RETRIES`, incremento de `retryCount` y `metrics.llmCallsDelta: 1`, y degradación graciosa ante fallos recuperables del LLM cuando ya existen pistas válidas del pase 1.
 
-- [ ] **T3 — Arista condicional en `playlist.graph`, exports en `index.ts` y tests de grafo/DI**
+- [x] **T3 — Arista condicional en `playlist.graph`, exports en `index.ts` y tests de grafo/DI**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/agent/playlist.graph.ts`, `src/agent/index.ts`, `src/agent/playlist.graph.spec.ts`, `src/agent/agent.module.spec.ts`
   - `complejidad:` media
