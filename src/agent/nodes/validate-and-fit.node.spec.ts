@@ -1,0 +1,912 @@
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { ResolvedCatalogTrack } from '@/catalog';
+import {
+  DEFAULT_MAX_TRACKS,
+  DEFAULT_MIN_TRACKS,
+  MAX_TARGET_TRACK_COUNT,
+  MIN_TARGET_TRACK_COUNT,
+  type ParsedConstraints,
+} from '../schemas';
+import type {
+  PlaylistGapReport,
+  PlaylistGraphStateType,
+  PlaylistGraphUpdateType,
+} from '../state';
+import {
+  GAP_REASONS,
+  VALIDATE_AND_FIT_NODE_NAME,
+  createValidateAndFitNode,
+  filterEligibleTracks,
+  selectTracksByCount,
+  validateAndFit,
+  type FilterRejectionSummary,
+  type FilterTracksResult,
+  type GapReason,
+  type TrackSelectionResult,
+  type TrackSelectorFn,
+  type ValidateAndFitNodeFn,
+  type ValidateAndFitNodeOptions,
+  type ValidateAndFitResult,
+} from './validate-and-fit.node';
+
+type ValidateAndFitInput = Pick<PlaylistGraphStateType, 'resolvedTracks' | 'constraints'>;
+
+function createConstraints(overrides: Partial<ParsedConstraints> = {}): ParsedConstraints {
+  return {
+    allowExplicit: true,
+    popularityBalance: 'balanced',
+    moodTags: ['indie', 'focus'],
+    ...overrides,
+  };
+}
+
+function createTrack(overrides: Partial<ResolvedCatalogTrack> = {}): ResolvedCatalogTrack {
+  return {
+    isrc: 'GBDUW1300024',
+    deezerTrackId: '67238735',
+    title: 'Instant Crush',
+    artist: 'Daft Punk',
+    album: 'Random Access Memories',
+    durationSec: 337,
+    explicit: false,
+    popularityRank: 850000,
+    coverUrl: 'https://e-cdns-images.dzcdn.net/images/cover/instant-crush/500x500.jpg',
+    previewUrl: 'https://cdns-preview-d.dzcdn.net/stream/c-instant-crush.mp3',
+    previewSource: 'deezer',
+    externalUrl: 'https://www.deezer.com/track/67238735',
+    reason: 'Nostalgic synth-pop pulse matching the reflective mood.',
+    ...overrides,
+  };
+}
+
+const FIXTURE_DAFT_PUNK = createTrack({
+  isrc: 'GBDUW1300024',
+  deezerTrackId: '67238735',
+  artist: 'Daft Punk',
+  title: 'Instant Crush',
+  album: 'Random Access Memories',
+  durationSec: 337,
+  explicit: false,
+});
+
+const FIXTURE_TAME_IMPALA = createTrack({
+  isrc: 'AUUM71500342',
+  deezerTrackId: '104215938',
+  artist: 'Tame Impala',
+  title: 'Let It Happen',
+  album: 'Currents',
+  durationSec: 466,
+  explicit: false,
+});
+
+const FIXTURE_SODA_STEREO = createTrack({
+  isrc: 'ARBB09000012',
+  deezerTrackId: '7194652',
+  artist: 'Soda Stereo',
+  title: 'De Música Ligera',
+  album: 'Canción Animal',
+  durationSec: 212,
+  explicit: false,
+});
+
+const FIXTURE_KENDRICK_EXPLICIT = createTrack({
+  isrc: 'USUM71703085',
+  deezerTrackId: '350171281',
+  artist: 'Kendrick Lamar',
+  title: 'HUMBLE.',
+  album: 'DAMN.',
+  durationSec: 177,
+  explicit: true,
+});
+
+const FIXTURE_KENDRICK_CLEAN = createTrack({
+  isrc: 'USUM71703086',
+  deezerTrackId: '350171282',
+  artist: 'Kendrick Lamar',
+  title: 'HUMBLE. (Clean)',
+  album: 'DAMN.',
+  durationSec: 177,
+  explicit: false,
+});
+
+const FIXTURE_DR_DRE_EXPLICIT = createTrack({
+  isrc: 'USIR19902111',
+  deezerTrackId: '1109731',
+  artist: 'Dr. Dre',
+  title: 'Still D.R.E.',
+  album: '2001',
+  durationSec: 270,
+  explicit: true,
+});
+
+const FIXTURE_DRAKE = createTrack({
+  isrc: 'USCM51800004',
+  deezerTrackId: '454203892',
+  artist: 'Drake',
+  title: "God's Plan",
+  album: 'Scorpion',
+  durationSec: 198,
+  explicit: false,
+});
+
+const FIXTURE_FUTURE_AND_DRAKE = createTrack({
+  isrc: 'USSM12203871',
+  deezerTrackId: '1735756647',
+  artist: 'Future & Drake',
+  title: 'Wait For U',
+  album: 'I NEVER LIKED YOU',
+  durationSec: 190,
+  explicit: false,
+});
+
+const FIXTURE_FUTURE_FEAT_DRAKE = createTrack({
+  isrc: 'USSM12000105',
+  deezerTrackId: '849257632',
+  artist: 'Future feat. Drake',
+  title: 'Life Is Good',
+  album: 'High Off Life',
+  durationSec: 238,
+  explicit: false,
+});
+
+const FIXTURE_FUTURE_FT_DRAKE = createTrack({
+  isrc: 'USSM12000106',
+  deezerTrackId: '849257633',
+  artist: 'Future (ft. Drake)',
+  title: 'Life Is Good (Alt)',
+  album: 'High Off Life',
+  durationSec: 238,
+  explicit: false,
+});
+
+const FIXTURE_FUTURE_WITH_DRAKE = createTrack({
+  isrc: 'USSM12000107',
+  deezerTrackId: '849257634',
+  artist: 'Future (with Drake)',
+  title: 'Life Is Good (Live)',
+  album: 'High Off Life',
+  durationSec: 245,
+  explicit: false,
+});
+
+const FIXTURE_NICK_DRAKE = createTrack({
+  isrc: 'GBAYE7200012',
+  deezerTrackId: '13245678',
+  artist: 'Nick Drake',
+  title: 'Pink Moon',
+  album: 'Pink Moon',
+  durationSec: 124,
+  explicit: false,
+});
+
+const FIXTURE_THE_WEEKND = createTrack({
+  isrc: 'USUG11904206',
+  deezerTrackId: '816879232',
+  artist: 'The Weeknd',
+  title: 'Blinding Lights',
+  album: 'After Hours',
+  durationSec: 200,
+  explicit: false,
+});
+
+const FIXTURE_KHRUANGBIN_NO_PREVIEW = createTrack({
+  isrc: null,
+  deezerTrackId: '987654321',
+  artist: 'Khruangbin',
+  title: 'Time (You and I)',
+  album: 'Mordechai',
+  durationSec: 342,
+  explicit: false,
+  coverUrl: null,
+  previewUrl: null,
+  previewSource: 'none',
+});
+
+function buildTrackPool(count: number, explicit = false): ResolvedCatalogTrack[] {
+  return Array.from({ length: count }, (_, index) => {
+    const number = index + 1;
+    return createTrack({
+      isrc: `ZZTST26${String(number).padStart(5, '0')}`,
+      deezerTrackId: `1000${number}`,
+      artist: `Artist ${number}`,
+      title: `Track ${number}`,
+      album: `Album ${number}`,
+      durationSec: 200 + (index % 5) * 15,
+      explicit,
+    });
+  });
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    deepFreeze(record[key]);
+  }
+  return Object.freeze(value);
+}
+
+describe('validate-and-fit.node', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('CA-1 & CA-5: exports and type contracts', () => {
+    it('CA-1: exports VALIDATE_AND_FIT_NODE_NAME, GAP_REASONS, and matches LangGraph contracts', () => {
+      expect(VALIDATE_AND_FIT_NODE_NAME).toBe('validate_and_fit');
+      expect(GAP_REASONS).toEqual([
+        'all_tracks_explicit',
+        'all_tracks_excluded_artist',
+        'all_tracks_filtered',
+        'no_resolved_tracks',
+        'insufficient_tracks',
+      ]);
+
+      expectTypeOf<GapReason>().toEqualTypeOf<
+        | 'all_tracks_explicit'
+        | 'all_tracks_excluded_artist'
+        | 'all_tracks_filtered'
+        | 'no_resolved_tracks'
+        | 'insufficient_tracks'
+      >();
+
+      expectTypeOf<FilterRejectionSummary>().toEqualTypeOf<
+        Pick<FilterTracksResult, 'rejectedExplicitCount' | 'rejectedExcludedArtistCount'>
+      >();
+
+      expectTypeOf<TrackSelectorFn>().toEqualTypeOf<
+        (
+          eligibleTracks: readonly ResolvedCatalogTrack[],
+          constraints: ParsedConstraints | null,
+          filterSummary: FilterRejectionSummary,
+        ) => TrackSelectionResult
+      >();
+
+      expectTypeOf<ValidateAndFitNodeOptions>().toEqualTypeOf<{
+        selectTracks?: TrackSelectorFn;
+      }>();
+
+      expectTypeOf<ValidateAndFitResult>().toEqualTypeOf<{
+        validatedTracks: ResolvedCatalogTrack[];
+        rejectedTracks: ResolvedCatalogTrack[];
+        gapReport: PlaylistGapReport;
+      }>();
+
+      expectTypeOf<ValidateAndFitResult>().toExtend<PlaylistGraphUpdateType>();
+      expectTypeOf<ValidateAndFitNodeFn>().toEqualTypeOf<
+        (state: ValidateAndFitInput) => ValidateAndFitResult
+      >();
+      expectTypeOf<PlaylistGraphStateType>().toExtend<ValidateAndFitInput>();
+
+      expectTypeOf(filterEligibleTracks).toEqualTypeOf<
+        (
+          resolvedTracks: readonly ResolvedCatalogTrack[],
+          constraints: ParsedConstraints | null,
+        ) => FilterTracksResult
+      >();
+      expectTypeOf(selectTracksByCount).toEqualTypeOf<
+        (
+          eligibleTracks: readonly ResolvedCatalogTrack[],
+          constraints: ParsedConstraints | null,
+          filterSummary?: FilterRejectionSummary,
+        ) => TrackSelectionResult
+      >();
+      expectTypeOf(validateAndFit).toEqualTypeOf<
+        (state: ValidateAndFitInput, options?: ValidateAndFitNodeOptions) => ValidateAndFitResult
+      >();
+      expectTypeOf(createValidateAndFitNode).toEqualTypeOf<
+        (options?: ValidateAndFitNodeOptions) => ValidateAndFitNodeFn
+      >();
+    });
+  });
+
+  describe('CA-1: purity, determinism, and immutability', () => {
+    it('CA-1: runs synchronously with zero fetch I/O, never mutates frozen inputs, and returns identical fresh results', () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+        throw new Error('Unexpected network call in pure validate_and_fit node');
+      });
+
+      const frozenState = deepFreeze<ValidateAndFitInput>({
+        resolvedTracks: [
+          FIXTURE_DAFT_PUNK,
+          FIXTURE_KENDRICK_EXPLICIT,
+          FIXTURE_TAME_IMPALA,
+          FIXTURE_DRAKE,
+          FIXTURE_SODA_STEREO,
+        ],
+        constraints: createConstraints({
+          allowExplicit: false,
+          excludedArtists: ['Drake'],
+          targetTrackCount: 3,
+        }),
+      });
+
+      const node = createValidateAndFitNode();
+      const firstResult = validateAndFit(frozenState);
+      const secondResult = node(frozenState);
+      const filterResult = filterEligibleTracks(
+        frozenState.resolvedTracks,
+        frozenState.constraints,
+      );
+      const selectResult = selectTracksByCount(
+        filterResult.eligibleTracks,
+        frozenState.constraints,
+        {
+          rejectedExplicitCount: filterResult.rejectedExplicitCount,
+          rejectedExcludedArtistCount: filterResult.rejectedExcludedArtistCount,
+        },
+      );
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(firstResult).not.toBeInstanceOf(Promise);
+      expect(secondResult).not.toBeInstanceOf(Promise);
+      expect(secondResult).toEqual(firstResult);
+      expect(secondResult.validatedTracks).not.toBe(firstResult.validatedTracks);
+      expect(secondResult.rejectedTracks).not.toBe(firstResult.rejectedTracks);
+      expect(firstResult.validatedTracks).not.toBe(frozenState.resolvedTracks);
+      expect(selectResult.selectedTracks).toEqual(firstResult.validatedTracks);
+      expect(selectResult.gapReport).toEqual(firstResult.gapReport);
+    });
+  });
+
+  describe('CA-2 & CA-5: explicit lyrics filter', () => {
+    it('CA-2: rejects every explicit track when allowExplicit is false while preserving order', () => {
+      const resolvedTracks = [
+        FIXTURE_DAFT_PUNK,
+        FIXTURE_KENDRICK_EXPLICIT,
+        FIXTURE_TAME_IMPALA,
+        FIXTURE_DR_DRE_EXPLICIT,
+        FIXTURE_KENDRICK_CLEAN,
+      ];
+
+      const result = validateAndFit({
+        resolvedTracks,
+        constraints: createConstraints({ allowExplicit: false, targetTrackCount: 3 }),
+      });
+
+      expect(result.validatedTracks).toEqual([
+        FIXTURE_DAFT_PUNK,
+        FIXTURE_TAME_IMPALA,
+        FIXTURE_KENDRICK_CLEAN,
+      ]);
+      expect(result.validatedTracks.every((track) => !track.explicit)).toBe(true);
+      expect(result.rejectedTracks).toEqual([FIXTURE_KENDRICK_EXPLICIT, FIXTURE_DR_DRE_EXPLICIT]);
+      expect(result.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect('reason' in result.gapReport).toBe(false);
+    });
+
+    it('CA-5: handles all-explicit pools without throwing in targetTrackCount and default modes', () => {
+      const allExplicit = [FIXTURE_KENDRICK_EXPLICIT, FIXTURE_DR_DRE_EXPLICIT];
+
+      const withTarget = validateAndFit({
+        resolvedTracks: allExplicit,
+        constraints: createConstraints({ allowExplicit: false, targetTrackCount: 5 }),
+      });
+
+      expect(withTarget.validatedTracks).toEqual([]);
+      expect(withTarget.rejectedTracks).toEqual(allExplicit);
+      expect(withTarget.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 5,
+        missingDurationSec: 0,
+        reason: 'all_tracks_explicit',
+      });
+
+      const withDefault = validateAndFit({
+        resolvedTracks: allExplicit,
+        constraints: createConstraints({ allowExplicit: false }),
+      });
+
+      expect(withDefault.validatedTracks).toEqual([]);
+      expect(withDefault.rejectedTracks).toEqual(allExplicit);
+      expect(withDefault.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: DEFAULT_MIN_TRACKS,
+        missingDurationSec: 0,
+        reason: 'all_tracks_explicit',
+      });
+    });
+
+    it('CA-2: keeps explicit tracks eligible when allowExplicit is true', () => {
+      const resolvedTracks = [FIXTURE_KENDRICK_EXPLICIT, FIXTURE_DR_DRE_EXPLICIT];
+
+      const result = validateAndFit({
+        resolvedTracks,
+        constraints: createConstraints({ allowExplicit: true, targetTrackCount: 2 }),
+      });
+
+      expect(result.validatedTracks).toEqual(resolvedTracks);
+      expect(result.rejectedTracks).toEqual([]);
+      expect(result.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect('reason' in result.gapReport).toBe(false);
+    });
+  });
+
+  describe('CA-2: excludedArtists filter', () => {
+    it('CA-2: excludes matching artists across casing, accents, The prefix, collaborations, and feat/ft/with credits', () => {
+      const symbolArtist = createTrack({
+        isrc: 'ZZSYM0000001',
+        deezerTrackId: '90001',
+        artist: '!!!',
+        title: 'All My Heroes Are Weirdos',
+      });
+      const multiFeatArtist = createTrack({
+        isrc: 'ZZFEAT000002',
+        deezerTrackId: '90002',
+        artist: 'Metro Boomin [featuring Drake & Travis Scott]',
+        title: 'Trance',
+      });
+      const plusCollab = createTrack({
+        isrc: 'ZZCOL0000003',
+        deezerTrackId: '90003',
+        artist: 'Daft Punk + Pharrell Williams',
+        title: 'Gust of Wind',
+      });
+      const tylerTheCreator = createTrack({
+        isrc: 'USTYL0000004',
+        deezerTrackId: '90004',
+        artist: 'Tyler, The Creator',
+        title: 'EARFQUAKE',
+      });
+
+      const result = filterEligibleTracks(
+        [
+          FIXTURE_SODA_STEREO,
+          FIXTURE_THE_WEEKND,
+          FIXTURE_FUTURE_AND_DRAKE,
+          FIXTURE_FUTURE_FEAT_DRAKE,
+          FIXTURE_FUTURE_FT_DRAKE,
+          FIXTURE_FUTURE_WITH_DRAKE,
+          multiFeatArtist,
+          plusCollab,
+          tylerTheCreator,
+          symbolArtist,
+          FIXTURE_TAME_IMPALA,
+        ],
+        createConstraints({
+          allowExplicit: true,
+          excludedArtists: [
+            '   ',
+            '',
+            'soda stéreo',
+            'Weeknd',
+            'Drake',
+            'Pharrell Williams',
+            'Tyler, The Creator',
+            '!!!',
+          ],
+        }),
+      );
+
+      expect(result.eligibleTracks).toEqual([FIXTURE_TAME_IMPALA]);
+      expect(result.rejectedTracks).toEqual([
+        FIXTURE_SODA_STEREO,
+        FIXTURE_THE_WEEKND,
+        FIXTURE_FUTURE_AND_DRAKE,
+        FIXTURE_FUTURE_FEAT_DRAKE,
+        FIXTURE_FUTURE_FT_DRAKE,
+        FIXTURE_FUTURE_WITH_DRAKE,
+        multiFeatArtist,
+        plusCollab,
+        tylerTheCreator,
+        symbolArtist,
+      ]);
+      expect(result.rejectedExplicitCount).toBe(0);
+      expect(result.rejectedExcludedArtistCount).toBe(10);
+    });
+
+    it('CA-2: avoids substring false positives for Nick Drake and Tyler', () => {
+      const tylerTrack = createTrack({
+        isrc: 'ZZTYL0000010',
+        deezerTrackId: '90010',
+        artist: 'Tyler',
+        title: 'Different Artist Track',
+      });
+
+      const result = validateAndFit({
+        resolvedTracks: [FIXTURE_DRAKE, FIXTURE_NICK_DRAKE, tylerTrack],
+        constraints: createConstraints({
+          allowExplicit: true,
+          excludedArtists: ['Drake', 'Tyler, The Creator', '   '],
+          targetTrackCount: 2,
+        }),
+      });
+
+      expect(result.validatedTracks).toEqual([FIXTURE_NICK_DRAKE, tylerTrack]);
+      expect(result.rejectedTracks).toEqual([FIXTURE_DRAKE]);
+      expect(result.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+    });
+
+    it('CA-2: rejects a track violating both rules only once while counting both reasons', () => {
+      const explicitDrake = createTrack({
+        isrc: 'USCM51800099',
+        deezerTrackId: '454203899',
+        artist: 'Drake',
+        title: 'Nonstop',
+        explicit: true,
+      });
+
+      const filtered = filterEligibleTracks(
+        [FIXTURE_DAFT_PUNK, explicitDrake, FIXTURE_TAME_IMPALA],
+        createConstraints({
+          allowExplicit: false,
+          excludedArtists: ['Drake'],
+        }),
+      );
+
+      expect(filtered.eligibleTracks).toEqual([FIXTURE_DAFT_PUNK, FIXTURE_TAME_IMPALA]);
+      expect(filtered.rejectedTracks).toEqual([explicitDrake]);
+      expect(filtered.rejectedExplicitCount).toBe(1);
+      expect(filtered.rejectedExcludedArtistCount).toBe(1);
+    });
+
+    it('CA-4: reports all_tracks_excluded_artist and all_tracks_filtered accurately', () => {
+      const onlyExcluded = validateAndFit({
+        resolvedTracks: [FIXTURE_DRAKE, FIXTURE_FUTURE_AND_DRAKE],
+        constraints: createConstraints({
+          allowExplicit: true,
+          excludedArtists: ['Drake'],
+          targetTrackCount: 2,
+        }),
+      });
+
+      expect(onlyExcluded.validatedTracks).toEqual([]);
+      expect(onlyExcluded.rejectedTracks).toEqual([FIXTURE_DRAKE, FIXTURE_FUTURE_AND_DRAKE]);
+      expect(onlyExcluded.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 2,
+        missingDurationSec: 0,
+        reason: 'all_tracks_excluded_artist',
+      });
+
+      const mixedFiltered = validateAndFit({
+        resolvedTracks: [FIXTURE_KENDRICK_EXPLICIT, FIXTURE_DRAKE],
+        constraints: createConstraints({
+          allowExplicit: false,
+          excludedArtists: ['Drake'],
+          targetTrackCount: 2,
+        }),
+      });
+
+      expect(mixedFiltered.validatedTracks).toEqual([]);
+      expect(mixedFiltered.rejectedTracks).toEqual([FIXTURE_KENDRICK_EXPLICIT, FIXTURE_DRAKE]);
+      expect(mixedFiltered.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 2,
+        missingDurationSec: 0,
+        reason: 'all_tracks_filtered',
+      });
+
+      const doubleInfractionOnly = validateAndFit({
+        resolvedTracks: [{ ...FIXTURE_DRAKE, explicit: true }],
+        constraints: createConstraints({
+          allowExplicit: false,
+          excludedArtists: ['Drake'],
+          targetTrackCount: 1,
+        }),
+      });
+
+      expect(doubleInfractionOnly.validatedTracks).toEqual([]);
+      expect(doubleInfractionOnly.rejectedTracks).toHaveLength(1);
+      expect(doubleInfractionOnly.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 1,
+        missingDurationSec: 0,
+        reason: 'all_tracks_filtered',
+      });
+    });
+  });
+
+  describe('CA-2: preservation of tracks without preview, cover, or ISRC', () => {
+    it('CA-2: keeps eligible tracks with null previewUrl, coverUrl, and isrc in validatedTracks', () => {
+      const result = validateAndFit({
+        resolvedTracks: [FIXTURE_DAFT_PUNK, FIXTURE_KHRUANGBIN_NO_PREVIEW],
+        constraints: createConstraints({
+          allowExplicit: false,
+          targetTrackCount: 2,
+        }),
+      });
+
+      expect(result.validatedTracks).toEqual([FIXTURE_DAFT_PUNK, FIXTURE_KHRUANGBIN_NO_PREVIEW]);
+      expect(result.rejectedTracks).toEqual([]);
+      expect(result.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+    });
+  });
+
+  describe('CA-3 & CA-4: targetTrackCount, default 10-15 range, duration-only, and null constraints', () => {
+    it('CA-3: truncates surplus eligible tracks beyond targetTrackCount without putting them in rejectedTracks', () => {
+      const pool = buildTrackPool(14);
+
+      const result = validateAndFit({
+        resolvedTracks: pool,
+        constraints: createConstraints({ targetTrackCount: 10 }),
+      });
+
+      expect(result.validatedTracks).toEqual(pool.slice(0, 10));
+      expect(result.rejectedTracks).toEqual([]);
+      expect(result.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect('reason' in result.gapReport).toBe(false);
+    });
+
+    it('CA-3: accepts exact boundary targetTrackCount values (1, 10, 50)', () => {
+      for (const target of [MIN_TARGET_TRACK_COUNT, 10, MAX_TARGET_TRACK_COUNT]) {
+        const pool = buildTrackPool(target);
+        const result = validateAndFit({
+          resolvedTracks: pool,
+          constraints: createConstraints({ targetTrackCount: target }),
+        });
+
+        expect(result.validatedTracks).toHaveLength(target);
+        expect(result.rejectedTracks).toEqual([]);
+        expect(result.gapReport).toEqual({
+          satisfied: true,
+          missingTracks: 0,
+          missingDurationSec: 0,
+        });
+        expect('reason' in result.gapReport).toBe(false);
+      }
+    });
+
+    it('CA-4: reports exact missingTracks when pool is smaller than targetTrackCount', () => {
+      const pool = buildTrackPool(7);
+
+      const result = validateAndFit({
+        resolvedTracks: pool,
+        constraints: createConstraints({ targetTrackCount: 10 }),
+      });
+
+      expect(result.validatedTracks).toEqual(pool);
+      expect(result.rejectedTracks).toEqual([]);
+      expect(result.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 3,
+        missingDurationSec: 0,
+        reason: 'insufficient_tracks',
+      });
+    });
+
+    it('CA-3: honors targetTrackCount when targetDurationSec is also specified', () => {
+      const pool = buildTrackPool(12);
+
+      const result = validateAndFit({
+        resolvedTracks: pool,
+        constraints: createConstraints({ targetTrackCount: 8, targetDurationSec: 1800 }),
+      });
+
+      expect(result.validatedTracks).toEqual(pool.slice(0, 8));
+      expect(result.rejectedTracks).toEqual([]);
+      expect(result.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+    });
+
+    it('CA-3 & CA-4: enforces default 10-15 range across exact boundaries (9, 10, 12, 15, 21)', () => {
+      const constraints = createConstraints();
+
+      const nine = validateAndFit({ resolvedTracks: buildTrackPool(9), constraints });
+      expect(nine.validatedTracks).toHaveLength(9);
+      expect(nine.rejectedTracks).toEqual([]);
+      expect(nine.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 1,
+        missingDurationSec: 0,
+        reason: 'insufficient_tracks',
+      });
+
+      for (const size of [DEFAULT_MIN_TRACKS, 12, DEFAULT_MAX_TRACKS]) {
+        const result = validateAndFit({ resolvedTracks: buildTrackPool(size), constraints });
+        expect(result.validatedTracks).toHaveLength(size);
+        expect(result.rejectedTracks).toEqual([]);
+        expect(result.gapReport).toEqual({
+          satisfied: true,
+          missingTracks: 0,
+          missingDurationSec: 0,
+        });
+        expect('reason' in result.gapReport).toBe(false);
+      }
+
+      const twentyOnePool = buildTrackPool(21);
+      const twentyOne = validateAndFit({ resolvedTracks: twentyOnePool, constraints });
+      expect(twentyOne.validatedTracks).toEqual(twentyOnePool.slice(0, DEFAULT_MAX_TRACKS));
+      expect(twentyOne.rejectedTracks).toEqual([]);
+      expect(twentyOne.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+    });
+
+    it('CA-3 & CA-4: preserves all eligible tracks in duration-only mode and reports missingTracks 1 only when empty', () => {
+      const pool = buildTrackPool(22);
+
+      const satisfied = validateAndFit({
+        resolvedTracks: pool,
+        constraints: createConstraints({ targetDurationSec: 5400 }),
+      });
+
+      expect(satisfied.validatedTracks).toEqual(pool);
+      expect(satisfied.rejectedTracks).toEqual([]);
+      expect(satisfied.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect('reason' in satisfied.gapReport).toBe(false);
+
+      const empty = validateAndFit({
+        resolvedTracks: [],
+        constraints: createConstraints({ targetDurationSec: 2700 }),
+      });
+
+      expect(empty.validatedTracks).toEqual([]);
+      expect(empty.rejectedTracks).toEqual([]);
+      expect(empty.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 1,
+        missingDurationSec: 0,
+        reason: 'no_resolved_tracks',
+      });
+
+      const allExplicit = validateAndFit({
+        resolvedTracks: [FIXTURE_KENDRICK_EXPLICIT, FIXTURE_DR_DRE_EXPLICIT],
+        constraints: createConstraints({ allowExplicit: false, targetDurationSec: 2700 }),
+      });
+
+      expect(allExplicit.validatedTracks).toEqual([]);
+      expect(allExplicit.rejectedTracks).toEqual([
+        FIXTURE_KENDRICK_EXPLICIT,
+        FIXTURE_DR_DRE_EXPLICIT,
+      ]);
+      expect(allExplicit.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 1,
+        missingDurationSec: 0,
+        reason: 'all_tracks_explicit',
+      });
+    });
+
+    it('CA-4: reports no_resolved_tracks with exact missingTracks when resolvedTracks is empty', () => {
+      const withTarget = validateAndFit({
+        resolvedTracks: [],
+        constraints: createConstraints({ targetTrackCount: 6 }),
+      });
+      expect(withTarget).toEqual({
+        validatedTracks: [],
+        rejectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 6,
+          missingDurationSec: 0,
+          reason: 'no_resolved_tracks',
+        },
+      });
+
+      const withDefault = validateAndFit({
+        resolvedTracks: [],
+        constraints: createConstraints(),
+      });
+      expect(withDefault.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: DEFAULT_MIN_TRACKS,
+        missingDurationSec: 0,
+        reason: 'no_resolved_tracks',
+      });
+
+      const directSelect = selectTracksByCount([], null);
+      expect(directSelect).toEqual({
+        selectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: DEFAULT_MIN_TRACKS,
+          missingDurationSec: 0,
+          reason: 'no_resolved_tracks',
+        },
+      });
+    });
+
+    it('CA-3: falls back deterministically to allowExplicit true and default 10-15 when constraints is null', () => {
+      const poolWithExplicit = [
+        FIXTURE_KENDRICK_EXPLICIT,
+        FIXTURE_DR_DRE_EXPLICIT,
+        ...buildTrackPool(16),
+      ];
+
+      const capped = validateAndFit({
+        resolvedTracks: poolWithExplicit,
+        constraints: null,
+      });
+
+      expect(capped.validatedTracks).toEqual(poolWithExplicit.slice(0, DEFAULT_MAX_TRACKS));
+      expect(capped.rejectedTracks).toEqual([]);
+      expect(capped.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+
+      const short = validateAndFit({
+        resolvedTracks: buildTrackPool(9, true),
+        constraints: null,
+      });
+
+      expect(short.validatedTracks).toHaveLength(9);
+      expect(short.rejectedTracks).toEqual([]);
+      expect(short.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 1,
+        missingDurationSec: 0,
+        reason: 'insufficient_tracks',
+      });
+    });
+  });
+
+  describe('CA-5: custom options.selectTracks seam', () => {
+    it('CA-5: delegates eligible tracks, constraints, and filterSummary to options.selectTracks', () => {
+      const customGapReport: PlaylistGapReport = {
+        satisfied: false,
+        missingTracks: 0,
+        missingDurationSec: 180,
+        reason: 'insufficient_tracks',
+      };
+      const selectTracks = vi.fn<TrackSelectorFn>((eligibleTracks) => ({
+        selectedTracks: eligibleTracks.slice(-1),
+        gapReport: customGapReport,
+      }));
+      const constraints = createConstraints({
+        allowExplicit: false,
+        excludedArtists: ['Drake'],
+        targetDurationSec: 1800,
+      });
+
+      const node = createValidateAndFitNode({ selectTracks });
+      const result = node({
+        resolvedTracks: [
+          FIXTURE_DAFT_PUNK,
+          FIXTURE_KENDRICK_EXPLICIT,
+          FIXTURE_DRAKE,
+          FIXTURE_TAME_IMPALA,
+        ],
+        constraints,
+      });
+
+      expect(selectTracks).toHaveBeenCalledTimes(1);
+      expect(selectTracks).toHaveBeenCalledWith(
+        [FIXTURE_DAFT_PUNK, FIXTURE_TAME_IMPALA],
+        constraints,
+        {
+          rejectedExplicitCount: 1,
+          rejectedExcludedArtistCount: 1,
+        },
+      );
+      expect(result).toEqual({
+        validatedTracks: [FIXTURE_TAME_IMPALA],
+        rejectedTracks: [FIXTURE_KENDRICK_EXPLICIT, FIXTURE_DRAKE],
+        gapReport: customGapReport,
+      });
+    });
+  });
+});

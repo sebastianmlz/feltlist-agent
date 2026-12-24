@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Filtros duros, selección por cantidad, reporte de brechas y pruebas unitarias**
+- [x] **T1 — Filtros duros, selección por cantidad, reporte de brechas y pruebas unitarias**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/agent/nodes/validate-and-fit.node.ts`, `src/agent/nodes/validate-and-fit.node.spec.ts`
   - `complejidad:` media
