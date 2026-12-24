@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Grafo lineal compilado (`compilePlaylistGraph`) y runner inyectable (`PlaylistGraphRunner`) + pruebas unitarias**
+- [x] **T1 — Grafo lineal compilado (`compilePlaylistGraph`) y runner inyectable (`PlaylistGraphRunner`) + pruebas unitarias**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/agent/playlist.graph.ts`, `src/agent/playlist.graph.spec.ts`
   - `complejidad:` media
