@@ -12,7 +12,7 @@
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | :-: | --- |
 | Spec | omitida | 0 | 0 | 1 sola auditoría al final por política SDD |
-| Rama | pendiente | 0 | 0 | |
+| Rama | claude-sonnet-5-5 (low) | 2 | 0 | H1 ya cubierto por reducer+tests; H2, O1 y O2 omitidos en Gate 2 |
 
 ## Observaciones del evaluador
 
