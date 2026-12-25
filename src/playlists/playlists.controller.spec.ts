@@ -1,0 +1,175 @@
+import 'reflect-metadata';
+import { HttpStatus, RequestMethod } from '@nestjs/common';
+import {
+  HTTP_CODE_METADATA,
+  METHOD_METADATA,
+  PATH_METADATA,
+  ROUTE_ARGS_METADATA,
+} from '@nestjs/common/constants';
+import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
+import { Test } from '@nestjs/testing';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEEZER_ATTRIBUTION } from '@/catalog';
+import { DomainException, ErrorEnvelopeDto } from '@/common';
+import { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
+import { GeneratePlaylistResponseDto } from './dto/generate-playlist-response.dto';
+import { PlaylistsController } from './playlists.controller';
+import { PlaylistsService } from './playlists.service';
+
+const SWAGGER_API_TAGS = 'swagger/apiUseTags';
+const SWAGGER_API_OPERATION = 'swagger/apiOperation';
+const SWAGGER_API_RESPONSE = 'swagger/apiResponse';
+
+function createPlaylistResponse(): GeneratePlaylistResponseDto {
+  return {
+    title: 'Late Night Focus',
+    moodSummary: 'Minimal instrumental tracks for deep work.',
+    coverCollageUrls: ['https://e-cdns-images.dzcdn.net/images/cover/10/250x250.jpg'],
+    totalDurationSec: 240,
+    trackCount: 1,
+    constraintsApplied: {
+      allowExplicit: false,
+      popularityBalance: 'discovery',
+      moodTags: ['ambient', 'focus'],
+    },
+    attribution: {
+      providers: ['deezer'],
+      deezer: DEEZER_ATTRIBUTION,
+    },
+    metrics: {
+      llmCalls: 1,
+      retryCount: 0,
+      resolvedCount: 1,
+      fallbackUsedCount: 0,
+      latencyMs: 980,
+    },
+    tracks: [
+      {
+        isrc: 'USRC12345678',
+        deezerTrackId: '999',
+        title: 'Driftwood',
+        artist: 'Tape Echo',
+        album: 'Quiet Rooms',
+        durationSec: 240,
+        explicit: false,
+        popularityRank: 120000,
+        coverUrl: 'https://e-cdns-images.dzcdn.net/images/cover/10/250x250.jpg',
+        previewUrl: 'https://cdns-preview.dzcdn.net/stream/999.mp3',
+        previewSource: 'deezer',
+        externalUrl: 'https://www.deezer.com/track/999',
+      },
+    ],
+  };
+}
+
+describe('PlaylistsController', () => {
+  const generateMock = vi.fn<PlaylistsService['generate']>();
+  let controller: PlaylistsController;
+
+  beforeEach(async () => {
+    generateMock.mockReset();
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [PlaylistsController],
+      providers: [
+        {
+          provide: PlaylistsService,
+          useValue: { generate: generateMock },
+        },
+      ],
+    }).compile();
+
+    controller = moduleRef.get(PlaylistsController);
+  });
+
+  it('CA-1: delegates generate(dto) to PlaylistsService.generate and returns the playlist', async () => {
+    const dto: GeneratePlaylistRequestDto = {
+      prompt: 'minimal instrumental tracks for deep work',
+    };
+    const response = createPlaylistResponse();
+    generateMock.mockResolvedValue(response);
+
+    const result = await controller.generate(dto);
+
+    expect(generateMock).toHaveBeenCalledTimes(1);
+    expect(generateMock).toHaveBeenCalledWith(dto);
+    expect(result).toBe(response);
+  });
+
+  it('CA-1: configures POST /playlists/generate route returning HTTP 200 OK', () => {
+    const generateHandler = PlaylistsController.prototype.generate;
+
+    expect(Reflect.getMetadata(PATH_METADATA, PlaylistsController)).toBe('playlists');
+    expect(Reflect.getMetadata(PATH_METADATA, generateHandler)).toBe('generate');
+    expect(Reflect.getMetadata(METHOD_METADATA, generateHandler)).toBe(RequestMethod.POST);
+    expect(Reflect.getMetadata(HTTP_CODE_METADATA, generateHandler)).toBe(HttpStatus.OK);
+  });
+
+  it('CA-2: binds the generate request body parameter to GeneratePlaylistRequestDto', () => {
+    const routeArgs = Reflect.getMetadata(ROUTE_ARGS_METADATA, PlaylistsController, 'generate') as
+      Record<string, { index: number }> | undefined;
+    const paramTypes = Reflect.getMetadata(
+      'design:paramtypes',
+      PlaylistsController.prototype,
+      'generate',
+    ) as unknown[] | undefined;
+
+    expect(routeArgs).toBeDefined();
+    const bodyArgKey = Object.keys(routeArgs ?? {}).find((key) =>
+      key.startsWith(`${RouteParamtypes.BODY}:`),
+    );
+    expect(bodyArgKey).toBeDefined();
+    expect(paramTypes?.[0]).toBe(GeneratePlaylistRequestDto);
+  });
+
+  it.each([
+    {
+      label: '422 INSUFFICIENT_TRACKS',
+      error: new DomainException(
+        'INSUFFICIENT_TRACKS',
+        'No valid tracks found',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      ),
+    },
+    {
+      label: '429 LLM_QUOTA_EXCEEDED',
+      error: new DomainException(
+        'LLM_QUOTA_EXCEEDED',
+        'Quota exceeded',
+        HttpStatus.TOO_MANY_REQUESTS,
+      ),
+    },
+    {
+      label: '503 LLM_UNAVAILABLE',
+      error: new DomainException(
+        'LLM_UNAVAILABLE',
+        'Provider unavailable',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      ),
+    },
+  ])('CA-4: propagates errors thrown by PlaylistsService ($label)', async ({ error }) => {
+    const dto: GeneratePlaylistRequestDto = { prompt: 'sad acoustic songs' };
+    generateMock.mockRejectedValue(error);
+
+    await expect(controller.generate(dto)).rejects.toBe(error);
+  });
+
+  it('CA-4: declares Swagger tag playlists, operation metadata, and 200/400/422/429/503/504 responses', () => {
+    const generateHandler = PlaylistsController.prototype.generate;
+    const tags = Reflect.getMetadata(SWAGGER_API_TAGS, PlaylistsController) as string[] | undefined;
+    const operation = Reflect.getMetadata(SWAGGER_API_OPERATION, generateHandler) as
+      Record<string, unknown> | undefined;
+    const responses = Reflect.getMetadata(SWAGGER_API_RESPONSE, generateHandler) as
+      Record<string, { type?: unknown }> | undefined;
+
+    expect(tags).toContain('playlists');
+    expect(operation).toBeDefined();
+    expect(responses?.['200']?.type).toBe(GeneratePlaylistResponseDto);
+
+    for (const status of ['400', '422', '429', '503', '504'] as const) {
+      expect(responses?.[status]?.type, `response ${status} should use ErrorEnvelopeDto`).toBe(
+        ErrorEnvelopeDto,
+      );
+    }
+  });
+});

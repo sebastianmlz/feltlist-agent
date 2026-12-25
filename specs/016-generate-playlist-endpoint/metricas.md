@@ -5,7 +5,7 @@
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
 | T1 | Astra Medium | 0 | Tester → Neon Medium (fix lint imports) | pnpm add dejó warning ERR_PNPM_IGNORED_BUILDS (@scarf/scarf, @swc/core, esbuild) |
-| T2 | Astra Medium | 0 | ninguno | |
+| T2 | Astra Medium | 0 | Tester → Neon Medium (fix TS2322 `underground` → `discovery`) | |
 | T3 | Astra Medium | 0 | ninguno | |
 
 ## Auditorías

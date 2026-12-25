@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: instala `class-validator` y `class-transformer` vía `pnpm add`, define `ErrorDetailDto`/`ErrorEnvelopeDto` en `src/common/`, crea `GeneratePlaylistRequestDto` (trim, `minLength: 3`, `maxLength: 1000`) y los response DTOs v1.0.0 con `@ApiProperty`/`@ApiPropertyOptional` (incluyendo `type: String, nullable: true` en campos anulables) y agrega pruebas unitarias de validación y compatibilidad de tipos.
 
-- [ ] **T2 — Implement PlaylistsService, PlaylistsController and PlaylistsModule**
+- [x] **T2 — Implement PlaylistsService, PlaylistsController and PlaylistsModule**
   - `cubre:` CA-1, CA-2, CA-4
   - `archivos:` `src/playlists/playlists.service.ts`, `src/playlists/playlists.controller.ts`, `src/playlists/playlists.module.ts`, `src/playlists/index.ts`, `src/playlists/playlists.service.spec.ts`, `src/playlists/playlists.controller.spec.ts`
   - `complejidad:` baja
