@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
-| T1 | — | 0 | ninguno | |
+| T1 | codex gpt-6.3-astra (medium) | 0 | ninguno | .env.example actualizado por orquestador; formato prettier corregido en env.schema.spec.ts |
 | T2 | — | 0 | ninguno | |
 | T3 | — | 0 | ninguno | |
 | T4 | — | 0 | ninguno | |

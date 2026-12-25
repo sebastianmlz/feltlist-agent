@@ -27,6 +27,22 @@ export class AppConfigService {
     return this.env.GEMINI_MODEL;
   }
 
+  get langsmithTracing(): boolean {
+    return this.env.LANGSMITH_TRACING;
+  }
+
+  get langsmithApiKey(): string {
+    return this.env.LANGSMITH_API_KEY;
+  }
+
+  get langsmithProject(): string {
+    return this.env.LANGSMITH_PROJECT;
+  }
+
+  get langsmithEndpoint(): string | undefined {
+    return this.env.LANGSMITH_ENDPOINT || undefined;
+  }
+
   get corsOrigins(): readonly string[] {
     return this.env.CORS_ORIGINS;
   }

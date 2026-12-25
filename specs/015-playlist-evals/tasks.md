@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Add optional LangSmith env config with privacy guards**
+- [x] **T1 — Add optional LangSmith env config with privacy guards**
   - `cubre:` CA-3
   - `archivos:` `src/config/env.schema.ts`, `src/config/app-config.service.ts`, `src/config/env.schema.spec.ts`, `.env.example`
   - `complejidad:` baja
