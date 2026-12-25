@@ -1,0 +1,329 @@
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
+import { EVAL_DATASET_VERSION } from './dataset';
+import {
+  EVALUATOR_NAMES,
+  type CaseEvaluatorScores,
+  type EvalCaseResult,
+  type EvalLanguage,
+  type EvalRunReport,
+  type EvaluatorName,
+  type EvaluatorScore,
+  type EvaluatorSummaryScores,
+  type PlaylistEvalCase,
+  type PlaylistEvalExpected,
+} from './eval.types';
+import { DEFAULT_EVAL_DELAY_MS } from './eval-runner';
+import { formatEvalSummary, parseEvalCliArgs } from './eval-playlists.cli';
+import { parseCompareCliArgs } from './eval-compare.cli';
+import * as evalsBarrel from './index';
+import type {
+  CaseComparison,
+  EvalComparisonReport,
+  EvalGraphExecutor,
+  EvalTracerFactory,
+  EvalTracerFactoryInput,
+  EvalTracingConfig,
+  EvaluatorDelta,
+  RunPlaylistEvalSuiteOptions,
+} from './index';
+
+function createSampleReport(overrides: Partial<EvalRunReport> = {}): EvalRunReport {
+  const okCase: EvalCaseResult = {
+    caseId: 'duration-30min-focus-en',
+    prompt: 'Give me 30 minutes of calm instrumental music to help me focus while studying.',
+    language: 'en',
+    status: 'ok',
+    latencyMs: 320,
+    metrics: {
+      llmCalls: 1,
+      retryCount: 0,
+      proposedCount: 10,
+      resolvedCount: 10,
+      trackCount: 10,
+      totalDurationSec: 1800,
+      fallbackUsedCount: 1,
+    },
+    scores: {
+      constraintCompliance: { score: 1, passed: true, details: '1/1' },
+      resolutionRate: { score: 1, passed: true, details: '10/10' },
+      noDuplicates: { score: 1, passed: true, details: '10/10' },
+      previewCoverage: { score: 0.9, passed: true, details: '9/10' },
+      llmBudget: { score: 1, passed: true, details: '1 call (optimal)' },
+    },
+    overallScore: 0.98,
+  };
+
+  const errorCase: EvalCaseResult = {
+    caseId: 'count-8-rock-es',
+    prompt: 'Quiero exactamente 8 canciones de rock para empezar el día con energía.',
+    language: 'es',
+    status: 'error',
+    errorCode: 'LLM_RATE_LIMITED',
+    errorMessage: '429 quota exceeded',
+    latencyMs: 150,
+    metrics: {
+      llmCalls: 0,
+      retryCount: 0,
+      proposedCount: 0,
+      resolvedCount: 0,
+      trackCount: 0,
+      totalDurationSec: 0,
+      fallbackUsedCount: 0,
+    },
+    scores: {
+      constraintCompliance: { score: 0, passed: false, details: 'no_playlist' },
+      resolutionRate: { score: 0, passed: false, details: '0/0' },
+      noDuplicates: { score: 0, passed: false, details: '0 tracks' },
+      previewCoverage: { score: 0, passed: false, details: '0/0' },
+      llmBudget: { score: 0, passed: false, details: '0 calls (out of budget)' },
+    },
+    overallScore: 0,
+  };
+
+  return {
+    schemaVersion: 1,
+    runId: 'run-cli-001',
+    timestamp: '2026-01-10T12:00:00.000Z',
+    datasetVersion: EVAL_DATASET_VERSION,
+    model: 'gemini-2.5-flash',
+    tag: 'prompt-v2',
+    tracingEnabled: false,
+    caseCount: 2,
+    successCount: 1,
+    errorCount: 1,
+    totalLlmCalls: 1,
+    averageScores: {
+      constraintCompliance: 0.5,
+      resolutionRate: 0.5,
+      noDuplicates: 0.5,
+      previewCoverage: 0.45,
+      llmBudget: 0.5,
+    },
+    overallScore: 0.49,
+    cases: [okCase, errorCase],
+    ...overrides,
+  };
+}
+
+describe('eval-playlists.cli', () => {
+  let globalFetchSpy: MockInstance<typeof globalThis.fetch>;
+
+  beforeEach(() => {
+    globalFetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected network call in eval-cli.spec.ts'));
+  });
+
+  afterEach(() => {
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('CA-1: parseEvalCliArgs returns default delayMs and undefined optional fields when argv is empty', () => {
+    const parsed = parseEvalCliArgs([]);
+
+    expect(parsed).toEqual({
+      delayMs: DEFAULT_EVAL_DELAY_MS,
+    });
+    expect(parsed.caseId).toBeUndefined();
+    expect(parsed.limit).toBeUndefined();
+    expect(parsed.tag).toBeUndefined();
+    expect(parsed.outPath).toBeUndefined();
+    expect(parsed.baselinePath).toBeUndefined();
+  });
+
+  it('CA-1 & CA-2: parseEvalCliArgs parses all supported flags together including zero delay', () => {
+    const parsed = parseEvalCliArgs([
+      '--case',
+      'count-8-rock-es',
+      '--limit',
+      '3',
+      '--delay-ms',
+      '0',
+      '--tag',
+      'candidate-v2',
+      '--out',
+      '.evals/custom-out.json',
+      '--baseline',
+      '.evals/baseline.json',
+    ]);
+
+    expect(parsed).toEqual({
+      caseId: 'count-8-rock-es',
+      limit: 3,
+      delayMs: 0,
+      tag: 'candidate-v2',
+      outPath: '.evals/custom-out.json',
+      baselinePath: '.evals/baseline.json',
+    });
+  });
+
+  it('CA-1: parseEvalCliArgs rejects unknown flags and unexpected positional arguments', () => {
+    expect(() => parseEvalCliArgs(['--unknown'])).toThrow(/unknown/i);
+    expect(() => parseEvalCliArgs(['--foo', 'bar'])).toThrow(/foo/i);
+    expect(() => parseEvalCliArgs(['positional-arg'])).toThrow(/positional-arg/i);
+  });
+
+  it('CA-1: parseEvalCliArgs rejects missing or blank flag values', () => {
+    expect(() => parseEvalCliArgs(['--case'])).toThrow(/--case/i);
+    expect(() => parseEvalCliArgs(['--case', '   '])).toThrow(/--case/i);
+    expect(() => parseEvalCliArgs(['--limit'])).toThrow(/--limit/i);
+    expect(() => parseEvalCliArgs(['--delay-ms'])).toThrow(/--delay-ms/i);
+    expect(() => parseEvalCliArgs(['--tag'])).toThrow(/--tag/i);
+    expect(() => parseEvalCliArgs(['--tag', ''])).toThrow(/--tag/i);
+    expect(() => parseEvalCliArgs(['--out'])).toThrow(/--out/i);
+    expect(() => parseEvalCliArgs(['--out', '   '])).toThrow(/--out/i);
+    expect(() => parseEvalCliArgs(['--baseline'])).toThrow(/--baseline/i);
+    expect(() => parseEvalCliArgs(['--baseline', ''])).toThrow(/--baseline/i);
+  });
+
+  it('CA-1: parseEvalCliArgs rejects invalid numeric values for --limit and --delay-ms', () => {
+    expect(() => parseEvalCliArgs(['--limit', '0'])).toThrow(/limit/i);
+    expect(() => parseEvalCliArgs(['--limit', '-2'])).toThrow(/limit/i);
+    expect(() => parseEvalCliArgs(['--limit', '1.5'])).toThrow(/limit/i);
+    expect(() => parseEvalCliArgs(['--limit', 'abc'])).toThrow(/limit/i);
+
+    expect(() => parseEvalCliArgs(['--delay-ms', '-1'])).toThrow(/delay/i);
+    expect(() => parseEvalCliArgs(['--delay-ms', '12.5'])).toThrow(/delay/i);
+    expect(() => parseEvalCliArgs(['--delay-ms', 'fast'])).toThrow(/delay/i);
+  });
+
+  it('CA-1: formatEvalSummary includes metadata, all 5 evaluator scores, LLM calls, and per-case errors', () => {
+    const report = createSampleReport();
+    const summary = formatEvalSummary(report);
+
+    expect(summary).toContain('run-cli-001');
+    expect(summary).toContain('gemini-2.5-flash');
+    expect(summary).toContain('prompt-v2');
+    expect(summary).toContain(EVAL_DATASET_VERSION);
+    expect(summary).toContain('1');
+    expect(summary).toContain('0.4900');
+
+    for (const evaluatorName of EVALUATOR_NAMES) {
+      expect(summary).toContain(evaluatorName);
+    }
+    expect(summary).toContain('0.5000');
+    expect(summary).toContain('0.4500');
+
+    expect(summary).toContain('duration-30min-focus-en');
+    expect(summary).toContain('count-8-rock-es');
+    expect(summary).toContain('LLM_RATE_LIMITED');
+    expect(summary).toContain('429 quota exceeded');
+  });
+
+  it('CA-1: formatEvalSummary handles reports without tag', () => {
+    const report = createSampleReport({ tag: undefined });
+    const summary = formatEvalSummary(report);
+
+    expect(summary).toContain('gemini-2.5-flash');
+    expect(summary).toContain(EVAL_DATASET_VERSION);
+    expect(summary).not.toContain('undefined');
+  });
+});
+
+describe('eval-compare.cli', () => {
+  let globalFetchSpy: MockInstance<typeof globalThis.fetch>;
+
+  beforeEach(() => {
+    globalFetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected network call in eval-cli.spec.ts'));
+  });
+
+  afterEach(() => {
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('CA-2: parseCompareCliArgs parses two valid file paths into baselinePath and candidatePath', () => {
+    const parsed = parseCompareCliArgs(['.evals/baseline.json', '.evals/candidate.json']);
+
+    expect(parsed).toEqual({
+      baselinePath: '.evals/baseline.json',
+      candidatePath: '.evals/candidate.json',
+    });
+  });
+
+  it('CA-2: parseCompareCliArgs rejects missing, extra, or blank file paths', () => {
+    expect(() => parseCompareCliArgs([])).toThrow(/baseline|candidate|usage|arguments/i);
+    expect(() => parseCompareCliArgs(['.evals/baseline.json'])).toThrow(
+      /baseline|candidate|usage|arguments/i,
+    );
+    expect(() => parseCompareCliArgs(['a.json', 'b.json', 'c.json'])).toThrow(
+      /baseline|candidate|usage|arguments/i,
+    );
+    expect(() => parseCompareCliArgs(['   ', 'b.json'])).toThrow(/baseline|candidate|path|empty/i);
+    expect(() => parseCompareCliArgs(['a.json', ''])).toThrow(/baseline|candidate|path|empty/i);
+  });
+});
+
+describe('evals barrel (src/evals/index.ts)', () => {
+  let globalFetchSpy: MockInstance<typeof globalThis.fetch>;
+
+  beforeEach(() => {
+    globalFetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected network call in eval-cli.spec.ts'));
+  });
+
+  afterEach(() => {
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('CA-1 & CA-3: re-exports library modules and excludes CLI entrypoints', () => {
+    expect(evalsBarrel.EVALUATOR_NAMES).toBe(EVALUATOR_NAMES);
+    expect(evalsBarrel.EVAL_DATASET_VERSION).toBe(EVAL_DATASET_VERSION);
+    expect(evalsBarrel.PLAYLIST_EVAL_DATASET).toHaveLength(6);
+    expect(typeof evalsBarrel.selectEvalCases).toBe('function');
+
+    expect(typeof evalsBarrel.evaluateConstraintCompliance).toBe('function');
+    expect(typeof evalsBarrel.evaluateResolutionRate).toBe('function');
+    expect(typeof evalsBarrel.evaluateNoDuplicates).toBe('function');
+    expect(typeof evalsBarrel.evaluatePreviewCoverage).toBe('function');
+    expect(typeof evalsBarrel.evaluateLlmBudget).toBe('function');
+    expect(typeof evalsBarrel.evaluatePlaylistCase).toBe('function');
+    expect(typeof evalsBarrel.aggregateEvalScores).toBe('function');
+
+    expect(evalsBarrel.DEFAULT_EVAL_DELAY_MS).toBe(DEFAULT_EVAL_DELAY_MS);
+    expect(typeof evalsBarrel.createLangSmithTracer).toBe('function');
+    expect(typeof evalsBarrel.runPlaylistEvalSuite).toBe('function');
+
+    expect(evalsBarrel.evalReportSchema).toBeDefined();
+    expect(typeof evalsBarrel.parseEvalReport).toBe('function');
+    expect(typeof evalsBarrel.compareEvalReports).toBe('function');
+    expect(typeof evalsBarrel.formatComparisonReport).toBe('function');
+
+    expect('parseEvalCliArgs' in evalsBarrel).toBe(false);
+    expect('formatEvalSummary' in evalsBarrel).toBe(false);
+    expect('parseCompareCliArgs' in evalsBarrel).toBe(false);
+  });
+
+  it('CA-1 & CA-2: re-exports library TypeScript types', () => {
+    expectTypeOf<evalsBarrel.EvaluatorName>().toEqualTypeOf<EvaluatorName>();
+    expectTypeOf<evalsBarrel.EvalLanguage>().toEqualTypeOf<EvalLanguage>();
+    expectTypeOf<evalsBarrel.PlaylistEvalExpected>().toEqualTypeOf<PlaylistEvalExpected>();
+    expectTypeOf<evalsBarrel.PlaylistEvalCase>().toEqualTypeOf<PlaylistEvalCase>();
+    expectTypeOf<evalsBarrel.EvaluatorScore>().toEqualTypeOf<EvaluatorScore>();
+    expectTypeOf<evalsBarrel.CaseEvaluatorScores>().toEqualTypeOf<CaseEvaluatorScores>();
+    expectTypeOf<evalsBarrel.EvalCaseResult>().toEqualTypeOf<EvalCaseResult>();
+    expectTypeOf<evalsBarrel.EvaluatorSummaryScores>().toEqualTypeOf<EvaluatorSummaryScores>();
+    expectTypeOf<evalsBarrel.EvalRunReport>().toEqualTypeOf<EvalRunReport>();
+    expectTypeOf<EvalGraphExecutor>().toExtend<{ run: (...args: never[]) => unknown }>();
+    expectTypeOf<EvalTracingConfig>().toEqualTypeOf<{ enabled: boolean; projectName: string }>();
+    expectTypeOf<EvalTracerFactoryInput>().toExtend<{ projectName: string; tags: string[] }>();
+    expectTypeOf<EvalTracerFactory>().toBeFunction();
+    expectTypeOf<RunPlaylistEvalSuiteOptions>().toExtend<{ model: string }>();
+    expectTypeOf<EvaluatorDelta>().toEqualTypeOf<{
+      baseline: number;
+      candidate: number;
+      delta: number;
+    }>();
+    expectTypeOf<CaseComparison>().toExtend<{ caseId: string }>();
+    expectTypeOf<EvalComparisonReport>().toExtend<{
+      onlyInBaseline: string[];
+      onlyInCandidate: string[];
+    }>();
+  });
+});

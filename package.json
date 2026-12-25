@@ -15,6 +15,8 @@
     "test:watch": "vitest",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "test:hooks": "node --test .agents/hooks/reglas.test.mjs",
+    "eval:playlists": "nest build && node dist/evals/eval-playlists.cli.js",
+    "eval:compare": "nest build && node dist/evals/eval-compare.cli.js",
     "openapi:export": "nest build && node dist/openapi-export.js"
   },
   "dependencies": {

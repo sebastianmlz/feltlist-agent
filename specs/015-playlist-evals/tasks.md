@@ -23,7 +23,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: extiende `PlaylistGraphRunOptions` para reenviar opcionalmente `callbacks`, `tags`, `metadata` y `runName` (sin alterar corridas normales), implementa `runPlaylistEvalSuite` (secuencial, pacing configurable, aislamiento de errores por caso, `LangChainTracer` opcional solo para evals y flush de callbacks) e implementa `parseEvalReport`, `compareEvalReports` y `formatComparisonReport` con pruebas unitarias offline.
 
-- [ ] **T4 — Add manual eval and compare CLIs, barrel exports and npm scripts**
+- [x] **T4 — Add manual eval and compare CLIs, barrel exports and npm scripts**
   - `cubre:` CA-1, CA-2, CA-3
   - `archivos:` `src/evals/eval-playlists.cli.ts`, `src/evals/eval-compare.cli.ts`, `src/evals/index.ts`, `src/evals/eval-cli.spec.ts`, `package.json`, `.gitignore`
   - `complejidad:` baja
