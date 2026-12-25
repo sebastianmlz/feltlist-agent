@@ -12,7 +12,7 @@
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | --- | --- |
 | Spec | Sonnet 5.5 low | 0 | 0 | Opcional |
-| Rama | Sonnet 5.5 low | 0 | 0 | |
+| Rama | Sonnet 5.5 low | 2 | 0 | 2 hallazgos [baja] descartados en Gate 2 (saneamiento documentado en design.md y decisión 2A de grilling) |
 
 ## Observaciones del evaluador
 

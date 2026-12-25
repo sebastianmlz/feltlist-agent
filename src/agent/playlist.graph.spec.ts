@@ -730,8 +730,7 @@ describe('playlist.graph', () => {
         });
       });
       const catalog = createFakeCatalog((proposals) => {
-        const track =
-          proposals[0]?.artist === 'Artist Two' ? explicitTwoTrack : explicitOneTrack;
+        const track = proposals[0]?.artist === 'Artist Two' ? explicitTwoTrack : explicitOneTrack;
         return Promise.resolve(createResolutionResult({ tracks: [track] }));
       });
 
