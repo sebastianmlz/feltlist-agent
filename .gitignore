@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+.evals/
 .env
 .env.*
 !.env.example

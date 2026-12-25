@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import type { RunnableConfig } from '@langchain/core/runnables';
 import { END, START, StateGraph } from '@langchain/langgraph';
 import { CatalogService } from '@/catalog';
 import { LLM_PROVIDER_TOKEN, type LlmProvider } from './llm.types';
@@ -55,6 +56,10 @@ export interface PlaylistGraphOptions {
 
 export interface PlaylistGraphRunOptions {
   signal?: AbortSignal;
+  callbacks?: RunnableConfig['callbacks'];
+  tags?: string[];
+  metadata?: Record<string, unknown>;
+  runName?: string;
 }
 
 export interface CompiledPlaylistGraph {
@@ -128,9 +133,12 @@ export class PlaylistGraphRunner {
 
   run(prompt: string, options?: PlaylistGraphRunOptions): Promise<PlaylistGraphStateType> {
     const input: PlaylistGraphUpdateType = { prompt, metrics: { startedAtMs: this.now() } };
-    return this.graph.invoke(
-      input,
-      options?.signal !== undefined ? { signal: options.signal } : undefined,
-    );
+    const invokeOptions: PlaylistGraphRunOptions = {};
+    if (options?.signal !== undefined) invokeOptions.signal = options.signal;
+    if (options?.callbacks !== undefined) invokeOptions.callbacks = options.callbacks;
+    if (options?.tags !== undefined) invokeOptions.tags = options.tags;
+    if (options?.metadata !== undefined) invokeOptions.metadata = options.metadata;
+    if (options?.runName !== undefined) invokeOptions.runName = options.runName;
+    return this.graph.invoke(input, Object.keys(invokeOptions).length ? invokeOptions : undefined);
   }
 }

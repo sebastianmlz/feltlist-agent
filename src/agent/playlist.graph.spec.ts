@@ -1,4 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
+import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
+import type { RunnableConfig } from '@langchain/core/runnables';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   DEEZER_ATTRIBUTION,
@@ -176,6 +178,10 @@ describe('playlist.graph', () => {
       }>();
       expectTypeOf<PlaylistGraphRunOptions>().toEqualTypeOf<{
         signal?: AbortSignal;
+        callbacks?: RunnableConfig['callbacks'];
+        tags?: string[];
+        metadata?: Record<string, unknown>;
+        runName?: string;
       }>();
       expectTypeOf<CompiledPlaylistGraph>().toEqualTypeOf<{
         invoke(
@@ -1908,6 +1914,95 @@ describe('playlist.graph', () => {
       expect(caught).toBeInstanceOf(Error);
       expect((caught as Error).name).toBe('AbortError');
       expect(catalog.resolveBatch).not.toHaveBeenCalled();
+    });
+
+    it('CA-3: passes undefined invoke options when runner.run is called without optional fields', async () => {
+      const track = createTrack();
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Default Options Set',
+          moodSummary: 'Plain run without tracing.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['calm'],
+          },
+          proposedTracks: [createProposal()],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [track] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+      const compiledGraph = (runner as unknown as { graph: CompiledPlaylistGraph }).graph;
+      const invokeSpy = vi.spyOn(compiledGraph, 'invoke');
+
+      await runner.run('plain calm prompt');
+
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        { prompt: 'plain calm prompt', metrics: { startedAtMs: FIXED_NOW_MS } },
+        undefined,
+      );
+    });
+
+    it('CA-2 & CA-3: forwards callbacks, tags, metadata, runName, and signal when explicitly provided', async () => {
+      const track = createTrack();
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Traced Eval Set',
+          moodSummary: 'Run with explicit tracing options.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['focus'],
+          },
+          proposedTracks: [createProposal()],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [track] })),
+      );
+
+      const controller = new AbortController();
+      const handleChainStart = vi.fn();
+      const handler = BaseCallbackHandler.fromMethods({ handleChainStart });
+      const tags = ['feltlist-eval', 'case-1'];
+      const metadata = { evalRunId: 'run-1', caseId: 'case-1', synthetic: true };
+      const runName = 'eval:case-1';
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+      const compiledGraph = (runner as unknown as { graph: CompiledPlaylistGraph }).graph;
+      const invokeSpy = vi.spyOn(compiledGraph, 'invoke');
+
+      const state = await runner.run('focus music for eval', {
+        signal: controller.signal,
+        callbacks: [handler],
+        tags,
+        metadata,
+        runName,
+      });
+
+      expect(state.finalPlaylist?.trackCount).toBe(1);
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        { prompt: 'focus music for eval', metrics: { startedAtMs: FIXED_NOW_MS } },
+        {
+          signal: controller.signal,
+          callbacks: [handler],
+          tags,
+          metadata,
+          runName,
+        },
+      );
+      expect(handleChainStart).toHaveBeenCalled();
     });
   });
 
