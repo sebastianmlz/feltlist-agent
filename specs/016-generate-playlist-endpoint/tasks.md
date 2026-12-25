@@ -17,7 +17,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: implementa `PlaylistsService` delegando en `PlaylistGraphRunner` (con guard defensivo `INTERNAL_ERROR` si `finalPlaylist` es `null`), `PlaylistsController` exponiendo `POST /playlists/generate` con `@HttpCode(HttpStatus.OK)` y anotaciones Swagger de respuestas `200/400/422/429/503/504`, `PlaylistsModule` y barrel `index.ts`, con tests unitarios 100% offline.
 
-- [ ] **T3 — Wire global ValidationPipe, PlaylistsModule and regenerate OpenAPI contract**
+- [x] **T3 — Wire global ValidationPipe, PlaylistsModule and regenerate OpenAPI contract**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/app.module.ts`, `src/swagger.ts`, `openapi/openapi.json`, `test/app.e2e-spec.ts`
   - `complejidad:` media

@@ -1,21 +1,136 @@
-import type { INestApplication } from '@nestjs/common';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { HttpStatus, type INestApplication } from '@nestjs/common';
+import type {
+  OpenAPIObject,
+  ReferenceObject,
+  SchemaObject,
+} from '@nestjs/swagger/dist/interfaces/open-api-spec.interface';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PlaylistGraphRunner, type AssembledPlaylist, type PlaylistGraphStateType } from '@/agent';
 import { AppModule } from '@/app.module';
-import { REQUEST_ID_HEADER } from '@/common';
+import { DEEZER_ATTRIBUTION } from '@/catalog';
+import { DomainException, REQUEST_ID_HEADER } from '@/common';
+import { buildOpenApiDocument } from '@/swagger';
+
+function createAssembledPlaylist(): AssembledPlaylist {
+  return {
+    title: 'Late Night Lofi Study',
+    moodSummary: 'Warm, mellow lofi beats for focused study sessions.',
+    coverCollageUrls: [
+      'https://e-cdns-images.dzcdn.net/images/cover/1/250x250.jpg',
+      'https://e-cdns-images.dzcdn.net/images/cover/2/250x250.jpg',
+    ],
+    totalDurationSec: 390,
+    trackCount: 2,
+    constraintsApplied: {
+      targetDurationSec: 1800,
+      allowExplicit: false,
+      popularityBalance: 'balanced',
+      moodTags: ['lofi', 'chill', 'study'],
+    },
+    attribution: {
+      providers: ['deezer'],
+      deezer: DEEZER_ATTRIBUTION,
+    },
+    metrics: {
+      llmCalls: 1,
+      retryCount: 0,
+      resolvedCount: 2,
+      fallbackUsedCount: 0,
+      latencyMs: 1120,
+    },
+    tracks: [
+      {
+        isrc: 'USRC17607839',
+        deezerTrackId: '101',
+        title: 'Midnight Desk',
+        artist: 'Loft Tape',
+        album: 'Quiet Hours',
+        durationSec: 195,
+        explicit: false,
+        popularityRank: 410000,
+        coverUrl: 'https://e-cdns-images.dzcdn.net/images/cover/1/250x250.jpg',
+        previewUrl: 'https://cdns-preview.dzcdn.net/stream/1.mp3',
+        previewSource: 'deezer',
+        externalUrl: 'https://www.deezer.com/track/101',
+        reason: 'Relaxed beat for studying.',
+      },
+      {
+        isrc: null,
+        deezerTrackId: '102',
+        title: 'Rain On Glass',
+        artist: 'Paper Clouds',
+        album: 'Soft Focus',
+        durationSec: 195,
+        explicit: false,
+        popularityRank: 280000,
+        coverUrl: null,
+        previewUrl: null,
+        previewSource: 'none',
+        externalUrl: 'https://www.deezer.com/track/102',
+      },
+    ],
+  };
+}
+
+function createGraphState(
+  prompt: string,
+  finalPlaylist: AssembledPlaylist | null,
+): PlaylistGraphStateType {
+  return {
+    prompt,
+    title: finalPlaylist?.title ?? '',
+    moodSummary: finalPlaylist?.moodSummary ?? '',
+    constraints: finalPlaylist?.constraintsApplied ?? null,
+    pendingProposals: [],
+    proposedTracks: [],
+    resolvedTracks: finalPlaylist?.tracks ?? [],
+    unresolvedProposals: [],
+    attribution: finalPlaylist?.attribution ?? {
+      providers: [],
+      deezer: DEEZER_ATTRIBUTION,
+    },
+    validatedTracks: finalPlaylist?.tracks ?? [],
+    rejectedTracks: [],
+    gapReport: null,
+    retryCount: 0,
+    metrics: {
+      llmCalls: 1,
+      fallbackUsedCount: 0,
+      startedAtMs: 1000,
+    },
+    finalPlaylist,
+  };
+}
+
+function isSchemaObject(
+  schema: SchemaObject | ReferenceObject | undefined,
+): schema is SchemaObject {
+  return schema !== undefined && !('$ref' in schema);
+}
 
 describe('AppController (e2e)', () => {
+  const runMock = vi.fn<PlaylistGraphRunner['run']>();
   let app: INestApplication<App>;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(PlaylistGraphRunner)
+      .useValue({ run: runMock })
+      .compile();
 
     app = moduleRef.createNestApplication();
     await app.init();
+  });
+
+  beforeEach(() => {
+    runMock.mockReset();
   });
 
   afterAll(async () => {
@@ -54,5 +169,153 @@ describe('AppController (e2e)', () => {
       version: expect.stringMatching(/^\d+\.\d+\.\d+/) as unknown,
     });
     expect(typeof (response.body as { uptimeSec: unknown }).uptimeSec).toBe('number');
+  });
+
+  it('CA-1: POST /playlists/generate trims prompt, invokes PlaylistGraphRunner and returns 200 with v1.0.0 payload', async () => {
+    const playlist = createAssembledPlaylist();
+    runMock.mockResolvedValue(createGraphState('chill lofi for studying', playlist));
+
+    const response = await request(app.getHttpServer())
+      .post('/playlists/generate')
+      .send({ prompt: '  chill lofi for studying  ' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBeTruthy();
+    expect(response.body).toEqual(playlist);
+    expect(runMock).toHaveBeenCalledTimes(1);
+    expect(runMock).toHaveBeenCalledWith('chill lofi for studying');
+  });
+
+  it.each([
+    { label: 'empty body', payload: {} },
+    { label: 'empty prompt', payload: { prompt: '' } },
+    { label: 'whitespace-only prompt', payload: { prompt: '   ' } },
+    { label: 'prompt shorter than 3 chars after trim', payload: { prompt: '  ab  ' } },
+    { label: 'prompt longer than 1000 chars', payload: { prompt: 'a'.repeat(1001) } },
+    { label: 'non-string prompt', payload: { prompt: 123 } },
+    { label: 'null prompt', payload: { prompt: null } },
+    { label: 'unexpected extra property', payload: { prompt: 'chill lofi', extra: true } },
+  ])(
+    'CA-2: POST /playlists/generate returns 400 VALIDATION_ERROR for invalid payload ($label)',
+    async ({ payload }) => {
+      const response = await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set(REQUEST_ID_HEADER, 'trace-validation-1')
+        .send(payload)
+        .expect(400);
+
+      expect(response.headers[REQUEST_ID_HEADER]).toBe('trace-validation-1');
+      expect(response.body).toMatchObject({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Validation failed',
+          requestId: 'trace-validation-1',
+        },
+      });
+      const details = (response.body as { error?: { details?: unknown } }).error?.details;
+      expect(Array.isArray(details)).toBe(true);
+      expect((details as unknown[]).length).toBeGreaterThan(0);
+      expect(runMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      label: '422 INSUFFICIENT_TRACKS',
+      status: HttpStatus.UNPROCESSABLE_ENTITY,
+      code: 'INSUFFICIENT_TRACKS' as const,
+      message: 'No valid tracks could be assembled',
+      details: { found: 0 },
+    },
+    {
+      label: '429 LLM_QUOTA_EXCEEDED',
+      status: HttpStatus.TOO_MANY_REQUESTS,
+      code: 'LLM_QUOTA_EXCEEDED' as const,
+      message: 'Gemini quota exceeded',
+      details: undefined,
+    },
+    {
+      label: '503 LLM_UNAVAILABLE',
+      status: HttpStatus.SERVICE_UNAVAILABLE,
+      code: 'LLM_UNAVAILABLE' as const,
+      message: 'Gemini service unavailable',
+      details: undefined,
+    },
+  ])(
+    'CA-4: POST /playlists/generate propagates DomainException ($label) with unified error envelope',
+    async ({ status, code, message, details }) => {
+      runMock.mockRejectedValue(new DomainException(code, message, status, details));
+
+      const response = await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set(REQUEST_ID_HEADER, 'trace-domain-1')
+        .send({ prompt: 'chill lofi for studying' })
+        .expect(status);
+
+      expect(response.headers[REQUEST_ID_HEADER]).toBe('trace-domain-1');
+      expect(response.body).toEqual({
+        error: {
+          code,
+          message,
+          requestId: 'trace-domain-1',
+          ...(details !== undefined ? { details } : {}),
+        },
+      });
+    },
+  );
+
+  it('CA-3: OpenAPI document and exported openapi/openapi.json document POST /playlists/generate contract', () => {
+    const liveDocument = JSON.parse(JSON.stringify(buildOpenApiDocument(app))) as OpenAPIObject;
+    const exportedPath = resolve(process.cwd(), 'openapi', 'openapi.json');
+    const exportedDocument = JSON.parse(readFileSync(exportedPath, 'utf8')) as OpenAPIObject;
+
+    expect(liveDocument.tags).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'playlists' })]),
+    );
+
+    const generatePost = liveDocument.paths['/playlists/generate']?.post;
+    expect(generatePost).toBeDefined();
+    expect(generatePost?.tags).toContain('playlists');
+
+    const requestBody = generatePost?.requestBody;
+    expect(requestBody && 'content' in requestBody).toBe(true);
+    if (requestBody && 'content' in requestBody) {
+      expect(requestBody.content['application/json']?.schema).toEqual({
+        $ref: '#/components/schemas/GeneratePlaylistRequestDto',
+      });
+    }
+
+    const okResponse = generatePost?.responses['200'];
+    expect(okResponse && 'content' in okResponse).toBe(true);
+    if (okResponse && 'content' in okResponse) {
+      expect(okResponse.content?.['application/json']?.schema).toEqual({
+        $ref: '#/components/schemas/GeneratePlaylistResponseDto',
+      });
+    }
+
+    for (const errorStatus of ['400', '422', '429', '503', '504']) {
+      const errorResponse = generatePost?.responses[errorStatus];
+      expect(errorResponse && 'content' in errorResponse).toBe(true);
+      if (errorResponse && 'content' in errorResponse) {
+        expect(errorResponse.content?.['application/json']?.schema).toEqual({
+          $ref: '#/components/schemas/ErrorEnvelopeDto',
+        });
+      }
+    }
+
+    const trackSchema = liveDocument.components?.schemas?.PlaylistTrackDto;
+    expect(isSchemaObject(trackSchema)).toBe(true);
+    if (isSchemaObject(trackSchema)) {
+      for (const nullableField of ['isrc', 'coverUrl', 'previewUrl']) {
+        const property = trackSchema.properties?.[nullableField];
+        expect(isSchemaObject(property)).toBe(true);
+        if (isSchemaObject(property)) {
+          expect(property.type).toBe('string');
+          expect(property.nullable).toBe(true);
+        }
+      }
+    }
+
+    expect(exportedDocument).toEqual(liveDocument);
   });
 });
