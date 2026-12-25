@@ -1,0 +1,160 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  POPULARITY_BALANCES,
+  type AssembledPlaylist,
+  type ParsedConstraints,
+  type PlaylistResponseMetrics,
+  type PopularityBalance,
+} from '@/agent';
+import {
+  CATALOG_PROVIDERS,
+  DEEZER_ATTRIBUTION,
+  ITUNES_ATTRIBUTION,
+  PREVIEW_SOURCES,
+  type CatalogAttribution,
+  type CatalogDeezerAttribution,
+  type CatalogItunesAttribution,
+  type CatalogProvider,
+  type PreviewSource,
+  type ResolvedCatalogTrack,
+} from '@/catalog';
+
+export class PlaylistTrackDto implements ResolvedCatalogTrack {
+  @ApiProperty({ type: String, nullable: true })
+  isrc!: string | null;
+
+  @ApiProperty()
+  deezerTrackId!: string;
+
+  @ApiProperty()
+  title!: string;
+
+  @ApiProperty()
+  artist!: string;
+
+  @ApiProperty()
+  album!: string;
+
+  @ApiProperty({ type: Number })
+  durationSec!: number;
+
+  @ApiProperty()
+  explicit!: boolean;
+
+  @ApiProperty({ type: Number })
+  popularityRank!: number;
+
+  @ApiProperty({ type: String, nullable: true, format: 'uri' })
+  coverUrl!: string | null;
+
+  @ApiProperty({ type: String, nullable: true, format: 'uri' })
+  previewUrl!: string | null;
+
+  @ApiProperty({ enum: PREVIEW_SOURCES })
+  previewSource!: PreviewSource;
+
+  @ApiProperty({ format: 'uri' })
+  externalUrl!: string;
+
+  @ApiPropertyOptional()
+  reason?: string;
+}
+
+export class PlaylistConstraintsAppliedDto implements ParsedConstraints {
+  @ApiPropertyOptional({ type: Number })
+  targetDurationSec?: number;
+
+  @ApiPropertyOptional({ type: Number })
+  targetTrackCount?: number;
+
+  @ApiProperty()
+  allowExplicit!: boolean;
+
+  @ApiProperty({ enum: POPULARITY_BALANCES })
+  popularityBalance!: PopularityBalance;
+
+  @ApiProperty({ type: [String] })
+  moodTags!: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  seedArtists?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  excludedArtists?: string[];
+}
+
+export class DeezerAttributionDto implements CatalogDeezerAttribution {
+  @ApiProperty({ enum: [DEEZER_ATTRIBUTION.name], example: DEEZER_ATTRIBUTION.name })
+  name!: 'Deezer';
+
+  @ApiProperty({ example: DEEZER_ATTRIBUTION.url })
+  url!: 'https://www.deezer.com';
+}
+
+export class ItunesAttributionDto implements CatalogItunesAttribution {
+  @ApiProperty({ enum: [ITUNES_ATTRIBUTION.name], example: ITUNES_ATTRIBUTION.name })
+  name!: 'iTunes';
+
+  @ApiProperty({ example: ITUNES_ATTRIBUTION.notice })
+  notice!: 'provided courtesy of iTunes';
+
+  @ApiProperty({ example: ITUNES_ATTRIBUTION.url })
+  url!: 'https://www.apple.com/itunes/';
+}
+
+export class PlaylistAttributionDto implements CatalogAttribution {
+  @ApiProperty({ enum: CATALOG_PROVIDERS, isArray: true, example: ['deezer'] })
+  providers!: readonly CatalogProvider[];
+
+  @ApiProperty({ type: () => DeezerAttributionDto })
+  deezer!: DeezerAttributionDto;
+
+  @ApiPropertyOptional({ type: () => ItunesAttributionDto })
+  itunes?: ItunesAttributionDto;
+}
+
+export class PlaylistMetricsDto implements PlaylistResponseMetrics {
+  @ApiProperty({ type: Number, example: 1 })
+  llmCalls!: number;
+
+  @ApiProperty({ type: Number, example: 0 })
+  retryCount!: number;
+
+  @ApiProperty({ type: Number, example: 16 })
+  resolvedCount!: number;
+
+  @ApiProperty({ type: Number, example: 1 })
+  fallbackUsedCount!: number;
+
+  @ApiProperty({ type: Number, example: 2340 })
+  latencyMs!: number;
+}
+
+export class GeneratePlaylistResponseDto implements AssembledPlaylist {
+  @ApiProperty()
+  title!: string;
+
+  @ApiProperty()
+  moodSummary!: string;
+
+  @ApiProperty({ type: [String], maxItems: 4 })
+  coverCollageUrls!: string[];
+
+  @ApiProperty()
+  totalDurationSec!: number;
+
+  @ApiProperty()
+  trackCount!: number;
+
+  @ApiProperty({ type: () => PlaylistConstraintsAppliedDto })
+  constraintsApplied!: PlaylistConstraintsAppliedDto;
+
+  @ApiProperty({ type: () => PlaylistAttributionDto })
+  attribution!: PlaylistAttributionDto;
+
+  @ApiProperty({ type: () => PlaylistMetricsDto })
+  metrics!: PlaylistMetricsDto;
+
+  @ApiProperty({ type: () => [PlaylistTrackDto] })
+  tracks!: PlaylistTrackDto[];
+}

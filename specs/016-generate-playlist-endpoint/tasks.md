@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Add validation dependencies and playlist/error DTOs**
+- [x] **T1 — Add validation dependencies and playlist/error DTOs**
   - `cubre:` CA-2, CA-3, CA-4
   - `archivos:` `package.json`, `pnpm-lock.yaml`, `src/common/error-envelope.dto.ts`, `src/common/index.ts`, `src/playlists/dto/generate-playlist-request.dto.ts`, `src/playlists/dto/generate-playlist-response.dto.ts`, `src/playlists/dto/playlists.dto.spec.ts`
   - `complejidad:` baja
