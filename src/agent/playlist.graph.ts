@@ -3,6 +3,11 @@ import { END, START, StateGraph } from '@langchain/langgraph';
 import { CatalogService } from '@/catalog';
 import { LLM_PROVIDER_TOKEN, type LlmProvider } from './llm.types';
 import {
+  ASSEMBLE_RESPONSE_NODE_NAME,
+  createAssembleResponseNode,
+  type AssembleResponseNodeOptions,
+} from './nodes/assemble-response.node';
+import {
   FILL_GAPS_NODE_NAME,
   createFillGapsNode,
   type FillGapsNodeOptions,
@@ -32,7 +37,7 @@ import {
 
 export const PLAYLIST_GRAPH_OPTIONS_TOKEN = Symbol('PLAYLIST_GRAPH_OPTIONS_TOKEN');
 
-export type PostValidationRoute = typeof FILL_GAPS_NODE_NAME | typeof END;
+export type PostValidationRoute = typeof FILL_GAPS_NODE_NAME | typeof ASSEMBLE_RESPONSE_NODE_NAME;
 
 export interface PlaylistGraphDeps {
   llmProvider: LlmProvider;
@@ -44,6 +49,7 @@ export interface PlaylistGraphOptions {
   resolveCatalog?: ResolveCatalogNodeOptions;
   validateAndFit?: ValidateAndFitNodeOptions;
   fillGaps?: FillGapsNodeOptions;
+  assembleResponse?: AssembleResponseNodeOptions;
   now?: () => number;
 }
 
@@ -68,7 +74,7 @@ export function routeAfterValidateAndFit(
   ) {
     return FILL_GAPS_NODE_NAME;
   }
-  return END;
+  return ASSEMBLE_RESPONSE_NODE_NAME;
 }
 
 export function compilePlaylistGraph(
@@ -78,6 +84,9 @@ export function compilePlaylistGraph(
   const planAndProposeOptions = options?.now
     ? { now: options.now, ...options.planAndPropose }
     : options?.planAndPropose;
+  const assembleResponseOptions = options?.now
+    ? { now: options.now, ...options.assembleResponse }
+    : options?.assembleResponse;
 
   return new StateGraph(PlaylistGraphState)
     .addNode(
@@ -90,14 +99,16 @@ export function compilePlaylistGraph(
     )
     .addNode(VALIDATE_AND_FIT_NODE_NAME, createValidateAndFitNode(options?.validateAndFit))
     .addNode(FILL_GAPS_NODE_NAME, createFillGapsNode(deps.llmProvider, options?.fillGaps))
+    .addNode(ASSEMBLE_RESPONSE_NODE_NAME, createAssembleResponseNode(assembleResponseOptions))
     .addEdge(START, PLAN_AND_PROPOSE_NODE_NAME)
     .addEdge(PLAN_AND_PROPOSE_NODE_NAME, RESOLVE_CATALOG_NODE_NAME)
     .addEdge(RESOLVE_CATALOG_NODE_NAME, VALIDATE_AND_FIT_NODE_NAME)
     .addConditionalEdges(VALIDATE_AND_FIT_NODE_NAME, routeAfterValidateAndFit, [
       FILL_GAPS_NODE_NAME,
-      END,
+      ASSEMBLE_RESPONSE_NODE_NAME,
     ])
     .addEdge(FILL_GAPS_NODE_NAME, RESOLVE_CATALOG_NODE_NAME)
+    .addEdge(ASSEMBLE_RESPONSE_NODE_NAME, END)
     .compile();
 }
 
