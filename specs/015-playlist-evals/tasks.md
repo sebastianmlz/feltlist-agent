@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: agrega y valida `LANGSMITH_TRACING` (default `false`), `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` (default `feltlist-agent-evals`) y `LANGSMITH_ENDPOINT` en Zod (`env.schema.ts`), expone getters tipados en `AppConfigService`, bloquea `LANGSMITH_TRACING=true` sin API key o en `NODE_ENV=production`, documenta las variables en `.env.example` y verifica retrocompatibilidad sin variables en `env.schema.spec.ts`.
 
-- [ ] **T2 — Add versioned synthetic dataset and deterministic playlist evaluators**
+- [x] **T2 — Add versioned synthetic dataset and deterministic playlist evaluators**
   - `cubre:` CA-1, CA-4
   - `archivos:` `src/evals/eval.types.ts`, `src/evals/dataset.ts`, `src/evals/evaluators.ts`, `src/evals/evaluators.spec.ts`
   - `complejidad:` media
