@@ -10,5 +10,6 @@ export * from './nodes/resolve-catalog.node';
 export * from './nodes/duration-popularity-fit';
 export * from './nodes/validate-and-fit.node';
 export * from './nodes/fill-gaps.node';
+export * from './nodes/assemble-response.node';
 export * from './playlist.graph';
 export * from './agent.module';

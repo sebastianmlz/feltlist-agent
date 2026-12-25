@@ -11,7 +11,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: crea `assemble-response.node.ts` con `ASSEMBLE_RESPONSE_NODE_NAME`, `MAX_COVER_COLLAGE_URLS`, `extractCoverCollageUrls`, `resolveFinalAttribution`, `computeLatencyMs`, `assembleResponse` y `createAssembleResponseNode`, ensamblando `AssembledPlaylist` con collage único (máx. 4), totales exactos, atribución ToS Deezer/iTunes, métricas (`latencyMs`, `resolvedCount`), preservación de pistas sin preview y error `DomainException('INSUFFICIENT_TRACKS', ..., 422, details)` únicamente cuando `validatedTracks.length === 0`. Incluye pruebas unitarias completas.
 
-- [ ] **T2 — Conectar `assemble_response` en `playlist.graph.ts`, re-exportar y probar el grafo de 5 nodos**
+- [x] **T2 — Conectar `assemble_response` en `playlist.graph.ts`, re-exportar y probar el grafo de 5 nodos**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/agent/playlist.graph.ts`, `src/agent/index.ts`, `src/agent/playlist.graph.spec.ts`, `src/agent/agent.module.spec.ts`
   - `complejidad:` media

@@ -29,11 +29,15 @@ import { APP_ENV_TOKEN, AppConfigModule, AppConfigService, parseEnv } from '@/co
 import { AgentModule } from './agent.module';
 import * as agentBarrel from './index';
 import type {
+  AssembleResponseNodeFn as BarrelAssembleResponseNodeFn,
+  AssembleResponseNodeOptions as BarrelAssembleResponseNodeOptions,
+  AssembleResponseResult as BarrelAssembleResponseResult,
   CompiledPlaylistGraph as BarrelCompiledPlaylistGraph,
   FillGapsNodeFn as BarrelFillGapsNodeFn,
   FillGapsNodeOptions as BarrelFillGapsNodeOptions,
   FillGapsPrompt as BarrelFillGapsPrompt,
   FillGapsPromptInput as BarrelFillGapsPromptInput,
+  InsufficientTracksDetails as BarrelInsufficientTracksDetails,
   PlaylistGraphDeps as BarrelPlaylistGraphDeps,
   PlaylistGraphOptions as BarrelPlaylistGraphOptions,
   PlaylistGraphRunOptions as BarrelPlaylistGraphRunOptions,
@@ -49,6 +53,19 @@ import {
   type LlmStructuredRequest,
   type StructuredRunnableLike,
 } from './llm.types';
+import {
+  ASSEMBLE_RESPONSE_NODE_NAME,
+  MAX_COVER_COLLAGE_URLS,
+  assembleResponse,
+  computeLatencyMs,
+  createAssembleResponseNode,
+  extractCoverCollageUrls,
+  resolveFinalAttribution,
+  type AssembleResponseNodeFn,
+  type AssembleResponseNodeOptions,
+  type AssembleResponseResult,
+  type InsufficientTracksDetails,
+} from './nodes/assemble-response.node';
 import {
   FILL_GAPS_NODE_NAME,
   createFillGapsNode,
@@ -266,6 +283,14 @@ describe('AgentModule & agent barrel', () => {
       expect(agentBarrel.filterNewFillGapsProposals).toBe(filterNewFillGapsProposals);
       expect(agentBarrel.createFillGapsNode).toBe(createFillGapsNode);
 
+      expect(agentBarrel.ASSEMBLE_RESPONSE_NODE_NAME).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
+      expect(agentBarrel.MAX_COVER_COLLAGE_URLS).toBe(MAX_COVER_COLLAGE_URLS);
+      expect(agentBarrel.extractCoverCollageUrls).toBe(extractCoverCollageUrls);
+      expect(agentBarrel.resolveFinalAttribution).toBe(resolveFinalAttribution);
+      expect(agentBarrel.computeLatencyMs).toBe(computeLatencyMs);
+      expect(agentBarrel.assembleResponse).toBe(assembleResponse);
+      expect(agentBarrel.createAssembleResponseNode).toBe(createAssembleResponseNode);
+
       expectTypeOf<BarrelPlaylistGraphDeps>().toEqualTypeOf<PlaylistGraphDeps>();
       expectTypeOf<BarrelPlaylistGraphOptions>().toEqualTypeOf<PlaylistGraphOptions>();
       expectTypeOf<BarrelPlaylistGraphRunOptions>().toEqualTypeOf<PlaylistGraphRunOptions>();
@@ -275,6 +300,10 @@ describe('AgentModule & agent barrel', () => {
       expectTypeOf<BarrelFillGapsPrompt>().toEqualTypeOf<FillGapsPrompt>();
       expectTypeOf<BarrelFillGapsNodeOptions>().toEqualTypeOf<FillGapsNodeOptions>();
       expectTypeOf<BarrelFillGapsNodeFn>().toEqualTypeOf<FillGapsNodeFn>();
+      expectTypeOf<BarrelAssembleResponseNodeOptions>().toEqualTypeOf<AssembleResponseNodeOptions>();
+      expectTypeOf<BarrelInsufficientTracksDetails>().toEqualTypeOf<InsufficientTracksDetails>();
+      expectTypeOf<BarrelAssembleResponseResult>().toEqualTypeOf<AssembleResponseResult>();
+      expectTypeOf<BarrelAssembleResponseNodeFn>().toEqualTypeOf<AssembleResponseNodeFn>();
     });
   });
 
@@ -475,7 +504,27 @@ describe('AgentModule & agent barrel', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(0);
-      expect(finalState.finalPlaylist).toBeNull();
+      expect(finalState.finalPlaylist).toEqual({
+        title: planOutput.title,
+        moodSummary: planOutput.moodSummary,
+        coverCollageUrls: [DEEZER_COVER_URL],
+        totalDurationSec: 679,
+        trackCount: 2,
+        constraintsApplied: planOutput.constraints,
+        attribution: {
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 1,
+          retryCount: 0,
+          resolvedCount: 3,
+          fallbackUsedCount: 1,
+          latencyMs: 0,
+        },
+        tracks: [expectedTameWithReason, sodaTrack],
+      });
       expect(finalState.metrics).toEqual({
         llmCalls: 1,
         fallbackUsedCount: 1,
@@ -698,7 +747,6 @@ describe('AgentModule & agent barrel', () => {
       expect(finalState.pendingProposals).toEqual([]);
       expect(finalState.unresolvedProposals).toEqual([]);
       expect(finalState.retryCount).toBe(0);
-      expect(finalState.finalPlaylist).toBeNull();
 
       expect(finalState.resolvedTracks).toHaveLength(4);
       const sodaResolved = finalState.resolvedTracks.find((t) => t.artist === 'Soda Stereo');
@@ -742,6 +790,35 @@ describe('AgentModule & agent barrel', () => {
         providers: ['deezer', 'itunes'],
         deezer: DEEZER_ATTRIBUTION,
         itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(finalState.finalPlaylist).toEqual({
+        title: 'Midnight Focus Clean',
+        moodSummary: 'Relaxed indie and rock tracks without explicit lyrics.',
+        coverCollageUrls: [DEEZER_COVER_URL],
+        totalDurationSec: finalState.validatedTracks.reduce(
+          (sum, track) => sum + track.durationSec,
+          0,
+        ),
+        trackCount: 2,
+        constraintsApplied: {
+          targetTrackCount: 2,
+          allowExplicit: false,
+          popularityBalance: 'balanced',
+          moodTags: ['midnight', 'focus'],
+        },
+        attribution: {
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 1,
+          retryCount: 0,
+          resolvedCount: 4,
+          fallbackUsedCount: 1,
+          latencyMs: 0,
+        },
+        tracks: finalState.validatedTracks,
       });
       expect(finalState.metrics).toEqual({
         llmCalls: 1,
@@ -902,6 +979,32 @@ describe('AgentModule & agent barrel', () => {
         deezer: DEEZER_ATTRIBUTION,
         itunes: ITUNES_ATTRIBUTION,
       });
+      expect(finalState.finalPlaylist).toEqual({
+        title: 'DI Retry Set',
+        moodSummary: 'Recovers on retry through NestJS DI.',
+        coverCollageUrls: [DEEZER_COVER_URL],
+        totalDurationSec: 1011,
+        trackCount: 3,
+        constraintsApplied: {
+          targetTrackCount: 3,
+          allowExplicit: false,
+          popularityBalance: 'balanced',
+          moodTags: ['nocturnal', 'clean'],
+        },
+        attribution: {
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 2,
+          retryCount: 1,
+          resolvedCount: 4,
+          fallbackUsedCount: 1,
+          latencyMs: 0,
+        },
+        tracks: [tameTrack, sodaTrack, khruangbinTrack],
+      });
       expect(finalState.metrics).toEqual({
         llmCalls: 2,
         fallbackUsedCount: 1,
@@ -1060,6 +1163,31 @@ describe('AgentModule & agent barrel', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.finalPlaylist).toEqual({
+        title: 'Offline Retry Clean Set',
+        moodSummary: 'Clean tracks completed with one fill_gaps call.',
+        coverCollageUrls: [DEEZER_COVER_URL],
+        totalDurationSec: 554,
+        trackCount: 2,
+        constraintsApplied: {
+          targetTrackCount: 2,
+          allowExplicit: false,
+          popularityBalance: 'balanced',
+          moodTags: ['focus', 'clean'],
+        },
+        attribution: {
+          providers: ['deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 2,
+          retryCount: 1,
+          resolvedCount: 3,
+          fallbackUsedCount: 0,
+          latencyMs: 0,
+        },
+        tracks: finalState.validatedTracks,
+      });
       expect(finalState.metrics).toEqual({
         llmCalls: 2,
         fallbackUsedCount: 0,
@@ -1138,6 +1266,73 @@ describe('AgentModule & agent barrel', () => {
       expect(caught).toBe(catalogError);
       expect(llm.generateStructured).toHaveBeenCalledTimes(1);
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('CA-4: propagates INSUFFICIENT_TRACKS (422) from assemble_response via DI when no valid tracks can be assembled', async () => {
+      const missingOne = createProposal({ artist: 'Ghost One', title: 'Track One' });
+      const missingTwo = createProposal({ artist: 'Ghost Two', title: 'Track Two' });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [missingTwo] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Impossible Set',
+          moodSummary: 'No tracks exist in catalog.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['ambient'],
+          },
+          proposedTracks: [missingOne],
+        });
+      });
+      const catalog = createFakeCatalog((proposals) =>
+        Promise.resolve({
+          tracks: [],
+          unresolved: proposals.map((proposal) => ({ proposal, reason: 'not_found' as const })),
+          stats: {
+            proposedCount: proposals.length,
+            resolvedCount: 0,
+            fallbackUsedCount: 0,
+            missingPreviewCount: 0,
+          },
+          attribution: {
+            providers: [],
+            deezer: DEEZER_ATTRIBUTION,
+          },
+        }),
+      );
+
+      moduleRef = await Test.createTestingModule({
+        imports: [AppConfigModule, AgentModule],
+      })
+        .overrideProvider(APP_ENV_TOKEN)
+        .useValue(parseEnv({ NODE_ENV: 'test', GEMINI_API_KEY: '' }))
+        .overrideProvider(LLM_PROVIDER_TOKEN)
+        .useValue(llm.provider)
+        .overrideProvider(CatalogService)
+        .useValue(catalog.service)
+        .compile();
+
+      const runner = moduleRef.get(PlaylistGraphRunner);
+      const caught = await captureRejection(runner.run('2 ghost tracks'));
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
+      expect(caught).toBeInstanceOf(DomainException);
+      const exception = caught as DomainException;
+      expect(exception.code).toBe('INSUFFICIENT_TRACKS');
+      expect(exception.getStatus()).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+      expect(exception.details).toEqual<InsufficientTracksDetails>({
+        reason: 'no_resolved_tracks',
+        resolvedCount: 0,
+        rejectedCount: 0,
+        unresolvedCount: 2,
+        retryCount: 1,
+      });
       expect(globalFetchSpy).not.toHaveBeenCalled();
     });
   });

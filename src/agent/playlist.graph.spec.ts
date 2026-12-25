@@ -1,4 +1,3 @@
-import { END } from '@langchain/langgraph';
 import { HttpStatus } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
@@ -12,6 +11,11 @@ import {
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
 import { LLM_PROVIDER_TOKEN, type LlmProvider, type LlmStructuredRequest } from './llm.types';
+import {
+  ASSEMBLE_RESPONSE_NODE_NAME,
+  type AssembleResponseNodeOptions,
+  type InsufficientTracksDetails,
+} from './nodes/assemble-response.node';
 import { FILL_GAPS_NODE_NAME, type FillGapsNodeOptions } from './nodes/fill-gaps.node';
 import { FILL_GAPS_SCHEMA_NAME } from './prompts/fill-gaps.prompt';
 import type { FillGapsOutput, PlanAndProposeOutput, ProposedTrack } from './schemas';
@@ -180,9 +184,12 @@ describe('playlist.graph', () => {
         ): Promise<PlaylistGraphStateType>;
       }>();
       expectTypeOf(compilePlaylistGraph).returns.toEqualTypeOf<CompiledPlaylistGraph>();
-      expectTypeOf<PostValidationRoute>().toEqualTypeOf<typeof FILL_GAPS_NODE_NAME | typeof END>();
+      expectTypeOf<PostValidationRoute>().toEqualTypeOf<
+        typeof FILL_GAPS_NODE_NAME | typeof ASSEMBLE_RESPONSE_NODE_NAME
+      >();
       expectTypeOf<PlaylistGraphOptions>().toExtend<{
         fillGaps?: FillGapsNodeOptions;
+        assembleResponse?: AssembleResponseNodeOptions;
         now?: () => number;
       }>();
       expectTypeOf(routeAfterValidateAndFit).toBeFunction();
@@ -214,7 +221,7 @@ describe('playlist.graph', () => {
   });
 
   describe('CA-1 & CA-2: linear graph execution and full state preservation', () => {
-    it('CA-1: executes plan_and_propose -> resolve_catalog -> validate_and_fit in order and CA-2: preserves state in count mode with partial failures and iTunes fallback', async () => {
+    it('CA-1, CA-2, CA-3: executes plan_and_propose -> resolve_catalog -> validate_and_fit -> assemble_response and preserves state with partial failures, no-preview tracks, and iTunes fallback', async () => {
       const callOrder: string[] = [];
 
       const tameProposal = createProposal({
@@ -353,8 +360,9 @@ describe('playlist.graph', () => {
       });
 
       const prompt = '3 canciones nocturnas sin letras explícitas ni Drake';
+      let clockTick = 0;
       const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
-        now: () => FIXED_NOW_MS,
+        now: () => (clockTick++ === 0 ? FIXED_NOW_MS : FIXED_NOW_MS + 245),
       });
 
       const finalState = await runner.run(prompt);
@@ -407,7 +415,33 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(0);
-      expect(finalState.finalPlaylist).toBeNull();
+      expect(finalState.finalPlaylist).toEqual({
+        title: planOutput.title,
+        moodSummary: planOutput.moodSummary,
+        coverCollageUrls: [
+          'https://e-cdns-images.dzcdn.net/images/cover/instant-crush/500x500.jpg',
+        ],
+        totalDurationSec: 679,
+        trackCount: 2,
+        constraintsApplied: planOutput.constraints,
+        attribution: {
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 1,
+          retryCount: 0,
+          resolvedCount: 4,
+          fallbackUsedCount: 1,
+          latencyMs: 245,
+        },
+        tracks: [expectedTameWithReason, sodaTrack],
+      });
+      expect(finalState.finalPlaylist?.tracks[1]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+      });
       expect(finalState.metrics).toEqual({
         llmCalls: 1,
         fallbackUsedCount: 1,
@@ -530,7 +564,33 @@ describe('playlist.graph', () => {
       expect(finalState.gapReport?.reason).toBeUndefined();
       expect(finalState.pendingProposals).toEqual([]);
       expect(finalState.retryCount).toBe(0);
-      expect(finalState.finalPlaylist).toBeNull();
+      expect(finalState.finalPlaylist).toEqual({
+        title: 'Deep Discovery Drive',
+        moodSummary: 'Underrated indie gems totalling around 15 minutes.',
+        coverCollageUrls: [
+          'https://e-cdns-images.dzcdn.net/images/cover/instant-crush/500x500.jpg',
+        ],
+        totalDurationSec: 900,
+        trackCount: 3,
+        constraintsApplied: {
+          targetDurationSec: 900,
+          allowExplicit: true,
+          popularityBalance: 'discovery',
+          moodTags: ['indie', 'discovery'],
+        },
+        attribution: {
+          providers: ['deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 1,
+          retryCount: 0,
+          resolvedCount: 6,
+          fallbackUsedCount: 0,
+          latencyMs: 0,
+        },
+        tracks: [discoveryA, discoveryB, discoveryC],
+      });
       expect(finalState.metrics).toEqual({
         llmCalls: 1,
         fallbackUsedCount: 0,
@@ -538,7 +598,7 @@ describe('playlist.graph', () => {
       });
     });
 
-    it('CA-4: handles 100% not_found catalog resolution across retry without throwing, stops at retryCount 1 and llmCalls 2, and reports no_resolved_tracks', async () => {
+    it('CA-4: rejects with INSUFFICIENT_TRACKS 422 after 1 retry on 100% not_found catalog resolution', async () => {
       const missingOne = createProposal({
         artist: 'Ghost Ensemble',
         title: 'Invisible Signal',
@@ -611,26 +671,89 @@ describe('playlist.graph', () => {
         now: () => FIXED_NOW_MS,
       });
 
-      const finalState = await runner.run('2 obscure ambient tracks');
+      const caught = await captureRejection(runner.run('2 obscure ambient tracks'));
 
       expect(llm.generateStructured).toHaveBeenCalledTimes(2);
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
-      expect(finalState.resolvedTracks).toEqual([]);
-      expect(finalState.unresolvedProposals).toEqual([...firstUnresolved, ...secondUnresolved]);
-      expect(finalState.pendingProposals).toEqual([]);
-      expect(finalState.validatedTracks).toEqual([]);
-      expect(finalState.rejectedTracks).toEqual([]);
-      expect(finalState.gapReport).toEqual({
-        satisfied: false,
-        missingTracks: 2,
-        missingDurationSec: 0,
+      expect(caught).toBeInstanceOf(DomainException);
+      const exception = caught as DomainException;
+      expect(exception.code).toBe('INSUFFICIENT_TRACKS');
+      expect(exception.getStatus()).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+      expect(exception.message).toBe('Could not assemble a playlist with any valid tracks');
+      expect(exception.details).toEqual<InsufficientTracksDetails>({
         reason: 'no_resolved_tracks',
+        resolvedCount: 0,
+        rejectedCount: 0,
+        unresolvedCount: 4,
+        retryCount: 1,
       });
-      expect(finalState.retryCount).toBe(1);
-      expect(finalState.metrics).toEqual({
-        llmCalls: 2,
-        fallbackUsedCount: 0,
-        startedAtMs: FIXED_NOW_MS,
+    });
+
+    it('CA-4: rejects with INSUFFICIENT_TRACKS 422 after 1 retry when all resolved tracks are filtered by allowExplicit: false', async () => {
+      const explicitOneProposal = createProposal({
+        artist: 'Artist One',
+        title: 'Explicit One',
+      });
+      const explicitTwoProposal = createProposal({
+        artist: 'Artist Two',
+        title: 'Explicit Two',
+      });
+      const explicitOneTrack = createTrack({
+        isrc: 'EXPLICIT0001',
+        deezerTrackId: '901',
+        artist: 'Artist One',
+        title: 'Explicit One',
+        explicit: true,
+      });
+      const explicitTwoTrack = createTrack({
+        isrc: 'EXPLICIT0002',
+        deezerTrackId: '902',
+        artist: 'Artist Two',
+        title: 'Explicit Two',
+        explicit: true,
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [explicitTwoProposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Clean Only Set',
+          moodSummary: 'No explicit lyrics allowed.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: false,
+            popularityBalance: 'balanced',
+            moodTags: ['clean'],
+          },
+          proposedTracks: [explicitOneProposal],
+        });
+      });
+      const catalog = createFakeCatalog((proposals) => {
+        const track =
+          proposals[0]?.artist === 'Artist Two' ? explicitTwoTrack : explicitOneTrack;
+        return Promise.resolve(createResolutionResult({ tracks: [track] }));
+      });
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+
+      const caught = await captureRejection(runner.run('2 clean tracks'));
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
+      expect(caught).toBeInstanceOf(DomainException);
+      const exception = caught as DomainException;
+      expect(exception.code).toBe('INSUFFICIENT_TRACKS');
+      expect(exception.getStatus()).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+      expect(exception.message).toBe('Could not assemble a playlist with any valid tracks');
+      expect(exception.details).toEqual<InsufficientTracksDetails>({
+        reason: 'all_tracks_explicit',
+        resolvedCount: 2,
+        rejectedCount: 2,
+        unresolvedCount: 0,
+        retryCount: 1,
       });
     });
   });
@@ -642,13 +765,13 @@ describe('playlist.graph', () => {
           gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
           retryCount: 0,
         }),
-      ).toBe(END);
+      ).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
       expect(
         routeAfterValidateAndFit({
           gapReport: null,
           retryCount: 0,
         }),
-      ).toBe(END);
+      ).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
       expect(
         routeAfterValidateAndFit({
           gapReport: {
@@ -670,7 +793,7 @@ describe('playlist.graph', () => {
           },
           retryCount: 1,
         }),
-      ).toBe(END);
+      ).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
       expect(
         routeAfterValidateAndFit({
           gapReport: {
@@ -692,7 +815,7 @@ describe('playlist.graph', () => {
           },
           retryCount: 1,
         }),
-      ).toBe(END);
+      ).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
     });
 
     it('CA-2, CA-3: recovers in 1 retry in count mode, discards duplicates, and accumulates attribution and metrics', async () => {
@@ -881,6 +1004,35 @@ describe('playlist.graph', () => {
         deezer: DEEZER_ATTRIBUTION,
         itunes: ITUNES_ATTRIBUTION,
       });
+      expect(finalState.finalPlaylist).toEqual({
+        title: 'Nocturnal Clean Trio',
+        moodSummary: 'Three clean late-night tracks.',
+        coverCollageUrls: [
+          'https://e-cdns-images.dzcdn.net/images/cover/instant-crush/500x500.jpg',
+        ],
+        totalDurationSec: 1021,
+        trackCount: 3,
+        constraintsApplied: {
+          targetTrackCount: 3,
+          allowExplicit: false,
+          popularityBalance: 'balanced',
+          moodTags: ['nocturnal', 'clean'],
+          excludedArtists: ['Drake'],
+        },
+        attribution: {
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 2,
+          retryCount: 1,
+          resolvedCount: 5,
+          fallbackUsedCount: 1,
+          latencyMs: 0,
+        },
+        tracks: [tameTrack, sodaTrack, khruangbinTrack],
+      });
       expect(finalState.metrics).toEqual({
         llmCalls: 2,
         fallbackUsedCount: 1,
@@ -945,6 +1097,19 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.finalPlaylist).toMatchObject({
+        title: 'Ten Minute Focus',
+        trackCount: 2,
+        totalDurationSec: 605,
+        metrics: {
+          llmCalls: 2,
+          retryCount: 1,
+          resolvedCount: 2,
+          fallbackUsedCount: 0,
+          latencyMs: 0,
+        },
+        tracks: [firstTrack, secondTrack],
+      });
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -1006,6 +1171,19 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.finalPlaylist).toMatchObject({
+        title: 'Five Minute Sprint',
+        trackCount: 1,
+        totalDurationSec: 295,
+        metrics: {
+          llmCalls: 2,
+          retryCount: 1,
+          resolvedCount: 2,
+          fallbackUsedCount: 0,
+          latencyMs: 0,
+        },
+        tracks: [shortTrack],
+      });
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -1061,6 +1239,19 @@ describe('playlist.graph', () => {
         reason: 'insufficient_tracks',
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.finalPlaylist).toMatchObject({
+        title: 'Incomplete Trio',
+        trackCount: 2,
+        totalDurationSec: 674,
+        metrics: {
+          llmCalls: 2,
+          retryCount: 1,
+          resolvedCount: 2,
+          fallbackUsedCount: 0,
+          latencyMs: 0,
+        },
+        tracks: [firstTrack, secondTrack],
+      });
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -1116,6 +1307,7 @@ describe('playlist.graph', () => {
       expect(finalState.validatedTracks).toEqual([firstTrack, secondTrack]);
       expect(finalState.pendingProposals).toEqual([]);
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.trackCount).toBe(2);
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -1203,6 +1395,7 @@ describe('playlist.graph', () => {
       expect(finalState.validatedTracks).toEqual([firstTrack]);
       expect(finalState.pendingProposals).toEqual([]);
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.trackCount).toBe(1);
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -1264,6 +1457,7 @@ describe('playlist.graph', () => {
         { proposal: retryProposal, reason: 'deezer_error' },
       ]);
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.trackCount).toBe(2);
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -1325,6 +1519,7 @@ describe('playlist.graph', () => {
       expect(capturedFillGapsRequest?.signal?.aborted).toBe(false);
       expect(finalState.gapReport?.satisfied).toBe(true);
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.trackCount).toBe(2);
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -1481,6 +1676,36 @@ describe('playlist.graph', () => {
       expect(finalState.metrics.startedAtMs).toBe(1_700_000_000_200);
     });
 
+    it('CA-2, CA-3: gives options.assembleResponse.now precedence over options.now when computing finalPlaylist.metrics.latencyMs', async () => {
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Assemble Clock Precedence',
+          moodSummary: 'Checks assembleResponse now override.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['rock'],
+          },
+          proposedTracks: [createProposal()],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [createTrack()] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => 1_700_000_000_100,
+        assembleResponse: {
+          now: () => 1_700_000_000_350,
+        },
+      });
+
+      const finalState = await runner.run('rock anthem');
+      expect(finalState.metrics.startedAtMs).toBe(1_700_000_000_100);
+      expect(finalState.finalPlaylist?.metrics.latencyMs).toBe(250);
+    });
+
     it('CA-2: isolates consecutive and concurrent runs on the same PlaylistGraphRunner instance', async () => {
       let clockTick = 1_700_000_010_000;
       const now = () => {
@@ -1598,11 +1823,11 @@ describe('playlist.graph', () => {
       expect(first.resolvedTracks).toEqual([alphaTrack]);
       expect(first.unresolvedProposals).toEqual([]);
       expect(first.attribution).toEqual({ providers: ['deezer'], deezer: DEEZER_ATTRIBUTION });
-      expect(first.metrics).toEqual({
+      expect(first.metrics).toMatchObject({
         llmCalls: 1,
         fallbackUsedCount: 0,
-        startedAtMs: 1_700_000_011_000,
       });
+      expect(first.finalPlaylist?.metrics.latencyMs).toBeGreaterThanOrEqual(0);
 
       expect(second.proposedTracks).toEqual([betaProposal, betaUnresolvedProposal]);
       expect(second.resolvedTracks).toEqual([betaTrack]);
@@ -1612,31 +1837,40 @@ describe('playlist.graph', () => {
         deezer: DEEZER_ATTRIBUTION,
         itunes: ITUNES_ATTRIBUTION,
       });
-      expect(second.metrics).toEqual({
+      expect(second.metrics).toMatchObject({
         llmCalls: 1,
         fallbackUsedCount: 1,
-        startedAtMs: 1_700_000_012_000,
       });
+      expect(second.finalPlaylist?.metrics.latencyMs).toBeGreaterThanOrEqual(0);
 
       expect(concurrentAlpha.proposedTracks).toEqual([alphaProposal]);
       expect(concurrentAlpha.resolvedTracks).toEqual([alphaTrack]);
       expect(concurrentAlpha.unresolvedProposals).toEqual([]);
       expect(concurrentAlpha.attribution.providers).toEqual(['deezer']);
-      expect(concurrentAlpha.metrics).toEqual({
+      expect(concurrentAlpha.metrics).toMatchObject({
         llmCalls: 1,
         fallbackUsedCount: 0,
-        startedAtMs: 1_700_000_013_000,
       });
+      expect(concurrentAlpha.finalPlaylist?.metrics.latencyMs).toBeGreaterThanOrEqual(0);
 
       expect(concurrentBeta.proposedTracks).toEqual([betaProposal, betaUnresolvedProposal]);
       expect(concurrentBeta.resolvedTracks).toEqual([betaTrack]);
       expect(concurrentBeta.unresolvedProposals).toEqual([betaUnresolved]);
       expect(concurrentBeta.attribution.providers).toEqual(['deezer', 'itunes']);
-      expect(concurrentBeta.metrics).toEqual({
+      expect(concurrentBeta.metrics).toMatchObject({
         llmCalls: 1,
         fallbackUsedCount: 1,
-        startedAtMs: 1_700_000_014_000,
       });
+      expect(concurrentBeta.finalPlaylist?.metrics.latencyMs).toBeGreaterThanOrEqual(0);
+
+      const startedTimestamps = new Set([
+        first.metrics.startedAtMs,
+        second.metrics.startedAtMs,
+        concurrentAlpha.metrics.startedAtMs,
+        concurrentBeta.metrics.startedAtMs,
+      ]);
+      expect(startedTimestamps.size).toBe(4);
+      expect(first.metrics.startedAtMs).toBeLessThan(second.metrics.startedAtMs);
     });
 
     it('CA-2: forwards options.signal to LangGraph and LlmProvider and aborts an in-flight call', async () => {

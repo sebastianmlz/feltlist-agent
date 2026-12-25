@@ -5,7 +5,7 @@
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
 | T1 | Codex Astra medium | 0 | ninguno | Aprobada en intento 1 (681 unit + 3 e2e en verde) |
-| T2 | Codex Astra medium | 0 | ninguno | |
+| T2 | Codex Astra medium | 0 | ninguno | Aprobada en intento 1 (684 unit + 3 e2e en verde) |
 
 ## Auditorías
 
@@ -18,3 +18,4 @@
 
 | Tarea | Observación | ¿Se tomó? |
 | --- | --- | :-: |
+| T2 | En `playlist.graph.spec.ts` el test 0-retry usa el mismo `coverUrl` por defecto en ambas pistas; usar portadas distintas ejercitaría collage multi-portada también a nivel grafo. | no |
