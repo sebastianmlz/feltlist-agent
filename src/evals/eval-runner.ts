@@ -1,0 +1,163 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleepFor } from 'node:timers/promises';
+import { awaitAllCallbacks } from '@langchain/core/callbacks/promises';
+import { LangChainTracer } from '@langchain/core/tracers/tracer_langchain';
+import type { PlaylistGraphRunOptions } from '@/agent/playlist.graph';
+import type { PlaylistGraphStateType } from '@/agent/state';
+import { DomainException } from '@/common/errors';
+import { EVAL_DATASET_VERSION, PLAYLIST_EVAL_DATASET, selectEvalCases } from './dataset';
+import type { EvalCaseResult, EvalRunReport, PlaylistEvalCase } from './eval.types';
+import { aggregateEvalScores, evaluatePlaylistCase } from './evaluators';
+
+export const DEFAULT_EVAL_DELAY_MS = 15_000;
+
+export interface EvalGraphExecutor {
+  run(prompt: string, options?: PlaylistGraphRunOptions): Promise<PlaylistGraphStateType>;
+}
+
+export interface EvalTracingConfig {
+  enabled: boolean;
+  projectName: string;
+}
+
+export interface EvalTracerFactoryInput {
+  projectName: string;
+  tags: string[];
+  metadata: Record<string, unknown>;
+}
+
+export type EvalTracerFactory = (
+  input: EvalTracerFactoryInput,
+) => NonNullable<PlaylistGraphRunOptions['callbacks']>;
+
+export interface RunPlaylistEvalSuiteOptions {
+  cases?: readonly PlaylistEvalCase[];
+  caseId?: string;
+  limit?: number;
+  delayMs?: number;
+  model: string;
+  tag?: string;
+  tracing?: EvalTracingConfig;
+  createTracer?: EvalTracerFactory;
+  flushCallbacks?: () => Promise<void>;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  runId?: string;
+}
+
+export function createLangSmithTracer(
+  input: EvalTracerFactoryInput,
+): NonNullable<PlaylistGraphRunOptions['callbacks']> {
+  return [new LangChainTracer(input)];
+}
+
+function executeCase(
+  executor: EvalGraphExecutor,
+  { id, prompt }: PlaylistEvalCase,
+  options: RunPlaylistEvalSuiteOptions,
+  evalRunId: string,
+) {
+  const { tracing, model, tag, createTracer = createLangSmithTracer } = options;
+  if (!tracing?.enabled) return executor.run(prompt);
+
+  const tags = ['feltlist-eval', id, model, ...(tag ? [tag] : [])];
+  const metadata = {
+    evalRunId,
+    caseId: id,
+    model,
+    tag,
+    datasetVersion: EVAL_DATASET_VERSION,
+    synthetic: true,
+  };
+  const callbacks = createTracer({ projectName: tracing.projectName, tags, metadata });
+  return executor.run(prompt, { callbacks, tags, metadata, runName: `eval:${id}` });
+}
+
+async function runCase(
+  executor: EvalGraphExecutor,
+  evalCase: PlaylistEvalCase,
+  options: RunPlaylistEvalSuiteOptions,
+  runId: string,
+): Promise<EvalCaseResult> {
+  const now = options.now ?? Date.now;
+  const startedAt = now();
+  let state: PlaylistGraphStateType | null = null;
+  let outcome: Pick<EvalCaseResult, 'status' | 'errorCode' | 'errorMessage'>;
+  try {
+    state = await executeCase(executor, evalCase, options, runId);
+    outcome = { status: 'ok' };
+  } catch (cause) {
+    const error = cause instanceof Error ? cause : new Error(String(cause));
+    outcome = {
+      status: 'error',
+      errorCode: error instanceof DomainException ? error.code : error.name,
+      errorMessage: error.message,
+    };
+  }
+  return {
+    caseId: evalCase.id,
+    prompt: evalCase.prompt,
+    language: evalCase.language,
+    ...outcome,
+    latencyMs: Math.max(0, now() - startedAt),
+    metrics: {
+      llmCalls: state?.metrics.llmCalls ?? 0,
+      retryCount: state?.retryCount ?? 0,
+      proposedCount: state?.proposedTracks.length ?? 0,
+      resolvedCount: state?.resolvedTracks.length ?? 0,
+      trackCount: state?.finalPlaylist?.trackCount ?? 0,
+      totalDurationSec: state?.finalPlaylist?.totalDurationSec ?? 0,
+      fallbackUsedCount: state?.metrics.fallbackUsedCount ?? 0,
+    },
+    ...evaluatePlaylistCase(evalCase, state),
+  };
+}
+
+export async function runPlaylistEvalSuite(
+  executor: EvalGraphExecutor,
+  options: RunPlaylistEvalSuiteOptions,
+): Promise<EvalRunReport> {
+  const selected = selectEvalCases(options.cases ?? PLAYLIST_EVAL_DATASET, options);
+  const {
+    runId = randomUUID(),
+    now = Date.now,
+    delayMs = DEFAULT_EVAL_DELAY_MS,
+    sleep = sleepFor,
+    tracing,
+    model,
+    tag,
+  } = options;
+  const timestamp = new Date(now()).toISOString();
+  const cases: EvalCaseResult[] = [];
+  try {
+    for (const evalCase of selected) {
+      if (cases.length > 0 && delayMs > 0) await sleep(delayMs);
+      cases.push(await runCase(executor, evalCase, options, runId));
+    }
+  } finally {
+    if (tracing?.enabled) {
+      try {
+        await (options.flushCallbacks ?? awaitAllCallbacks)();
+      } catch {
+        // Un fallo de LangSmith no debe impedir guardar el reporte local.
+      }
+    }
+  }
+  const successCount = cases.filter((result) => result.status === 'ok').length;
+  return {
+    schemaVersion: 1,
+    runId,
+    timestamp,
+    datasetVersion: EVAL_DATASET_VERSION,
+    model,
+    tag,
+    tracingEnabled: tracing?.enabled ?? false,
+    langsmithProject: tracing?.enabled ? tracing.projectName : undefined,
+    caseCount: cases.length,
+    successCount,
+    errorCount: cases.length - successCount,
+    totalLlmCalls: cases.reduce((sum, result) => sum + result.metrics.llmCalls, 0),
+    ...aggregateEvalScores(cases),
+    cases,
+  };
+}

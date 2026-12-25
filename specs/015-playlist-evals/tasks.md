@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: define los tipos de evaluación, el dataset sintético versionado de 6 casos (`PLAYLIST_EVAL_DATASET` + `selectEvalCases`) y los 5 evaluadores deterministas puros (`constraintCompliance`, `resolutionRate`, `noDuplicates`, `previewCoverage`, `llmBudget`) más agregación de scores, cubiertos por tests unitarios 100% offline.
 
-- [ ] **T3 — Implement eval runner with optional LangSmith tracing and report comparator**
+- [x] **T3 — Implement eval runner with optional LangSmith tracing and report comparator**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/agent/playlist.graph.ts`, `src/agent/playlist.graph.spec.ts`, `src/evals/eval-runner.ts`, `src/evals/eval-compare.ts`, `src/evals/eval-runner.spec.ts`
   - `complejidad:` media
