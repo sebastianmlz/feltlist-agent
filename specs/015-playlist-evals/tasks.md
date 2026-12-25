@@ -28,3 +28,9 @@
   - `archivos:` `src/evals/eval-playlists.cli.ts`, `src/evals/eval-compare.cli.ts`, `src/evals/index.ts`, `src/evals/eval-cli.spec.ts`, `package.json`, `.gitignore`
   - `complejidad:` baja
   - Qué cambia y por qué: agrega los CLIs manuales compilables vía `nest build && node dist/evals/...` (`eval:playlists` y `eval:compare`), el barrel `src/evals/index.ts`, `.evals/` en `.gitignore` y pruebas unitarias offline de parsing de flags, formateo de resúmenes y exportaciones.
+
+- [x] **T5 — Guard against LangChain env auto-tracing and set CLI exit code on total failure (Gate 2)**
+  - `cubre:` CA-1, CA-3
+  - `archivos:` `src/config/app-config.service.ts`, `src/config/env.schema.spec.ts`, `src/evals/eval-playlists.cli.ts`, `src/evals/eval-cli.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: cierra hallazgos `#1` y `#2` de la auditoría de rama. (1) Agrega `disableLangChainAutoTracing(env)` en `src/config/app-config.service.ts` (invocado al inicializar `AppConfigService`, después de leer el `env` validado por Zod) para desactivar `LANGSMITH_TRACING` y `LANGCHAIN_TRACING_V2` en `process.env` (poniéndolos en `'false'` si estaban activos, sin borrar `LANGSMITH_API_KEY`/`LANGSMITH_ENDPOINT` ni cambiar `config.langsmithTracing`), evitando auto-tracing en tráfico HTTP en dev y trazas duplicadas en la CLI. (2) Agrega helper puro `resolveEvalExitCode(report)` en `src/evals/eval-playlists.cli.ts` que devuelve `1` cuando `report.caseCount > 0 && report.successCount === 0` (y `0` en otro caso) y asigna `process.exitCode` en `main()` después de persistir el reporte JSON. Cubre ambos con tests unitarios offline.

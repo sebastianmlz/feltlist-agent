@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
-import { AppConfigService } from './app-config.service';
+import { AppConfigService, disableLangChainAutoTracing } from './app-config.service';
 import { parseEnv } from './env.schema';
 
 describe('parseEnv', () => {
@@ -235,5 +235,161 @@ describe('AppConfigService', () => {
     expect(service.langsmithApiKey).toBe('ls_test');
     expect(service.langsmithProject).toBe('custom-evals');
     expect(service.langsmithEndpoint).toBe('https://eu.api.smith.langchain.com');
+  });
+
+  it('CA-3: disableLangChainAutoTracing sets active tracing flags to false without touching credentials', () => {
+    const fakeEnv: NodeJS.ProcessEnv = {
+      LANGSMITH_TRACING: 'true',
+      LANGCHAIN_TRACING_V2: '1',
+      LANGSMITH_API_KEY: 'ls_test_key',
+      LANGSMITH_ENDPOINT: 'https://eu.api.smith.langchain.com',
+      LANGSMITH_PROJECT: 'custom-evals',
+    };
+
+    disableLangChainAutoTracing(fakeEnv);
+
+    expect(fakeEnv.LANGSMITH_TRACING).toBe('false');
+    expect(fakeEnv.LANGCHAIN_TRACING_V2).toBe('false');
+    expect(fakeEnv.LANGSMITH_API_KEY).toBe('ls_test_key');
+    expect(fakeEnv.LANGSMITH_ENDPOINT).toBe('https://eu.api.smith.langchain.com');
+    expect(fakeEnv.LANGSMITH_PROJECT).toBe('custom-evals');
+
+    const upperCaseEnv: NodeJS.ProcessEnv = {
+      LANGSMITH_TRACING: 'TRUE',
+      LANGCHAIN_TRACING_V2: 'TRUE',
+    };
+
+    disableLangChainAutoTracing(upperCaseEnv);
+
+    expect(upperCaseEnv.LANGSMITH_TRACING).toBe('false');
+    expect(upperCaseEnv.LANGCHAIN_TRACING_V2).toBe('false');
+  });
+
+  it('CA-3: disableLangChainAutoTracing leaves absent or false tracing flags untouched', () => {
+    const absentEnv: NodeJS.ProcessEnv = {
+      LANGSMITH_API_KEY: 'ls_test_key',
+      LANGSMITH_PROJECT: 'feltlist-agent-evals',
+    };
+
+    disableLangChainAutoTracing(absentEnv);
+
+    expect('LANGSMITH_TRACING' in absentEnv).toBe(false);
+    expect('LANGCHAIN_TRACING_V2' in absentEnv).toBe(false);
+    expect(absentEnv.LANGSMITH_API_KEY).toBe('ls_test_key');
+    expect(absentEnv.LANGSMITH_PROJECT).toBe('feltlist-agent-evals');
+
+    const falseEnv: NodeJS.ProcessEnv = {
+      LANGSMITH_TRACING: 'false',
+      LANGCHAIN_TRACING_V2: 'false',
+      LANGSMITH_ENDPOINT: 'http://localhost:1984',
+    };
+
+    disableLangChainAutoTracing(falseEnv);
+
+    expect(falseEnv.LANGSMITH_TRACING).toBe('false');
+    expect(falseEnv.LANGCHAIN_TRACING_V2).toBe('false');
+    expect(falseEnv.LANGSMITH_ENDPOINT).toBe('http://localhost:1984');
+  });
+
+  it('CA-3: constructor does not mutate process.env and preserves langsmithTracing', () => {
+    const originalLangsmithTracing = process.env.LANGSMITH_TRACING;
+    const originalLangchainTracingV2 = process.env.LANGCHAIN_TRACING_V2;
+    const originalApiKey = process.env.LANGSMITH_API_KEY;
+    const originalEndpoint = process.env.LANGSMITH_ENDPOINT;
+
+    try {
+      process.env.LANGSMITH_TRACING = 'true';
+      process.env.LANGCHAIN_TRACING_V2 = '1';
+      process.env.LANGSMITH_API_KEY = 'ls_test_key';
+      process.env.LANGSMITH_ENDPOINT = 'https://eu.api.smith.langchain.com';
+
+      const service = new AppConfigService(
+        parseEnv({
+          NODE_ENV: 'test',
+          LANGSMITH_TRACING: 'true',
+          LANGSMITH_API_KEY: 'ls_test_key',
+          LANGSMITH_ENDPOINT: 'https://eu.api.smith.langchain.com',
+        }),
+      );
+
+      expect(service.langsmithTracing).toBe(true);
+      expect(process.env.LANGSMITH_TRACING).toBe('true');
+      expect(process.env.LANGCHAIN_TRACING_V2).toBe('1');
+      expect(process.env.LANGSMITH_API_KEY).toBe('ls_test_key');
+      expect(process.env.LANGSMITH_ENDPOINT).toBe('https://eu.api.smith.langchain.com');
+    } finally {
+      if (originalLangsmithTracing === undefined) {
+        delete process.env.LANGSMITH_TRACING;
+      } else {
+        process.env.LANGSMITH_TRACING = originalLangsmithTracing;
+      }
+      if (originalLangchainTracingV2 === undefined) {
+        delete process.env.LANGCHAIN_TRACING_V2;
+      } else {
+        process.env.LANGCHAIN_TRACING_V2 = originalLangchainTracingV2;
+      }
+      if (originalApiKey === undefined) {
+        delete process.env.LANGSMITH_API_KEY;
+      } else {
+        process.env.LANGSMITH_API_KEY = originalApiKey;
+      }
+      if (originalEndpoint === undefined) {
+        delete process.env.LANGSMITH_ENDPOINT;
+      } else {
+        process.env.LANGSMITH_ENDPOINT = originalEndpoint;
+      }
+    }
+  });
+
+  it('CA-3: onModuleInit disables LangChain auto-tracing in process.env while keeping config and credentials', () => {
+    const originalLangsmithTracing = process.env.LANGSMITH_TRACING;
+    const originalLangchainTracingV2 = process.env.LANGCHAIN_TRACING_V2;
+    const originalApiKey = process.env.LANGSMITH_API_KEY;
+    const originalEndpoint = process.env.LANGSMITH_ENDPOINT;
+
+    try {
+      process.env.LANGSMITH_TRACING = 'true';
+      process.env.LANGCHAIN_TRACING_V2 = 'TRUE';
+      process.env.LANGSMITH_API_KEY = 'ls_test_key';
+      process.env.LANGSMITH_ENDPOINT = 'https://eu.api.smith.langchain.com';
+
+      const service = new AppConfigService(
+        parseEnv({
+          NODE_ENV: 'test',
+          LANGSMITH_TRACING: 'true',
+          LANGSMITH_API_KEY: 'ls_test_key',
+          LANGSMITH_ENDPOINT: 'https://eu.api.smith.langchain.com',
+        }),
+      );
+
+      service.onModuleInit();
+
+      expect(service.langsmithTracing).toBe(true);
+      expect(process.env.LANGSMITH_TRACING).toBe('false');
+      expect(process.env.LANGCHAIN_TRACING_V2).toBe('false');
+      expect(process.env.LANGSMITH_API_KEY).toBe('ls_test_key');
+      expect(process.env.LANGSMITH_ENDPOINT).toBe('https://eu.api.smith.langchain.com');
+    } finally {
+      if (originalLangsmithTracing === undefined) {
+        delete process.env.LANGSMITH_TRACING;
+      } else {
+        process.env.LANGSMITH_TRACING = originalLangsmithTracing;
+      }
+      if (originalLangchainTracingV2 === undefined) {
+        delete process.env.LANGCHAIN_TRACING_V2;
+      } else {
+        process.env.LANGCHAIN_TRACING_V2 = originalLangchainTracingV2;
+      }
+      if (originalApiKey === undefined) {
+        delete process.env.LANGSMITH_API_KEY;
+      } else {
+        process.env.LANGSMITH_API_KEY = originalApiKey;
+      }
+      if (originalEndpoint === undefined) {
+        delete process.env.LANGSMITH_ENDPOINT;
+      } else {
+        process.env.LANGSMITH_ENDPOINT = originalEndpoint;
+      }
+    }
   });
 });

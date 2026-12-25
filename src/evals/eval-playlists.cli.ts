@@ -65,6 +65,12 @@ export function formatEvalSummary(report: EvalRunReport): string {
   ].join('\n');
 }
 
+export function resolveEvalExitCode(
+  report: Pick<EvalRunReport, 'caseCount' | 'successCount'>,
+): 0 | 1 {
+  return report.caseCount > 0 && report.successCount === 0 ? 1 : 0;
+}
+
 async function main(): Promise<void> {
   const { outPath, baselinePath, ...options } = parseEvalCliArgs(process.argv.slice(2));
   const baseline = baselinePath ? readEvalReport(baselinePath) : undefined;
@@ -88,6 +94,7 @@ async function main(): Promise<void> {
     console.log(formatEvalSummary(report));
     console.log(`Report: ${path}`);
     if (baseline) console.log(formatComparisonReport(compareEvalReports(baseline, report)));
+    process.exitCode = resolveEvalExitCode(report);
   } finally {
     await app.close();
   }

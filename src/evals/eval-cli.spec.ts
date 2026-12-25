@@ -14,7 +14,7 @@ import {
   type PlaylistEvalExpected,
 } from './eval.types';
 import { DEFAULT_EVAL_DELAY_MS } from './eval-runner';
-import { formatEvalSummary, parseEvalCliArgs } from './eval-playlists.cli';
+import { formatEvalSummary, parseEvalCliArgs, resolveEvalExitCode } from './eval-playlists.cli';
 import { parseCompareCliArgs } from './eval-compare.cli';
 import * as evalsBarrel from './index';
 import type {
@@ -219,6 +219,26 @@ describe('eval-playlists.cli', () => {
     expect(summary).toContain('gemini-2.5-flash');
     expect(summary).toContain(EVAL_DATASET_VERSION);
     expect(summary).not.toContain('undefined');
+  });
+
+  it('CA-1: resolveEvalExitCode returns 1 when all executed cases failed', () => {
+    const report = createSampleReport({ caseCount: 2, successCount: 0, errorCount: 2 });
+
+    expect(resolveEvalExitCode(report)).toBe(1);
+  });
+
+  it('CA-1: resolveEvalExitCode returns 0 when all cases succeed, on partial success, or when empty', () => {
+    expect(
+      resolveEvalExitCode(createSampleReport({ caseCount: 2, successCount: 2, errorCount: 0 })),
+    ).toBe(0);
+    expect(
+      resolveEvalExitCode(createSampleReport({ caseCount: 2, successCount: 1, errorCount: 1 })),
+    ).toBe(0);
+    expect(
+      resolveEvalExitCode(
+        createSampleReport({ caseCount: 0, successCount: 0, errorCount: 0, cases: [] }),
+      ),
+    ).toBe(0);
   });
 });
 
