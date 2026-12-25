@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
-| T1 | Codex Astra medium | 0 | ninguno | |
+| T1 | Codex Astra medium | 0 | ninguno | Aprobada en intento 1 (681 unit + 3 e2e en verde) |
 | T2 | Codex Astra medium | 0 | ninguno | |
 
 ## Auditorías

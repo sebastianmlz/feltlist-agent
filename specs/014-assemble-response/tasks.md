@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Implementar nodo `assemble_response` y sus helpers puros**
+- [x] **T1 — Implementar nodo `assemble_response` y sus helpers puros**
   - `cubre:` CA-1, CA-2, CA-4
   - `archivos:` `src/agent/nodes/assemble-response.node.ts`, `src/agent/nodes/assemble-response.node.spec.ts`
   - `complejidad:` baja

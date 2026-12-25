@@ -1,0 +1,617 @@
+import { HttpStatus } from '@nestjs/common';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import {
+  DEEZER_ATTRIBUTION,
+  ITUNES_ATTRIBUTION,
+  type CatalogAttribution,
+  type ResolvedCatalogTrack,
+  type UnresolvedCatalogProposal,
+} from '@/catalog';
+import { DomainException } from '@/common/errors';
+import type { ParsedConstraints } from '../schemas';
+import type { AssembledPlaylist, PlaylistGraphStateType, PlaylistResponseMetrics } from '../state';
+import {
+  ASSEMBLE_RESPONSE_NODE_NAME,
+  MAX_COVER_COLLAGE_URLS,
+  assembleResponse,
+  computeLatencyMs,
+  createAssembleResponseNode,
+  extractCoverCollageUrls,
+  resolveFinalAttribution,
+  type AssembleResponseNodeFn,
+  type AssembleResponseNodeOptions,
+  type AssembleResponseResult,
+  type InsufficientTracksDetails,
+} from './assemble-response.node';
+
+function createConstraints(overrides: Partial<ParsedConstraints> = {}): ParsedConstraints {
+  return {
+    targetTrackCount: 5,
+    allowExplicit: false,
+    popularityBalance: 'balanced',
+    moodTags: ['indie', 'night'],
+    seedArtists: ['M83'],
+    excludedArtists: ['Drake'],
+    ...overrides,
+  };
+}
+
+function createTrack(overrides: Partial<ResolvedCatalogTrack> = {}): ResolvedCatalogTrack {
+  return {
+    isrc: 'FRZ010900010',
+    deezerTrackId: '1001',
+    title: 'Midnight City',
+    artist: 'M83',
+    album: 'Hurry Up, We Are Dreaming',
+    durationSec: 243,
+    explicit: false,
+    popularityRank: 850000,
+    coverUrl: 'https://cdn-images.dzcdn.net/images/cover/album-1/500x500.jpg',
+    previewUrl: 'https://cdnt-preview.dzcdn.net/api/1/1/midnight.mp3',
+    previewSource: 'deezer',
+    externalUrl: 'https://www.deezer.com/track/1001',
+    reason: 'Atmospheric synth anthem.',
+    ...overrides,
+  };
+}
+
+function createUnresolved(
+  artist: string,
+  title: string,
+  reason: UnresolvedCatalogProposal['reason'] = 'not_found',
+): UnresolvedCatalogProposal {
+  return {
+    proposal: { artist, title, reason: 'Matches the mood.' },
+    reason,
+  };
+}
+
+function createState(overrides: Partial<PlaylistGraphStateType> = {}): PlaylistGraphStateType {
+  const defaultTrack = createTrack();
+  return {
+    prompt: 'Late night indie synths without explicit tracks',
+    title: 'Midnight Drive',
+    moodSummary: 'Nocturnal synths with crisp momentum.',
+    constraints: createConstraints(),
+    pendingProposals: [],
+    proposedTracks: [],
+    resolvedTracks: [defaultTrack],
+    unresolvedProposals: [],
+    attribution: {
+      providers: ['deezer'],
+      deezer: DEEZER_ATTRIBUTION,
+    },
+    validatedTracks: [defaultTrack],
+    rejectedTracks: [],
+    gapReport: {
+      satisfied: true,
+      missingTracks: 0,
+      missingDurationSec: 0,
+    },
+    retryCount: 0,
+    metrics: {
+      llmCalls: 1,
+      fallbackUsedCount: 0,
+      startedAtMs: 1_700_000_000_000,
+    },
+    finalPlaylist: null,
+    ...overrides,
+  };
+}
+
+function catchDomainException(fn: () => unknown): DomainException {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof DomainException) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('Expected function to throw DomainException');
+}
+
+describe('assemble-response.node', () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw new Error('Network calls are forbidden in unit tests');
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe('contracts and constants', () => {
+    it('CA-1: exports assemble_response constants and typed helper signatures', () => {
+      expect(ASSEMBLE_RESPONSE_NODE_NAME).toBe('assemble_response');
+      expect(MAX_COVER_COLLAGE_URLS).toBe(4);
+
+      expectTypeOf<AssembleResponseNodeOptions>().toEqualTypeOf<{ now?: () => number }>();
+      expectTypeOf<InsufficientTracksDetails>().toEqualTypeOf<{
+        reason: string;
+        resolvedCount: number;
+        rejectedCount: number;
+        unresolvedCount: number;
+        retryCount: number;
+      }>();
+      expectTypeOf<AssembleResponseResult>().toEqualTypeOf<{
+        finalPlaylist: AssembledPlaylist;
+      }>();
+      expectTypeOf<AssembleResponseNodeFn>().toEqualTypeOf<
+        (state: PlaylistGraphStateType) => AssembleResponseResult
+      >();
+      expectTypeOf(extractCoverCollageUrls).toEqualTypeOf<
+        (tracks: readonly ResolvedCatalogTrack[], maxCount?: number) => string[]
+      >();
+      expectTypeOf(resolveFinalAttribution).toEqualTypeOf<
+        (
+          attribution: CatalogAttribution,
+          tracks: readonly ResolvedCatalogTrack[],
+        ) => CatalogAttribution
+      >();
+      expectTypeOf(computeLatencyMs).toEqualTypeOf<
+        (startedAtMs: number, nowMs: number) => number
+      >();
+      expectTypeOf(assembleResponse).toEqualTypeOf<
+        (
+          state: PlaylistGraphStateType,
+          options?: AssembleResponseNodeOptions,
+        ) => AssembleResponseResult
+      >();
+      expectTypeOf(createAssembleResponseNode).toEqualTypeOf<
+        (options?: AssembleResponseNodeOptions) => AssembleResponseNodeFn
+      >();
+    });
+  });
+
+  describe('extractCoverCollageUrls', () => {
+    it('CA-1: deduplicates repeated covers, ignores null/blank URLs, trims, and preserves first-appearance order', () => {
+      const tracks = [
+        createTrack({ deezerTrackId: '1', coverUrl: null }),
+        createTrack({
+          deezerTrackId: '2',
+          coverUrl: '  https://img.example/cover-a.jpg  ',
+        }),
+        createTrack({ deezerTrackId: '3', coverUrl: '   ' }),
+        createTrack({
+          deezerTrackId: '4',
+          coverUrl: 'https://img.example/cover-a.jpg',
+        }),
+        createTrack({
+          deezerTrackId: '5',
+          coverUrl: 'https://img.example/cover-b.jpg',
+        }),
+        createTrack({
+          deezerTrackId: '6',
+          coverUrl: '',
+        }),
+        createTrack({
+          deezerTrackId: '7',
+          coverUrl: 'https://img.example/cover-c.jpg',
+        }),
+      ];
+
+      expect(extractCoverCollageUrls(tracks)).toEqual([
+        'https://img.example/cover-a.jpg',
+        'https://img.example/cover-b.jpg',
+        'https://img.example/cover-c.jpg',
+      ]);
+    });
+
+    it('CA-1: caps unique collage URLs at 4 by default when more than 4 unique covers exist', () => {
+      const tracks = [1, 2, 3, 4, 5, 6].map((idx) =>
+        createTrack({
+          deezerTrackId: String(idx),
+          coverUrl: `https://img.example/cover-${idx}.jpg`,
+        }),
+      );
+
+      expect(extractCoverCollageUrls(tracks)).toEqual([
+        'https://img.example/cover-1.jpg',
+        'https://img.example/cover-2.jpg',
+        'https://img.example/cover-3.jpg',
+        'https://img.example/cover-4.jpg',
+      ]);
+    });
+
+    it('CA-1: returns an empty array when no track has a usable cover URL', () => {
+      const tracks = [
+        createTrack({ deezerTrackId: '1', coverUrl: null }),
+        createTrack({ deezerTrackId: '2', coverUrl: '   ' }),
+      ];
+
+      expect(extractCoverCollageUrls(tracks)).toEqual([]);
+      expect(extractCoverCollageUrls([])).toEqual([]);
+    });
+
+    it('CA-1: respects custom maxCount and returns empty array for non-positive or non-finite limits', () => {
+      const tracks = [1, 2, 3, 4].map((idx) =>
+        createTrack({
+          deezerTrackId: String(idx),
+          coverUrl: `https://img.example/cover-${idx}.jpg`,
+        }),
+      );
+
+      expect(extractCoverCollageUrls(tracks, 2)).toEqual([
+        'https://img.example/cover-1.jpg',
+        'https://img.example/cover-2.jpg',
+      ]);
+      expect(extractCoverCollageUrls(tracks, 2.9)).toEqual([
+        'https://img.example/cover-1.jpg',
+        'https://img.example/cover-2.jpg',
+      ]);
+      expect(extractCoverCollageUrls(tracks, 0)).toEqual([]);
+      expect(extractCoverCollageUrls(tracks, -3)).toEqual([]);
+      expect(extractCoverCollageUrls(tracks, Number.NaN)).toEqual([]);
+      expect(extractCoverCollageUrls(tracks, Number.POSITIVE_INFINITY)).toEqual([]);
+    });
+  });
+
+  describe('resolveFinalAttribution', () => {
+    it('CA-2: returns only deezer attribution and omits itunes key when iTunes was not used', () => {
+      const result = resolveFinalAttribution(
+        { providers: ['deezer'], deezer: DEEZER_ATTRIBUTION },
+        [createTrack({ previewSource: 'deezer' }), createTrack({ previewSource: 'none' })],
+      );
+
+      expect(result).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result).toBe(false);
+    });
+
+    it('CA-2: includes iTunes attribution when state.attribution includes itunes even for cover-only fallback', () => {
+      const result = resolveFinalAttribution(
+        {
+          providers: ['itunes', 'deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        [createTrack({ previewSource: 'deezer' })],
+      );
+
+      expect(result).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(result.itunes?.notice).toBe('provided courtesy of iTunes');
+    });
+
+    it('CA-2: includes iTunes attribution when state.attribution.itunes is set even if providers omits itunes', () => {
+      const result = resolveFinalAttribution(
+        {
+          providers: ['deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        [createTrack({ previewSource: 'deezer' })],
+      );
+
+      expect(result.providers).toEqual(['deezer', 'itunes']);
+      expect(result.itunes).toEqual(ITUNES_ATTRIBUTION);
+    });
+
+    it('CA-2: detects iTunes usage from previewSource on tracks even when state.attribution.providers is empty', () => {
+      const result = resolveFinalAttribution({ providers: [], deezer: DEEZER_ATTRIBUTION }, [
+        createTrack({ deezerTrackId: '1', previewSource: 'deezer' }),
+        createTrack({
+          deezerTrackId: '2',
+          previewSource: 'itunes',
+          previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+        }),
+      ]);
+
+      expect(result).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+  });
+
+  describe('computeLatencyMs', () => {
+    it('CA-2: computes rounded non-negative elapsed milliseconds', () => {
+      expect(computeLatencyMs(1_000, 1_245)).toBe(245);
+      expect(computeLatencyMs(1_000, 1_245.6)).toBe(246);
+    });
+
+    it('CA-2: clamps latency to 0 for zero/negative start, backwards clock, or non-finite values', () => {
+      expect(computeLatencyMs(0, 1_245)).toBe(0);
+      expect(computeLatencyMs(-50, 1_245)).toBe(0);
+      expect(computeLatencyMs(2_000, 1_500)).toBe(0);
+      expect(computeLatencyMs(Number.NaN, 1_500)).toBe(0);
+      expect(computeLatencyMs(1_000, Number.POSITIVE_INFINITY)).toBe(0);
+      expect(computeLatencyMs(Number.NEGATIVE_INFINITY, 1_500)).toBe(0);
+    });
+  });
+
+  describe('assembleResponse and createAssembleResponseNode', () => {
+    it('CA-1: assembles collage, exact duration, trackCount, and preserves tracks without preview', () => {
+      const trackA = createTrack({
+        deezerTrackId: '1',
+        album: 'Shared Album',
+        durationSec: 200,
+        coverUrl: 'https://img.example/shared.jpg',
+        previewSource: 'deezer',
+      });
+      const trackB = createTrack({
+        deezerTrackId: '2',
+        album: 'Shared Album',
+        durationSec: 185,
+        coverUrl: 'https://img.example/shared.jpg',
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      const trackC = createTrack({
+        deezerTrackId: '3',
+        album: 'Second Album',
+        durationSec: 210,
+        coverUrl: 'https://img.example/second.jpg',
+        previewUrl: 'https://audio-ssl.itunes.apple.com/track-3.m4a',
+        previewSource: 'itunes',
+      });
+      const trackD = createTrack({
+        deezerTrackId: '4',
+        album: 'No Cover Album',
+        durationSec: 155,
+        coverUrl: null,
+        previewSource: 'deezer',
+      });
+      const trackE = createTrack({
+        deezerTrackId: '5',
+        album: 'Third Album',
+        durationSec: 250,
+        coverUrl: 'https://img.example/third.jpg',
+        previewSource: 'deezer',
+      });
+      const extraResolved = createTrack({ deezerTrackId: '6', durationSec: 300 });
+
+      const state = createState({
+        title: '  Midnight Drive  ',
+        moodSummary: '  Nocturnal synths with crisp momentum.  ',
+        validatedTracks: [trackA, trackB, trackC, trackD, trackE],
+        resolvedTracks: [trackA, trackB, trackC, trackD, trackE, extraResolved],
+        attribution: {
+          providers: ['deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+        retryCount: 1,
+        metrics: {
+          llmCalls: 2,
+          fallbackUsedCount: 1,
+          startedAtMs: 1_700_000_000_000,
+        },
+      });
+
+      const result = assembleResponse(state, { now: () => 1_700_000_000_320 });
+      const playlist = result.finalPlaylist;
+
+      expect(playlist.title).toBe('Midnight Drive');
+      expect(playlist.moodSummary).toBe('Nocturnal synths with crisp momentum.');
+      expect(playlist.coverCollageUrls).toEqual([
+        'https://img.example/shared.jpg',
+        'https://img.example/second.jpg',
+        'https://img.example/third.jpg',
+      ]);
+      expect(playlist.trackCount).toBe(5);
+      expect(playlist.totalDurationSec).toBe(200 + 185 + 210 + 155 + 250);
+      expect(playlist.tracks).toHaveLength(5);
+      expect(playlist.tracks[1]).toEqual(trackB);
+      expect(playlist.tracks[1]?.previewUrl).toBeNull();
+      expect(playlist.tracks[1]?.previewSource).toBe('none');
+      expect(playlist.constraintsApplied).toEqual(state.constraints);
+      expect(playlist.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+
+      const expectedMetrics: PlaylistResponseMetrics = {
+        llmCalls: 2,
+        retryCount: 1,
+        resolvedCount: 6,
+        fallbackUsedCount: 1,
+        latencyMs: 320,
+      };
+      expect(playlist.metrics).toEqual(expectedMetrics);
+    });
+
+    it('CA-1: ignores non-positive or non-finite durationSec values when summing totalDurationSec', () => {
+      const state = createState({
+        validatedTracks: [
+          createTrack({ deezerTrackId: '1', durationSec: 180 }),
+          createTrack({ deezerTrackId: '2', durationSec: 0 }),
+          createTrack({ deezerTrackId: '3', durationSec: -40 }),
+          createTrack({ deezerTrackId: '4', durationSec: Number.NaN }),
+          createTrack({ deezerTrackId: '5', durationSec: 220 }),
+        ],
+      });
+
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_050 });
+      expect(finalPlaylist.trackCount).toBe(5);
+      expect(finalPlaylist.totalDurationSec).toBe(400);
+    });
+
+    it('CA-2: falls back to validatedTracks.length for resolvedCount when resolvedTracks is shorter', () => {
+      const tracks = [
+        createTrack({ deezerTrackId: '1', durationSec: 200 }),
+        createTrack({ deezerTrackId: '2', durationSec: 210 }),
+      ];
+      const state = createState({
+        validatedTracks: tracks,
+        resolvedTracks: [],
+        metrics: {
+          llmCalls: 1,
+          fallbackUsedCount: 0,
+          startedAtMs: 1_700_000_000_000,
+        },
+      });
+
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_120 });
+      expect(finalPlaylist.metrics.resolvedCount).toBe(2);
+      expect(finalPlaylist.metrics.latencyMs).toBe(120);
+      expect(finalPlaylist.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in finalPlaylist.attribution).toBe(false);
+    });
+
+    it('CA-2: uses safe default constraintsApplied when state.constraints is null', () => {
+      const state = createState({ constraints: null });
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_100 });
+
+      expect(finalPlaylist.constraintsApplied).toEqual({
+        allowExplicit: true,
+        popularityBalance: 'balanced',
+        moodTags: [],
+      });
+    });
+
+    it('CA-1: does not mutate input state arrays or objects when output is mutated', () => {
+      const originalTrack = createTrack({ deezerTrackId: '1', title: 'Original' });
+      const constraints = createConstraints({
+        moodTags: ['indie'],
+        seedArtists: ['M83'],
+        excludedArtists: ['Drake'],
+      });
+      const state = createState({
+        validatedTracks: [originalTrack],
+        constraints,
+      });
+
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_010 });
+      const firstOutputTrack = finalPlaylist.tracks[0];
+      if (!firstOutputTrack) {
+        throw new Error('Expected at least one assembled track');
+      }
+      firstOutputTrack.title = 'Mutated';
+      finalPlaylist.tracks.push(createTrack({ deezerTrackId: '99' }));
+      finalPlaylist.constraintsApplied.moodTags.push('mutated');
+      finalPlaylist.constraintsApplied.seedArtists?.push('Mutated Seed');
+      finalPlaylist.constraintsApplied.excludedArtists?.push('Mutated Excluded');
+
+      expect(state.validatedTracks).toHaveLength(1);
+      expect(state.validatedTracks[0]?.title).toBe('Original');
+      expect(state.constraints?.moodTags).toEqual(['indie']);
+      expect(state.constraints?.seedArtists).toEqual(['M83']);
+      expect(state.constraints?.excludedArtists).toEqual(['Drake']);
+    });
+
+    it('CA-4: assembles a partial valid playlist without throwing when gapReport.satisfied is false', () => {
+      const tracks = [
+        createTrack({ deezerTrackId: '1', durationSec: 210 }),
+        createTrack({ deezerTrackId: '2', durationSec: 190 }),
+      ];
+      const state = createState({
+        validatedTracks: tracks,
+        resolvedTracks: tracks,
+        gapReport: {
+          satisfied: false,
+          missingTracks: 1,
+          missingDurationSec: 0,
+          reason: 'insufficient_tracks',
+        },
+        retryCount: 1,
+      });
+
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_250 });
+      expect(finalPlaylist.trackCount).toBe(2);
+      expect(finalPlaylist.totalDurationSec).toBe(400);
+      expect(finalPlaylist.metrics.retryCount).toBe(1);
+    });
+
+    it('CA-4: throws DomainException INSUFFICIENT_TRACKS (422) with diagnostic details when validatedTracks is empty', () => {
+      const state = createState({
+        validatedTracks: [],
+        resolvedTracks: [createTrack({ deezerTrackId: '1', explicit: true })],
+        rejectedTracks: [
+          createTrack({ deezerTrackId: '1', explicit: true }),
+          createTrack({ deezerTrackId: '2', explicit: true }),
+        ],
+        unresolvedProposals: [createUnresolved('Unknown Artist', 'Ghost Song', 'not_found')],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 5,
+          missingDurationSec: 0,
+          reason: 'all_tracks_explicit',
+        },
+        retryCount: 1,
+      });
+
+      const error = catchDomainException(() => assembleResponse(state));
+
+      expect(error.code).toBe('INSUFFICIENT_TRACKS');
+      expect(error.getStatus()).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+      expect(error.message).toBe('Could not assemble a playlist with any valid tracks');
+      expect(error.details).toEqual({
+        reason: 'all_tracks_explicit',
+        resolvedCount: 1,
+        rejectedCount: 2,
+        unresolvedCount: 1,
+        retryCount: 1,
+      });
+    });
+
+    it('CA-4: defaults details.reason to no_resolved_tracks when gapReport is null or omits reason', () => {
+      const nullGapState = createState({
+        validatedTracks: [],
+        resolvedTracks: [],
+        rejectedTracks: [],
+        unresolvedProposals: [],
+        gapReport: null,
+        retryCount: 0,
+      });
+
+      const nullGapError = catchDomainException(() => assembleResponse(nullGapState));
+      expect(nullGapError.code).toBe('INSUFFICIENT_TRACKS');
+      expect(nullGapError.getStatus()).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+      expect(nullGapError.details).toEqual({
+        reason: 'no_resolved_tracks',
+        resolvedCount: 0,
+        rejectedCount: 0,
+        unresolvedCount: 0,
+        retryCount: 0,
+      });
+
+      const noReasonGapState = createState({
+        validatedTracks: [],
+        resolvedTracks: [],
+        rejectedTracks: [],
+        unresolvedProposals: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 3,
+          missingDurationSec: 0,
+        },
+        retryCount: 1,
+      });
+
+      const noReasonError = catchDomainException(() => assembleResponse(noReasonGapState));
+      expect(noReasonError.details).toEqual({
+        reason: 'no_resolved_tracks',
+        resolvedCount: 0,
+        rejectedCount: 0,
+        unresolvedCount: 0,
+        retryCount: 1,
+      });
+    });
+
+    it('CA-2: createAssembleResponseNode forwards injected clock and preserves INSUFFICIENT_TRACKS error', () => {
+      const now = vi.fn(() => 1_700_000_000_400);
+      const node = createAssembleResponseNode({ now });
+      const result = node(createState());
+
+      expect(now).toHaveBeenCalledTimes(1);
+      expect(result.finalPlaylist.metrics.latencyMs).toBe(400);
+
+      const defaultNode = createAssembleResponseNode();
+      const error = catchDomainException(() => defaultNode(createState({ validatedTracks: [] })));
+      expect(error.code).toBe('INSUFFICIENT_TRACKS');
+      expect(error.getStatus()).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+    });
+  });
+});
