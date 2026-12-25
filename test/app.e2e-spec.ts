@@ -219,6 +219,42 @@ describe('AppController (e2e)', () => {
     },
   );
 
+  it('CA-2: POST /playlists/generate returns 400 VALIDATION_ERROR for non-object JSON body ([])', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'trace-non-object-1')
+      .send([])
+      .expect(400);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('trace-non-object-1');
+    expect(response.body).toMatchObject({
+      error: {
+        code: 'VALIDATION_ERROR',
+        requestId: 'trace-non-object-1',
+      },
+    });
+    expect(runMock).not.toHaveBeenCalled();
+  });
+
+  it('CA-2: POST /playlists/generate returns 400 VALIDATION_ERROR for malformed JSON body', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/playlists/generate')
+      .set('Content-Type', 'application/json')
+      .send('{"prompt": "chill lofi"')
+      .expect(400);
+
+    const requestId = response.headers[REQUEST_ID_HEADER];
+    expect(typeof requestId).toBe('string');
+    expect(requestId).toBeTruthy();
+    expect(response.body).toMatchObject({
+      error: {
+        code: 'VALIDATION_ERROR',
+        requestId,
+      },
+    });
+    expect(runMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       label: '422 INSUFFICIENT_TRACKS',

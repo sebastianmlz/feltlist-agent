@@ -22,3 +22,9 @@
   - `archivos:` `src/app.module.ts`, `src/swagger.ts`, `openapi/openapi.json`, `test/app.e2e-spec.ts`
   - `complejidad:` media
   - Qué cambia y por qué: registra `PlaylistsModule` y el `ValidationPipe` global (`APP_PIPE` con `whitelist`, `forbidNonWhitelisted` y `transform`) en `AppModule`, agrega el tag `playlists` en `src/swagger.ts`, regenera `openapi/openapi.json` vía `pnpm openapi:export` y extiende `test/app.e2e-spec.ts` con pruebas HTTP offline de happy path, errores `400 VALIDATION_ERROR`, propagación de `DomainException` y validación del contrato OpenAPI exportado.
+
+- [x] **T4 — Map remaining 4xx statuses to VALIDATION_ERROR and cover malformed JSON / non-object bodies**
+  - `cubre:` CA-2, CA-4
+  - `archivos:` `src/common/http-exception.filter.ts`, `src/common/http-exception.filter.spec.ts`, `test/app.e2e-spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: cierre de Gate 2 (hallazgos 1 y 2 de auditoría). En `HttpExceptionFilter` (`mapHttpStatusToCode`), mapea los estados `4xx` restantes (por ejemplo `413 PayloadTooLargeException`, `415`, etc., manteniendo `404 → NOT_FOUND` y `429 → RATE_LIMITED`) a `VALIDATION_ERROR` en lugar de `INTERNAL_ERROR`, con test unitario en `http-exception.filter.spec.ts`. En `test/app.e2e-spec.ts`, agrega casos E2E para body no-objeto (`[]`) y JSON malformado en `POST /playlists/generate` verificando `400`, `error.code === 'VALIDATION_ERROR'`, `error.requestId` y que `PlaylistGraphRunner` no sea invocado.
