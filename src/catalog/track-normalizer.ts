@@ -74,6 +74,10 @@ const INLINE_REMASTER = /\s+(?:remasterizad[oa](?:\s+\d{4})?|remaster(?:ed)?\s+\
 // Deezer también escribe la versión en vivo sin delimitar: `Crimen En Vivo en Monterrey`.
 const INLINE_LIVE =
   /(?<=[^\s–—-])\s+((?:(?:en|ao)\s+vivo|en\s+directo)(?:\s+en\s+[^()[\]]+)?|mtv\s+unplugged)\s*$/iu;
+// `Live` / `Directo` sin delimitador es ambiguo (`Long Live`): solo cuenta con evidencia en el álbum.
+const INLINE_AMBIGUOUS_LIVE = /(?<=[^\s–—-])\s+(live|directo)\s*$/iu;
+// Subtítulos sin paréntesis ni guion, como `MALAMENTE Cap.1: Augurio` o `Título: Subtítulo`.
+const UNDELIMITED_SUBTITLE = /\s*(?::|\bcap(?:[ií]tulo)?\.?\s*\d+\b).*$/iu;
 const EDITION =
   /^(?:(?:deluxe|explicit|clean|mono|stereo)(?: version| edition)?|radio edit|(?:album|single|lp) version|original (?:mix|version)|bonus track|edit)$/u;
 
@@ -170,9 +174,42 @@ export function normalizeCoreTitle(title: string): string {
 
 const SEGMENT = /\b(?:intro|outro|interlude|prelude|reprise|skit|commentary)\b/u;
 
+function undelimitedBase(rawTitle: string): string {
+  return delimitInlineLive(rawTitle).replace(BRACKETS, ' ').split(DASH)[0]!;
+}
+
+export function hasUndelimitedSubtitle(rawTitle: string): boolean {
+  const base = undelimitedBase(rawTitle);
+  const match = UNDELIMITED_SUBTITLE.exec(base);
+  return Boolean(match && base.slice(0, match.index).trim());
+}
+
+export function stripUndelimitedSubtitle(rawTitle: string): string {
+  const base = undelimitedBase(rawTitle);
+  const stripped = base.replace(UNDELIMITED_SUBTITLE, '').trim();
+  return normalizeCoreTitle(stripped || rawTitle);
+}
+
+export function hasInlineAmbiguousLive(title: string, album?: string): boolean {
+  if (!INLINE_AMBIGUOUS_LIVE.test(title) || !album) return false;
+  const normalizedTitle = normalizeTrackText(title);
+  const normalizedAlbum = normalizeTrackText(album);
+  const selfTitled = normalizedAlbum.replace(/ (?:single|ep)$/u, '') === normalizedTitle;
+  return !selfTitled && TAGS.live.test(normalizedAlbum);
+}
+
+export function stripInlineAmbiguousLive(title: string): string {
+  return title.replace(INLINE_AMBIGUOUS_LIVE, '').trim();
+}
+
 function delimitedBlocks(rawTitle: string): string[] {
   const title = delimitInlineLive(rawTitle);
-  return [...(title.match(BRACKETS) ?? []), ...title.split(DASH).slice(1)].map(normalizeTrackText);
+  const subtitle = UNDELIMITED_SUBTITLE.exec(undelimitedBase(rawTitle))?.[0];
+  return [
+    ...(title.match(BRACKETS) ?? []),
+    ...title.split(DASH).slice(1),
+    ...(subtitle ? [subtitle] : []),
+  ].map(normalizeTrackText);
 }
 
 /** `Time (Reprise)` o `Easy On Me (Commentary)`: otra pista, no una edición de la canción. */
@@ -206,10 +243,15 @@ export function extractTrackVariants(input: {
   const inTitle = (tag: TrackVariantTag) =>
     PHRASES[tag].test(title) || blocks.some((block) => TAGS[tag].test(block));
 
+  const conditional = CONDITIONAL_VARIANT_TAGS.filter(inTitle);
+  if (!conditional.includes('live') && hasInlineAmbiguousLive(input.title, input.album)) {
+    conditional.push('live');
+  }
+
   return {
     junk: JUNK_VARIANT_TAGS.filter(
       (tag) => inTitle(tag) || metadata.some((value) => TAGS[tag].test(value)),
     ),
-    conditional: CONDITIONAL_VARIANT_TAGS.filter(inTitle),
+    conditional,
   };
 }
