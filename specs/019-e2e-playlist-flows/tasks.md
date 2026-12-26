@@ -22,3 +22,10 @@
   - `archivos:` `test/playlists.e2e-spec.ts`, `test/support/playlists-e2e.fixtures.ts`
   - `complejidad:` media
   - Qué cambia y por qué: Añade los escenarios E2E de fallback a iTunes (`previewSource: "itunes"` + atribución y `previewUrl: null` / `previewSource: "none"` cuando ambos fallan), reintento acotado `fill_gaps` (`llmCalls === 2`, `retryCount === 1`, sin duplicados) y sobre de error unificado ante Gemini 429 (`429 LLM_QUOTA_EXCEEDED`) e input inválido (`400 VALIDATION_ERROR`).
+
+- [x] **T4 — Cierre Gate 2: verificar propagación del prompt al LLM en CA-2/CA-3/CA-4**
+  - `cubre:` CA-2, CA-3, CA-4
+  - `archivos:` `test/playlists.e2e-spec.ts`
+  - `complejidad:` baja
+  - `implementador:` ninguno
+  - Qué cambia y por qué: Atiende el hallazgo #1 (media) de la auditoría de rama: verifica explícitamente en los escenarios CA-2, CA-3 y CA-4 que el `prompt` enviado en `POST /playlists/generate` llega intacto en los mensajes de `harness.llmInvocations[0]` y documenta brevemente en el `describe` que la extracción semántica de constraints (`targetDurationSec`, `targetTrackCount`, `allowExplicit`) pertenece a la frontera del LLM mockeada mientras el pipeline HTTP + grafo + `validate_and_fit` corren reales.

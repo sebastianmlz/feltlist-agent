@@ -73,6 +73,10 @@ function buildFillGapsOutput(seeds: readonly MockTrackSeed[]): RawFillGapsOutput
   };
 }
 
+// En esta suite se mockean solo las fronteras externas (Gemini, Deezer e iTunes).
+// La extracción semántica de constraints (targetDurationSec, targetTrackCount, allowExplicit)
+// pertenece a la frontera del LLM mockeada; el pipeline HTTP, el grafo LangGraph y
+// validate_and_fit corren reales.
 describe('POST /playlists/generate (e2e offline flows)', () => {
   let harness: PlaylistsE2eHarness;
   let globalFetchSpy: MockInstance<typeof globalThis.fetch>;
@@ -198,10 +202,11 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
       throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
     });
 
+    const prompt = '30 minute upbeat synthwave run playlist';
     const response = await request(harness.app.getHttpServer())
       .post('/playlists/generate')
       .set(REQUEST_ID_HEADER, 'e2e-ca2-duration')
-      .send({ prompt: '30 minute upbeat synthwave run playlist' })
+      .send({ prompt })
       .expect(200);
 
     expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca2-duration');
@@ -228,6 +233,10 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
 
     expect(harness.llmInvocations).toHaveLength(1);
     expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
+    const planUserMessage = harness.llmInvocations[0]?.messages.find(
+      (message) => message.role === 'user',
+    )?.content;
+    expect(planUserMessage).toContain(`<user_prompt>\n${prompt}\n</user_prompt>`);
     expect(harness.deezerRequests).toHaveLength(seeds.length);
     expect(harness.itunesRequests).toHaveLength(0);
     expect(globalFetchSpy).not.toHaveBeenCalled();
@@ -259,10 +268,11 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
       throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
     });
 
+    const prompt = '8 mellow indie songs for Sunday morning coffee';
     const response = await request(harness.app.getHttpServer())
       .post('/playlists/generate')
       .set(REQUEST_ID_HEADER, 'e2e-ca3-exact-count')
-      .send({ prompt: '8 mellow indie songs for Sunday morning coffee' })
+      .send({ prompt })
       .expect(200);
 
     expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca3-exact-count');
@@ -288,6 +298,10 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
 
     expect(harness.llmInvocations).toHaveLength(1);
     expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
+    const planUserMessage = harness.llmInvocations[0]?.messages.find(
+      (message) => message.role === 'user',
+    )?.content;
+    expect(planUserMessage).toContain(`<user_prompt>\n${prompt}\n</user_prompt>`);
     expect(harness.deezerRequests).toHaveLength(seeds.length);
     expect(harness.itunesRequests).toHaveLength(0);
     expect(globalFetchSpy).not.toHaveBeenCalled();
@@ -323,10 +337,11 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
       throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
     });
 
+    const prompt = 'family road trip pop hits, no explicit lyrics';
     const response = await request(harness.app.getHttpServer())
       .post('/playlists/generate')
       .set(REQUEST_ID_HEADER, 'e2e-ca4-clean')
-      .send({ prompt: 'family road trip pop hits, no explicit lyrics' })
+      .send({ prompt })
       .expect(200);
 
     expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca4-clean');
@@ -358,6 +373,10 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
 
     expect(harness.llmInvocations).toHaveLength(1);
     expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
+    const planUserMessage = harness.llmInvocations[0]?.messages.find(
+      (message) => message.role === 'user',
+    )?.content;
+    expect(planUserMessage).toContain(`<user_prompt>\n${prompt}\n</user_prompt>`);
     expect(harness.deezerRequests).toHaveLength(seeds.length);
     expect(harness.itunesRequests).toHaveLength(0);
     expect(globalFetchSpy).not.toHaveBeenCalled();
