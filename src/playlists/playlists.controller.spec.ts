@@ -10,7 +10,7 @@ import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
 import { Test } from '@nestjs/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
-import { DomainException, ErrorEnvelopeDto } from '@/common';
+import { DomainException, ERROR_CODES, ErrorEnvelopeDto } from '@/common';
 import { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
 import { GeneratePlaylistResponseDto } from './dto/generate-playlist-response.dto';
 import { PlaylistsController } from './playlists.controller';
@@ -171,5 +171,15 @@ describe('PlaylistsController', () => {
         ErrorEnvelopeDto,
       );
     }
+  });
+
+  it('CA-1: includes REQUEST_TIMEOUT in ERROR_CODES and documents 504 timeout response', () => {
+    const generateHandler = PlaylistsController.prototype.generate;
+    const responses = Reflect.getMetadata(SWAGGER_API_RESPONSE, generateHandler) as
+      Record<string, { type?: unknown; description?: string }> | undefined;
+
+    expect(ERROR_CODES).toContain('REQUEST_TIMEOUT');
+    expect(responses?.['504']?.type).toBe(ErrorEnvelopeDto);
+    expect(responses?.['504']?.description).toBe('Request or upstream timed out');
   });
 });

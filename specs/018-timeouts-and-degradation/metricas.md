@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
-| T1 | Codex Astra Medium | 0 | ninguno | |
+| T1 | Codex Astra Medium | 0 | ninguno | Evaluador aprobado sin observaciones; E2E tuvo un cierre transitorio de worker en el 1er run y pasó limpio en el 2do |
 | T2 | Codex Astra Medium | 0 | ninguno | |
 | T3 | Codex Astra Medium | 0 | ninguno | |
 | T4 | Codex Astra Medium | 0 | ninguno | |

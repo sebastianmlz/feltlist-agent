@@ -54,6 +54,7 @@ const envSchema = z
         message: 'CORS_ORIGINS must include at least one valid origin',
       }),
     HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(8000),
+    REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),
     CATALOG_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(5),
     RATE_LIMIT_TTL_MS: z.coerce.number().int().min(1000).default(60000),
     RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),

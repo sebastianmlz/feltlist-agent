@@ -27,6 +27,7 @@ describe('parseEnv', () => {
       GEMINI_MODEL: 'gemini-3.5-flash-lite',
       CORS_ORIGINS: ['http://localhost:3000'],
       HTTP_TIMEOUT_MS: 8000,
+      REQUEST_TIMEOUT_MS: 25000,
       CATALOG_CONCURRENCY: 5,
       RATE_LIMIT_TTL_MS: 60000,
       RATE_LIMIT_MAX: 10,
@@ -58,6 +59,7 @@ describe('parseEnv', () => {
       GEMINI_MODEL: 'gemini-2.5-pro',
       CORS_ORIGINS: ['https://feltlist.app', 'https://preview.feltlist.app'],
       HTTP_TIMEOUT_MS: 12000,
+      REQUEST_TIMEOUT_MS: 25000,
       CATALOG_CONCURRENCY: 8,
       RATE_LIMIT_TTL_MS: 30000,
       RATE_LIMIT_MAX: 25,
@@ -215,6 +217,25 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ TRUST_PROXY_HOPS: '1.5' })).toThrow(/TRUST_PROXY_HOPS/);
     expect(() => parseEnv({ TRUST_PROXY_HOPS: 'abc' })).toThrow(/TRUST_PROXY_HOPS/);
   });
+
+  it('CA-1: defaults REQUEST_TIMEOUT_MS to 25000 when omitted', () => {
+    expect(parseEnv({}).REQUEST_TIMEOUT_MS).toBe(25000);
+  });
+
+  it('CA-1: parses valid REQUEST_TIMEOUT_MS overrides including boundaries 1000 and 120000', () => {
+    expect(parseEnv({ REQUEST_TIMEOUT_MS: '1000' }).REQUEST_TIMEOUT_MS).toBe(1000);
+    expect(parseEnv({ REQUEST_TIMEOUT_MS: '30000' }).REQUEST_TIMEOUT_MS).toBe(30000);
+    expect(parseEnv({ REQUEST_TIMEOUT_MS: '120000' }).REQUEST_TIMEOUT_MS).toBe(120000);
+  });
+
+  it('CA-1: rejects out-of-range, non-integer, or invalid REQUEST_TIMEOUT_MS values', () => {
+    expect(() => parseEnv({ REQUEST_TIMEOUT_MS: '999' })).toThrow(/REQUEST_TIMEOUT_MS/);
+    expect(() => parseEnv({ REQUEST_TIMEOUT_MS: '120001' })).toThrow(/REQUEST_TIMEOUT_MS/);
+    expect(() => parseEnv({ REQUEST_TIMEOUT_MS: '0' })).toThrow(/REQUEST_TIMEOUT_MS/);
+    expect(() => parseEnv({ REQUEST_TIMEOUT_MS: '-1000' })).toThrow(/REQUEST_TIMEOUT_MS/);
+    expect(() => parseEnv({ REQUEST_TIMEOUT_MS: '1500.5' })).toThrow(/REQUEST_TIMEOUT_MS/);
+    expect(() => parseEnv({ REQUEST_TIMEOUT_MS: 'abc' })).toThrow(/REQUEST_TIMEOUT_MS/);
+  });
 });
 
 describe('AppConfigService', () => {
@@ -246,6 +267,13 @@ describe('AppConfigService', () => {
     expect(service.geminiApiKey).toBe('secret-token');
     expect(service.corsOrigins).toEqual(['https://feltlist.app']);
     expect(service.trustProxyHops).toBe(1);
+  });
+
+  it('CA-1: exposes requestTimeoutMs getter for default and configured values', () => {
+    expect(new AppConfigService(parseEnv({})).requestTimeoutMs).toBe(25000);
+    expect(new AppConfigService(parseEnv({ REQUEST_TIMEOUT_MS: '15000' })).requestTimeoutMs).toBe(
+      15000,
+    );
   });
 
   it('CA-3: exposes trustProxyHops getter from parsed environment defaults and overrides', () => {

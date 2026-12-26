@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Configurar `REQUEST_TIMEOUT_MS` y código de error `REQUEST_TIMEOUT` (504)**
+- [x] **T1 — Configurar `REQUEST_TIMEOUT_MS` y código de error `REQUEST_TIMEOUT` (504)**
   - `cubre:` CA-1
   - `archivos:` `src/config/env.schema.ts`, `src/config/app-config.service.ts`, `.env.example`, `src/common/errors.ts`, `src/playlists/playlists.controller.ts`, `openapi/openapi.json`, `src/config/env.schema.spec.ts`, `src/playlists/playlists.controller.spec.ts`
   - `complejidad:` baja
