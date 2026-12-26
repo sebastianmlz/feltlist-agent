@@ -33,7 +33,7 @@ Cada feature arranca con una spec escrita y aprobada; el código viene después 
    - **Evaluador** (`Neon High`) → aprueba o rechaza; guarda aprendizajes en Engram si aplica.
    - **Commit atómico:** `feat(<slug>): Tn <descripción> [CA-x]` + actualiza checklist del issue.
 6. **Auditoría de la rama:** **Auditor** (`Sonnet 5.5 Low`, o `Medium` en features grandes/críticas) sobre `git diff main...HEAD` → `.sdd/auditoria-rama.md`. Cada hallazgo y observación incluye `como esta` + `propuesta`.
-7. **✋ Gate 2 y PR:** El usuario selecciona qué hallazgos/observaciones tomar (con preguntas interactivas); Orquestador hace `git push`, abre el PR (`Closes #N`), espera CI verde y entrega el PR para merge (`--merge`).
+7. **✋ Gate 2 y PR:** Si la feature tocó `src/catalog/`, correr `pnpm smoke:catalog` (manual contra Deezer e iTunes reales, nunca en CI) antes de cerrar Gate 2. El usuario selecciona qué hallazgos/observaciones tomar (con preguntas interactivas); Orquestador hace `git push`, abre el PR (`Closes #N`), espera CI verde y entrega el PR para merge (`--merge`).
 
 ## Skills y MCPs (específicos de backend)
 
