@@ -1600,6 +1600,108 @@ describe('playlist.graph', () => {
       expect(domainError.message).toBe('Playlist generation timed out');
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
     });
+
+    it('CA-2: does not reintroduce an excluded artist credited in title during fill_gaps retry', async () => {
+      const validOneProposal = createProposal({
+        artist: 'Clara',
+        title: 'Brisa de Tarde',
+        reason: 'Warm acoustic groove.',
+      });
+      const brunoPass1Proposal = createProposal({
+        artist: 'Alba',
+        title: 'Luz (feat. Bruno)',
+        reason: 'Excluded guest in title on pass 1.',
+      });
+      const brunoPass2Proposal = createProposal({
+        artist: 'Elena',
+        title: 'Noche (ft. Bruno)',
+        reason: 'Excluded guest in title on fill_gaps retry.',
+      });
+      const validTwoProposal = createProposal({
+        artist: 'Nora',
+        title: 'Costa Calma',
+        reason: 'Clean replacement track.',
+      });
+
+      const validOneTrack = createTrack({
+        isrc: 'NOBRUNO00001',
+        deezerTrackId: '301',
+        artist: 'Clara',
+        title: 'Brisa de Tarde',
+        reason: validOneProposal.reason,
+      });
+      const brunoPass1Track = createTrack({
+        isrc: 'NOBRUNO00002',
+        deezerTrackId: '302',
+        artist: 'Alba',
+        title: 'Luz (feat. Bruno)',
+        reason: brunoPass1Proposal.reason,
+      });
+      const brunoPass2Track = createTrack({
+        isrc: 'NOBRUNO00003',
+        deezerTrackId: '303',
+        artist: 'Elena',
+        title: 'Noche (ft. Bruno)',
+        reason: brunoPass2Proposal.reason,
+      });
+      const validTwoTrack = createTrack({
+        isrc: 'NOBRUNO00004',
+        deezerTrackId: '304',
+        artist: 'Nora',
+        title: 'Costa Calma',
+        reason: validTwoProposal.reason,
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({
+            proposedTracks: [brunoPass2Proposal, validTwoProposal],
+          });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Sin Bruno',
+          moodSummary: 'Two calm tracks with Bruno excluded.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['calm'],
+            excludedArtists: ['Bruno'],
+          },
+          proposedTracks: [validOneProposal, brunoPass1Proposal],
+        });
+      });
+
+      const catalog = createFakeCatalog((proposals) => {
+        if (proposals.some((proposal) => proposal.artist === 'Elena')) {
+          return Promise.resolve(
+            createResolutionResult({ tracks: [brunoPass2Track, validTwoTrack] }),
+          );
+        }
+        return Promise.resolve(
+          createResolutionResult({ tracks: [validOneTrack, brunoPass1Track] }),
+        );
+      });
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+      const finalState = await runner.run('2 calm songs without Bruno');
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
+      expect(finalState.validatedTracks).toEqual([validOneTrack, validTwoTrack]);
+      expect(finalState.finalPlaylist?.tracks).toEqual([validOneTrack, validTwoTrack]);
+      expect(finalState.rejectedTracks).toEqual([brunoPass1Track, brunoPass2Track]);
+      expect(finalState.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect(finalState.retryCount).toBe(1);
+      expect(finalState.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
+    });
   });
 
   describe('CA-1 & CA-2: options forwarding, startedAtMs, AbortSignal, and run isolation', () => {

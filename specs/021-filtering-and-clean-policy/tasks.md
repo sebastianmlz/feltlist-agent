@@ -13,7 +13,7 @@
     - **Tester:** añade pruebas unitarias en `src/catalog/track-normalizer.spec.ts` para `normalizeArtistKey` y `extractCreditedArtists` (créditos `feat.`, `ft.`, `featuring`, `(with <Nombre>)`, varios invitados, acentos, sufijos de edición/remaster tras el crédito y falsos positivos como `Canción para Bruno`, `Walking with Bruno`, `Defeat Bruno`, `Stay (With Me)`, `Luz (feat. Bruno Mars)`); añade pruebas en `src/agent/nodes/validate-and-fit.node.spec.ts` verificando que `filterEligibleTracks` y `validateAndFit` rechazan invitados excluidos en `track.title` (`feat.`, `ft.`, varios invitados, acentos) y conservan los falsos positivos, manteniendo intactas las aserciones `expectTypeOf`.
     - **Implementador:** exporta `CreditedTrackInput`, `normalizeArtistKey` y `extractCreditedArtists` en `src/catalog/track-normalizer.ts` y reemplaza la extracción privada de `src/agent/nodes/validate-and-fit.node.ts` por la regla compartida inspeccionando `{ artist: track.artist, title: track.title }`.
 
-- [ ] **T2 — (#100) Adopción en evaluadores (`src/evals/`) y verificación de no reintroducción en reintento (`fill_gaps`)**
+- [x] **T2 — (#100) Adopción en evaluadores (`src/evals/`) y verificación de no reintroducción en reintento (`fill_gaps`)**
   - `cubre:` CA-1, CA-2
   - `archivos:` `src/evals/evaluators.ts`, `src/evals/evaluators.spec.ts`, `src/agent/playlist.graph.spec.ts`
   - `complejidad:` baja
