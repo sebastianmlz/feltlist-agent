@@ -93,8 +93,7 @@ export function createJsonResponse(
 }
 
 export function createRawDeezerTrack(seed: MockTrackSeed): RawDeezerTrackFixture {
-  const isrc =
-    seed.isrc !== undefined ? seed.isrc : `USE2E26${String(seed.id).padStart(5, '0')}`;
+  const isrc = seed.isrc !== undefined ? seed.isrc : `USE2E26${String(seed.id).padStart(5, '0')}`;
   const coverXl =
     seed.deezerCover !== undefined
       ? seed.deezerCover

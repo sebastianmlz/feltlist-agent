@@ -50,9 +50,7 @@ function toRequestUrl(input: string | URL): URL {
 }
 
 const defaultLlmHandler: LlmMockHandler = (invocation) => {
-  throw new Error(
-    `No LLM mock handler configured for schema ${String(invocation.schemaName)}`,
-  );
+  throw new Error(`No LLM mock handler configured for schema ${String(invocation.schemaName)}`);
 };
 
 const defaultDeezerHandler: FetchLike = (input) => {

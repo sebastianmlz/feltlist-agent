@@ -433,9 +433,7 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
     expect(itunesTrack?.previewUrl).toContain(`mzaf_${itunesFallbackSeed.id}`);
     expect(itunesTrack?.previewUrl?.endsWith('.m4a')).toBe(true);
 
-    const noneTrack = body.tracks.find(
-      (track) => track.deezerTrackId === String(noPreviewSeed.id),
-    );
+    const noneTrack = body.tracks.find((track) => track.deezerTrackId === String(noPreviewSeed.id));
     expect(noneTrack).toBeDefined();
     expect(noneTrack?.previewSource).toBe('none');
     expect(noneTrack?.previewUrl).toBeNull();
@@ -542,7 +540,9 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
     )?.content;
     expect(fillGapsUserMessage).toContain('<already_selected>');
     expect(fillGapsUserMessage).toContain('</already_selected>');
-    expect(fillGapsUserMessage).toContain(`${foundFirstPass[0]!.artist} - ${foundFirstPass[0]!.title}`);
+    expect(fillGapsUserMessage).toContain(
+      `${foundFirstPass[0]!.artist} - ${foundFirstPass[0]!.title}`,
+    );
     expect(fillGapsUserMessage).toContain('<failed_or_rejected>');
     expect(fillGapsUserMessage).toContain('</failed_or_rejected>');
     expect(fillGapsUserMessage).toContain(
