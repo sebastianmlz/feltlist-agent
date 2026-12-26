@@ -27,13 +27,14 @@ export async function runWithRetryBudget<T>(
 
   const { signal, dispose } = createRequestTimeout(budgetMs, externalSignal);
   // La carrera permite salir incluso si el proveedor ignora la cancelación.
-  let onAbort: () => void;
+  let onAbort: (() => void) | undefined;
   const aborted = new Promise<RetryBudgetResult<T>>((resolve) => {
     onAbort = () => resolve({ timedOut: true });
     signal.addEventListener('abort', onAbort, { once: true });
   });
   try {
     const work = fn(signal).then((value) => ({ timedOut: false as const, value }));
+    void work.catch(() => undefined);
     const result = await Promise.race([aborted, work]);
     throwIfAborted(externalSignal);
     return result;
@@ -42,7 +43,7 @@ export async function runWithRetryBudget<T>(
     if (signal.aborted) return { timedOut: true };
     throw error;
   } finally {
-    signal.removeEventListener('abort', onAbort!);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
     dispose();
   }
 }

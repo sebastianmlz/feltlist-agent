@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DomainException } from '@/common/errors';
 import { AppConfigService, parseEnv } from '@/config';
 import { CatalogService } from './catalog.service';
-import { DEEZER_ATTRIBUTION, ITUNES_ATTRIBUTION, type CatalogTrackProposal } from './catalog.types';
+import {
+  DEEZER_ATTRIBUTION,
+  ITUNES_ATTRIBUTION,
+  type CatalogResolveOptions,
+  type CatalogTrackProposal,
+  type ResolvedCatalogTrack,
+} from './catalog.types';
 import type { DeezerClient } from './deezer.client';
 import {
   DeezerClientError,
@@ -2533,6 +2539,102 @@ describe('CatalogService', () => {
         itunes: ITUNES_ATTRIBUTION,
       });
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-1: emits Logger.warn when a subsequent iTunes search is skipped because remaining budget drops below 1000 ms', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_000_000;
+      let nowMs = fixedNow;
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const batch = createNumberedBatch(2).map((item) => ({
+        proposal: item.proposal,
+        track: { ...item.track, previewUrl: null },
+      }));
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+
+      const { service, findFallback } = createService({
+        catalogConcurrency: 1,
+        searchTracks: (query) =>
+          Promise.resolve([trackByKey.get(`${query.artist}::${query.title}`)!]),
+        findFallback: (query) => {
+          nowMs += 1101;
+          return Promise.resolve(
+            createItunesFallback({
+              artist: query.artist,
+              title: query.title,
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          );
+        },
+      });
+
+      const result = await service.resolveBatch(
+        batch.map((item) => item.proposal),
+        {
+          concurrency: 1,
+          deadlineAtMs: fixedNow + 2600,
+        },
+      );
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toMatch(/itunes/i);
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 2,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 1,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-2: preserves allowExplicit=false invariant inside completeTrack by skipping iTunes for explicit tracks', async () => {
+      const explicitTrack: ResolvedCatalogTrack = {
+        deezerTrackId: 'humble-exp',
+        isrc: 'USUM71703085',
+        title: 'HUMBLE.',
+        artist: 'Kendrick Lamar',
+        album: 'DAMN.',
+        durationSec: 177,
+        popularityRank: 950000,
+        explicit: true,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+        externalUrl: 'https://www.deezer.com/track/humble-exp',
+      };
+
+      const { service, findFallback } = createService({
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: explicitTrack.artist,
+              title: explicitTrack.title,
+              explicit: false,
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          ),
+      });
+
+      const completeTrack = (
+        service as unknown as {
+          completeTrack: (
+            track: ResolvedCatalogTrack,
+            options: CatalogResolveOptions,
+          ) => Promise<boolean>;
+        }
+      ).completeTrack.bind(service);
+
+      const enriched = await completeTrack(explicitTrack, { allowExplicit: false });
+
+      expect(enriched).toBe(false);
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(explicitTrack.previewUrl).toBeNull();
+      expect(explicitTrack.previewSource).toBe('none');
     });
 
     it('CA-2: interrupts second iTunes fallback in flight when enrichment deadline expires, keeping Deezer tracks and prior iTunes enrichments', async () => {

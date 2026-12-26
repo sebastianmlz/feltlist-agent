@@ -29,6 +29,7 @@ import {
   filterNewFillGapsProposals,
 } from './fill-gaps.node';
 import type { FillGapsNodeFn, FillGapsNodeOptions } from './fill-gaps.node';
+import { runWithRetryBudget } from './retry-budget';
 
 const DEFAULT_CONSTRAINTS: ParsedConstraints = {
   targetTrackCount: 3,
@@ -962,6 +963,52 @@ describe('fill-gaps.node', () => {
       const request = fake.requests[0];
       expect(request?.timeoutMs).toBe(8_000);
       expect(request?.signal).toBe(controller.signal);
+    });
+
+    it('CA-4: neutralizes late rejection without unhandledRejection when a provider ignores signal after local retry timeout', async () => {
+      vi.useFakeTimers();
+      const externalController = new AbortController();
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandledRejection);
+
+      let capturedSignal: AbortSignal | undefined;
+      let rejectLate!: (reason: unknown) => void;
+      const lateWork = new Promise<string>((_resolve, reject) => {
+        rejectLate = reject;
+      });
+
+      try {
+        const pending = runWithRetryBudget(
+          (signal) => {
+            capturedSignal = signal;
+            // Simula un proveedor que ignora la señal de aborto y rechaza tarde.
+            return lateWork;
+          },
+          1_100,
+          externalController.signal,
+        );
+
+        await vi.advanceTimersByTimeAsync(1_100);
+        const result = await pending;
+
+        expect(result).toEqual({ timedOut: true });
+        expect(capturedSignal?.aborted).toBe(true);
+        expect(externalController.signal.aborted).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+
+        vi.useRealTimers();
+        rejectLate(new Error('late provider failure after timeout'));
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 20);
+        });
+
+        expect(unhandledRejections).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection);
+      }
     });
   });
 });

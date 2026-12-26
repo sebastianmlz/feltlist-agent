@@ -32,6 +32,7 @@ function createEnrichmentBudget(deadlineAtMs: number, remainingMs: number, exter
   let onAbort: () => void;
   const aborted = new Promise<null>((resolve) => {
     onAbort = () => resolve(null);
+    if (signal.aborted) return onAbort();
     signal.addEventListener('abort', onAbort, { once: true });
   });
   return {
@@ -154,8 +155,7 @@ export class CatalogService {
     if (missing.length && deadlineAtMs !== undefined && Number.isFinite(deadlineAtMs)) {
       const enrichmentDeadlineAtMs = deadlineAtMs - CATALOG_ITUNES_RESERVE_MS;
       const remainingMs = enrichmentDeadlineAtMs - Date.now();
-      if (remainingMs < CATALOG_MIN_ITUNES_BUDGET_MS) {
-        this.logger.warn('Skipping iTunes fallback due to limited remaining time.');
+      if (!this.hasItunesBudget(remainingMs)) {
         return buildResult(proposals.length, unresolved, tracks);
       }
       budget = createEnrichmentBudget(enrichmentDeadlineAtMs, remainingMs, signal);
@@ -231,15 +231,23 @@ export class CatalogService {
     };
   }
 
+  private hasItunesBudget(remainingMs: number): boolean {
+    if (remainingMs >= CATALOG_MIN_ITUNES_BUDGET_MS) return true;
+    this.logger.warn('Skipping iTunes fallback due to limited remaining time.');
+    return false;
+  }
+
   private async completeTrack(
     track: ResolvedCatalogTrack,
     options: CatalogResolveOptions,
     budget?: ReturnType<typeof createEnrichmentBudget>,
   ): Promise<boolean> {
+    if (options.allowExplicit === false && track.explicit) return false;
     let itunesOptions = options.itunesOptions;
     if (budget) {
+      if (budget.signal.aborted) return false;
       const remainingMs = budget.deadlineAtMs - Date.now();
-      if (budget.signal.aborted || remainingMs < CATALOG_MIN_ITUNES_BUDGET_MS) return false;
+      if (!this.hasItunesBudget(remainingMs)) return false;
       itunesOptions = {
         ...itunesOptions,
         timeoutMs: Math.min(itunesOptions?.timeoutMs ?? this.config.httpTimeoutMs, remainingMs),
