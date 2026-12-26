@@ -5,7 +5,7 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
   const config = new DocumentBuilder()
     .setTitle('FeltList Agent API')
     .setDescription('Agentic playlist generation API built with NestJS, LangGraph and Gemini.')
-    .setVersion('0.1.0')
+    .setVersion('1.0.0')
     .addTag('health', 'Service health and version checks')
     .addTag('playlists', 'Generate verified playlists from mood or context prompts')
     .build();

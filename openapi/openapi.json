@@ -123,7 +123,7 @@
   "info": {
     "title": "FeltList Agent API",
     "description": "Agentic playlist generation API built with NestJS, LangGraph and Gemini.",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "contact": {}
   },
   "tags": [
@@ -151,7 +151,7 @@
           },
           "version": {
             "type": "string",
-            "example": "0.1.0"
+            "example": "1.0.0"
           },
           "uptimeSec": {
             "type": "number",
