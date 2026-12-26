@@ -7,6 +7,8 @@ export {
 export { ErrorDetailDto, ErrorEnvelopeDto } from './error-envelope.dto';
 export { DomainException, ERROR_CODES, type ErrorCode, type ErrorEnvelope } from './errors';
 export { HttpExceptionFilter } from './http-exception.filter';
+export { ObservabilityModule } from './observability.module';
+export * from './pipeline-metrics';
 export { getRequestId, runWithRequestContext, type RequestContext } from './request-context';
 export {
   REQUEST_ID_HEADER,

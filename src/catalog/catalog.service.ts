@@ -1,5 +1,11 @@
-import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { DomainException } from '@/common/errors';
+import {
+  PIPELINE_METRICS_TOKEN,
+  recordProviderResult,
+  type DegradationReason,
+  type PipelineMetricsRecorder,
+} from '@/common/pipeline-metrics';
 import { formatStructuredLog } from '@/common/structured-log';
 import { AppConfigService } from '@/config';
 import {
@@ -20,11 +26,20 @@ import {
   throwIfAborted,
 } from './concurrency';
 import { DeezerClient } from './deezer.client';
-import { DeezerClientError, type DeezerTrack } from './deezer.types';
+import { DeezerClientError, type DeezerClientErrorReason, type DeezerTrack } from './deezer.types';
 import { ItunesClient } from './itunes.client';
 import { needsItunesFallback, type ItunesFallbackResult } from './itunes.types';
 import { deduplicateTracks, filterRequestedVersion, selectBestTrackMatch } from './track-matcher';
 import type { TrackMatchResult } from './track-matcher.types';
+
+const deezerReasons: Record<DeezerClientErrorReason, DegradationReason> = {
+  RATE_LIMITED: 'rate_limited',
+  TIMEOUT: 'timeout',
+  HTTP_ERROR: 'http_error',
+  API_ERROR: 'http_error',
+  NETWORK_ERROR: 'network_error',
+  INVALID_RESPONSE: 'invalid_output',
+};
 
 function createEnrichmentBudget(deadlineAtMs: number, remainingMs: number, external?: AbortSignal) {
   const timeout = createRequestTimeout(remainingMs, external);
@@ -82,6 +97,7 @@ export class CatalogService {
     @Inject(DeezerClient) private readonly deezerClient: DeezerClient,
     @Inject(ItunesClient) private readonly itunesClient: ItunesClient,
     @Inject(AppConfigService) private readonly config: AppConfigService,
+    @Optional() @Inject(PIPELINE_METRICS_TOKEN) private readonly metrics?: PipelineMetricsRecorder,
   ) {}
 
   async resolveBatch(
@@ -103,6 +119,11 @@ export class CatalogService {
         valid.push({ proposal, index });
       } else {
         failures[index] = { proposal, reason: 'invalid_proposal' };
+        this.metrics?.recordDegradation({
+          stage: 'resolve_catalog',
+          provider: 'deezer',
+          reason: 'invalid_proposal',
+        });
       }
     });
     if (!valid.length) return buildResult(proposals.length, failures);
@@ -174,7 +195,7 @@ export class CatalogService {
     } catch (error) {
       throwIfAborted(signal);
       if (!budget?.signal.aborted) throw error;
-      this.logDegradation('itunes', 'BUDGET_EXHAUSTED');
+      this.recordExhaustedBudget();
     } finally {
       budget?.dispose();
     }
@@ -198,18 +219,31 @@ export class CatalogService {
     }
     let candidates: DeezerTrack[];
     const searchStartedAt = Date.now();
+    const dimensions = { stage: 'resolve_catalog', provider: 'deezer' } as const;
     try {
       candidates = await this.deezerClient.searchTracks(query, deezerOptions);
     } catch (error) {
       throwIfAborted(options.signal);
       if (!(error instanceof DeezerClientError)) throw error;
+      const durationMs = Date.now() - searchStartedAt;
+      recordProviderResult(this.metrics, {
+        ...dimensions,
+        outcome: 'error',
+        reason: deezerReasons[error.reason],
+        durationMs,
+      });
       this.logDegradation('deezer', error.reason, {
         ...(error.statusCode !== undefined ? { status: error.statusCode } : {}),
-        durationMs: Date.now() - searchStartedAt,
+        durationMs,
       });
       return { proposal, reason: 'deezer_error' };
     }
-    if (!candidates.length) return { proposal, reason: 'not_found' };
+    const durationMs = Date.now() - searchStartedAt;
+    const unmatched = (reason: 'not_found' | 'no_match') => {
+      recordProviderResult(this.metrics, { ...dimensions, outcome: 'degraded', reason, durationMs });
+      return { proposal, reason };
+    };
+    if (!candidates.length) return unmatched('not_found');
     let match: TrackMatchResult<DeezerTrack> | null = null;
     const matchStartedAt = Date.now();
     try {
@@ -223,7 +257,8 @@ export class CatalogService {
         durationMs: Date.now() - matchStartedAt,
       });
     }
-    if (!match) return { proposal, reason: 'no_match' };
+    if (!match) return unmatched('no_match');
+    recordProviderResult(this.metrics, { ...dimensions, outcome: 'success', durationMs });
 
     const { rank, ...track } = match.candidate;
     const previewUrl = normalizeUrl(track.previewUrl);
@@ -239,8 +274,17 @@ export class CatalogService {
 
   private hasItunesBudget(remainingMs: number): boolean {
     if (remainingMs >= CATALOG_MIN_ITUNES_BUDGET_MS) return true;
-    this.logDegradation('itunes', 'BUDGET_EXHAUSTED');
+    this.recordExhaustedBudget();
     return false;
+  }
+
+  private recordExhaustedBudget(): void {
+    this.metrics?.recordDegradation({
+      stage: 'resolve_catalog',
+      provider: 'itunes',
+      reason: 'budget_exhausted',
+    });
+    this.logDegradation('itunes', 'BUDGET_EXHAUSTED');
   }
 
   private logDegradation(
@@ -294,7 +338,15 @@ export class CatalogService {
       });
       return false;
     }
-    if (!fallback || (options.allowExplicit === false && fallback.explicit === true)) return false;
+    if (!fallback) return false;
+    if (options.allowExplicit === false && fallback.explicit === true) {
+      this.metrics?.recordDegradation({
+        stage: 'resolve_catalog',
+        provider: 'itunes',
+        reason: 'explicit_filtered',
+      });
+      return false;
+    }
     if (options.allowExplicit !== false || fallback.explicit === false) {
       track.previewUrl ??= normalizeUrl(fallback.previewUrl);
     }

@@ -1,4 +1,10 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  PIPELINE_METRICS_TOKEN,
+  recordProviderResult,
+  type PipelineMetricsRecorder,
+  type DegradationReason,
+} from '@/common/pipeline-metrics';
 import { formatStructuredLog } from '@/common/structured-log';
 import { AppConfigService } from '@/config';
 import { createRequestTimeout } from './concurrency';
@@ -27,6 +33,15 @@ import {
 } from './itunes.types';
 import { filterRequestedVersion, selectBestTrackMatch } from './track-matcher';
 import { buildSearchTitle } from './track-normalizer';
+
+const dimensions = { stage: 'resolve_catalog', provider: 'itunes' } as const;
+const errorReasons = {
+  RATE_LIMITED: 'rate_limited',
+  HTTP_ERROR: 'http_error',
+  INVALID_RESPONSE: 'invalid_output',
+  TIMEOUT: 'timeout',
+  NETWORK_ERROR: 'network_error',
+} as const satisfies Record<string, DegradationReason>;
 
 function normalizeLimit(limit = ITUNES_DEFAULT_SEARCH_LIMIT): number {
   return Number.isFinite(limit)
@@ -76,6 +91,7 @@ export class ItunesClient {
     @Optional()
     @Inject(ITUNES_RATE_LIMIT_OPTIONS_TOKEN)
     rateLimitOptions: ItunesRateLimitOptions = {},
+    @Optional() @Inject(PIPELINE_METRICS_TOKEN) private readonly metrics?: PipelineMetricsRecorder,
   ) {
     const { maxRequestsPerWindow, windowMs, defaultCooldownMs } = rateLimitOptions;
     this.maxRequestsPerWindow =
@@ -98,10 +114,26 @@ export class ItunesClient {
     if (!artist || !title) return null;
     if (!this.reserveRequest()) return null;
 
-    const tracks = await this.search(`${artist} ${buildSearchTitle(title)}`, options);
+    const startedAt = this.nowFn();
+    const tracks = await this.search(`${artist} ${buildSearchTitle(title)}`, options, startedAt);
     if (!tracks) return null;
+    const durationMs = this.nowFn() - startedAt;
+    const fallback = this.selectFallback(query, { artist, title }, tracks, options);
+    recordProviderResult(this.metrics, {
+      ...dimensions,
+      durationMs,
+      outcome: fallback ? 'success' : 'degraded',
+      reason: fallback ? undefined : tracks.length ? 'no_match' : 'not_found',
+    });
+    return fallback;
+  }
 
-    const proposal = { artist, title };
+  private selectFallback(
+    query: ItunesFallbackQuery,
+    proposal: { artist: string; title: string },
+    tracks: ItunesTrack[],
+    options: ItunesSearchOptions,
+  ): ItunesFallbackResult | null {
     let candidates = filterRequestedVersion(proposal, tracks);
     let { matchOptions } = options;
     if (options.allowExplicit === false) {
@@ -128,12 +160,14 @@ export class ItunesClient {
   private reserveRequest(): boolean {
     const now = this.nowFn();
     if (now < this.cooldownUntil) {
+      this.metrics?.recordDegradation({ ...dimensions, reason: 'cooldown_active' });
       this.logDegradation('COOLDOWN_ACTIVE');
       return false;
     }
 
     this.timestamps = this.timestamps.filter((timestamp) => timestamp > now - this.windowMs);
     if (this.timestamps.length >= this.maxRequestsPerWindow) {
+      this.metrics?.recordDegradation({ ...dimensions, reason: 'rate_limited' });
       this.logDegradation('RATE_LIMITED');
       return false;
     }
@@ -155,10 +189,25 @@ export class ItunesClient {
     );
   }
 
-  private async search(term: string, options: ItunesSearchOptions): Promise<ItunesTrack[] | null> {
+  private recordError(code: keyof typeof errorReasons, startedAt: number, status?: number): null {
+    const durationMs = this.nowFn() - startedAt;
+    this.logDegradation(code, { status, durationMs });
+    recordProviderResult(this.metrics, {
+      ...dimensions,
+      durationMs,
+      outcome: 'error',
+      reason: errorReasons[code],
+    });
+    return null;
+  }
+
+  private async search(
+    term: string,
+    options: ItunesSearchOptions,
+    startedAt: number,
+  ): Promise<ItunesTrack[] | null> {
     const delay = positiveOrDefault(options.timeoutMs, this.config.httpTimeoutMs);
     const { signal, dispose } = createRequestTimeout(delay, options.signal);
-    const startedAt = this.nowFn();
     try {
       const url = new URL(`${this.baseUrl.replace(/\/+$/, '')}/search`);
       url.search = new URLSearchParams({
@@ -182,25 +231,19 @@ export class ItunesClient {
           );
           this.cooldownUntil = Math.max(this.cooldownUntil, now + cooldown);
         }
-        this.logDegradation(response.status === 429 ? 'RATE_LIMITED' : 'HTTP_ERROR', {
-          status: response.status,
-          durationMs: this.nowFn() - startedAt,
-        });
-        return null;
+        return this.recordError(
+          response.status === 429 ? 'RATE_LIMITED' : 'HTTP_ERROR',
+          startedAt,
+          response.status,
+        );
       }
 
       const payload: unknown = await response.json();
       signal.throwIfAborted();
       const tracks = parseItunesSearchResponse(payload);
-      if (tracks === null) {
-        this.logDegradation('INVALID_RESPONSE', { durationMs: this.nowFn() - startedAt });
-      }
-      return tracks;
+      return tracks ?? this.recordError('INVALID_RESPONSE', startedAt);
     } catch {
-      this.logDegradation(signal.aborted ? 'TIMEOUT' : 'NETWORK_ERROR', {
-        durationMs: this.nowFn() - startedAt,
-      });
-      return null;
+      return this.recordError(signal.aborted ? 'TIMEOUT' : 'NETWORK_ERROR', startedAt);
     } finally {
       dispose();
     }

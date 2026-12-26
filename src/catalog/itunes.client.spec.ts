@@ -1,8 +1,9 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AppConfigService, parseEnv } from '@/config';
+import { PIPELINE_METRICS_TOKEN, PipelineMetricsRegistry } from '@/common/pipeline-metrics';
 import { runWithRequestContext } from '@/common/request-context';
+import { AppConfigService, parseEnv } from '@/config';
 import type { FetchLike } from './deezer.types';
 import * as catalog from './index';
 import { ItunesClient } from './itunes.client';
@@ -2508,6 +2509,337 @@ describe('ItunesClient', () => {
         code: 'NETWORK_ERROR',
       });
       expect(raw).not.toContain('OUTSIDE_CONTEXT_ERROR_MARKER');
+    });
+  });
+
+  describe('CA-3 & CA-4: PipelineMetricsRegistry instrumentation', () => {
+    async function createInstrumentedClient(options: {
+      fetchFn: FetchLike;
+      httpTimeoutMs?: number;
+      now?: () => number;
+      rateLimitOptions?: {
+        maxRequestsPerWindow?: number;
+        windowMs?: number;
+        defaultCooldownMs?: number;
+      };
+    }) {
+      const metrics = new PipelineMetricsRegistry();
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          ItunesClient,
+          { provide: AppConfigService, useValue: createConfig(options.httpTimeoutMs ?? 2500) },
+          { provide: ITUNES_FETCH_TOKEN, useValue: options.fetchFn },
+          ...(options.now ? [{ provide: ITUNES_NOW_TOKEN, useValue: options.now }] : []),
+          ...(options.rateLimitOptions
+            ? [{ provide: ITUNES_RATE_LIMIT_OPTIONS_TOKEN, useValue: options.rateLimitOptions }]
+            : []),
+          { provide: PIPELINE_METRICS_TOKEN, useValue: metrics },
+        ],
+      }).compile();
+
+      return {
+        client: moduleRef.get(ItunesClient),
+        metrics,
+        close: () => moduleRef.close(),
+      };
+    }
+
+    it('CA-4: records successful itunes fallback call without degradations or sensitive labels', async () => {
+      const clock = createFakeClock();
+      const fetchFn = vi.fn<FetchLike>(() => {
+        clock.advance(42);
+        return Promise.resolve(
+          createItunesResponse([
+            createRawItunesSong({
+              artistName: 'ARTIST_ITUNES_118',
+              trackName: 'TITLE_ITUNES_118',
+              trackId: 888777666,
+            }),
+          ]),
+        );
+      });
+      const { client, metrics, close } = await createInstrumentedClient({
+        fetchFn,
+        now: clock.now,
+      });
+
+      try {
+        const matched = await runWithRequestContext({ requestId: 'REQ_ITUNES_118' }, () =>
+          client.findFallback(
+            createFallbackQuery({
+              artist: 'ARTIST_ITUNES_118',
+              title: 'TITLE_ITUNES_118',
+            }),
+          ),
+        );
+        expect(matched).not.toBeNull();
+
+        const snapshot = metrics.snapshot();
+        expect(snapshot.providers).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            outcome: 'success',
+            reason: null,
+            count: 1,
+            totalDurationMs: 42,
+            minDurationMs: 42,
+            maxDurationMs: 42,
+          },
+        ]);
+        expect(snapshot.degradations).toEqual([]);
+        const serialized = JSON.stringify(snapshot);
+        for (const marker of ['REQ_ITUNES_118', 'ARTIST_ITUNES_118', 'TITLE_ITUNES_118', '888777666']) {
+          expect(serialized).not.toContain(marker);
+        }
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: records not_found and no_match degradations on 200 responses', async () => {
+      const wrongSong = createRawItunesSong({
+        trackId: 9999,
+        artistName: 'Completely Different Artist',
+        trackName: 'Unrelated Track',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createItunesResponse([]))
+        .mockResolvedValueOnce(createItunesResponse([wrongSong]));
+      const { client, metrics, close } = await createInstrumentedClient({ fetchFn });
+
+      try {
+        expect(await client.findFallback(createFallbackQuery())).toBeNull();
+        expect(await client.findFallback(createFallbackQuery())).toBeNull();
+
+        const snapshot = metrics.snapshot();
+        expect(snapshot.providers).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'itunes',
+              outcome: 'degraded',
+              reason: 'not_found',
+              count: 1,
+            }),
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'itunes',
+              outcome: 'degraded',
+              reason: 'no_match',
+              count: 1,
+            }),
+          ]),
+        );
+        expect(snapshot.degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'itunes',
+              reason: 'not_found',
+              count: 1,
+            },
+            {
+              stage: 'resolve_catalog',
+              provider: 'itunes',
+              reason: 'no_match',
+              count: 1,
+            },
+          ]),
+        );
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: records rate_limited (HTTP 429 and local window) and cooldown_active degradations', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock();
+
+      const cooldownSetup = await createInstrumentedClient({
+        fetchFn: vi.fn<FetchLike>().mockResolvedValueOnce(createRateLimitedResponse('30')),
+        now: clock.now,
+        rateLimitOptions: { maxRequestsPerWindow: 2, windowMs: 60_000, defaultCooldownMs: 30_000 },
+      });
+      const localLimitSetup = await createInstrumentedClient({
+        fetchFn: vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([])),
+        now: clock.now,
+        rateLimitOptions: { maxRequestsPerWindow: 1, windowMs: 60_000 },
+      });
+
+      try {
+        await cooldownSetup.client.findFallback(createFallbackQuery());
+        await cooldownSetup.client.findFallback(createFallbackQuery());
+
+        expect(cooldownSetup.metrics.snapshot().providers).toEqual([
+          expect.objectContaining({
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            outcome: 'error',
+            reason: 'rate_limited',
+            count: 1,
+          }),
+        ]);
+        expect(cooldownSetup.metrics.snapshot().degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'itunes',
+              reason: 'rate_limited',
+              count: 1,
+            },
+            {
+              stage: 'resolve_catalog',
+              provider: 'itunes',
+              reason: 'cooldown_active',
+              count: 1,
+            },
+          ]),
+        );
+
+        await localLimitSetup.client.findFallback(createFallbackQuery());
+        await localLimitSetup.client.findFallback(createFallbackQuery());
+
+        const localSnapshot = localLimitSetup.metrics.snapshot();
+        expect(localSnapshot.providers).toEqual([
+          expect.objectContaining({
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            outcome: 'degraded',
+            reason: 'not_found',
+            count: 1,
+          }),
+        ]);
+        expect(localSnapshot.degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'itunes',
+              reason: 'rate_limited',
+              count: 1,
+            },
+          ]),
+        );
+      } finally {
+        await cooldownSetup.close();
+        await localLimitSetup.close();
+      }
+    });
+
+    it('CA-4: records timeout, http_error, network_error, and invalid_output for itunes', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const { fetchFn: timeoutFetch } = createAbortableFetch();
+      const timeoutSetup = await createInstrumentedClient({
+        fetchFn: timeoutFetch,
+        httpTimeoutMs: 1000,
+      });
+      const httpSetup = await createInstrumentedClient({
+        fetchFn: vi.fn<FetchLike>().mockResolvedValue(new Response('err', { status: 503 })),
+      });
+      const networkSetup = await createInstrumentedClient({
+        fetchFn: vi.fn<FetchLike>().mockRejectedValue(new Error('NETWORK_MARKER_118')),
+      });
+      const invalidSetup = await createInstrumentedClient({
+        fetchFn: vi.fn<FetchLike>().mockResolvedValue(
+          new Response(JSON.stringify({ invalid: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        ),
+      });
+
+      try {
+        const timeoutPromise = timeoutSetup.client.findFallback(createFallbackQuery());
+        await vi.advanceTimersByTimeAsync(1000);
+        await timeoutPromise;
+
+        await httpSetup.client.findFallback(createFallbackQuery());
+        await networkSetup.client.findFallback(createFallbackQuery());
+        await invalidSetup.client.findFallback(createFallbackQuery());
+
+        expect(timeoutSetup.metrics.snapshot().providers).toEqual([
+          expect.objectContaining({
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            outcome: 'error',
+            reason: 'timeout',
+            count: 1,
+          }),
+        ]);
+        expect(timeoutSetup.metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            reason: 'timeout',
+            count: 1,
+          },
+        ]);
+
+        expect(httpSetup.metrics.snapshot().providers).toEqual([
+          expect.objectContaining({
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            outcome: 'error',
+            reason: 'http_error',
+            count: 1,
+          }),
+        ]);
+        expect(httpSetup.metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            reason: 'http_error',
+            count: 1,
+          },
+        ]);
+
+        expect(networkSetup.metrics.snapshot().providers).toEqual([
+          expect.objectContaining({
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            outcome: 'error',
+            reason: 'network_error',
+            count: 1,
+          }),
+        ]);
+        expect(networkSetup.metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            reason: 'network_error',
+            count: 1,
+          },
+        ]);
+        expect(JSON.stringify(networkSetup.metrics.snapshot())).not.toContain(
+          'NETWORK_MARKER_118',
+        );
+
+        expect(invalidSetup.metrics.snapshot().providers).toEqual([
+          expect.objectContaining({
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            outcome: 'error',
+            reason: 'invalid_output',
+            count: 1,
+          }),
+        ]);
+        expect(invalidSetup.metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            reason: 'invalid_output',
+            count: 1,
+          },
+        ]);
+      } finally {
+        await timeoutSetup.close();
+        await httpSetup.close();
+        await networkSetup.close();
+        await invalidSetup.close();
+      }
     });
   });
 });

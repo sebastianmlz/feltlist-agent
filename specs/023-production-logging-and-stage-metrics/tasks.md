@@ -21,7 +21,7 @@
     - **Tester:** actualiza y añade tests unitarios en `catalog.service.spec.ts`, `itunes.client.spec.ts`, `resolve-catalog.node.spec.ts` y `fill-gaps.node.spec.ts` que ejecutan bajo `runWithRequestContext({ requestId })` con marcadores sintéticos en artista, título y mensajes de error externos, verificando que los `Logger.prototype.warn` son JSON estructurado con `requestId`, `stage`, `provider` y `code`, y que ningún marcador sintético aparece en los logs.
     - **Implementador:** reemplaza todos los `logger.warn(...)` en texto libre de `CatalogService`, `ItunesClient`, `resolve-catalog.node.ts` y `fill-gaps.node.ts` por `formatStructuredLog(...)` con campos permitidos y códigos cerrados, eliminando cualquier interpolación de `artist`, `title`, `term` o `error.message` / `String(error)`.
 
-- [ ] **T3 — (#118) Registro de métricas operativas acotadas e instrumentación de proveedores de catálogo (`deezer`, `itunes`)**
+- [x] **T3 — (#118) Registro de métricas operativas acotadas e instrumentación de proveedores de catálogo (`deezer`, `itunes`)**
   - `cubre:` CA-3, CA-4
   - `archivos:` `src/common/pipeline-metrics.ts`, `src/common/pipeline-metrics.spec.ts`, `src/common/observability.module.ts`, `src/common/index.ts`, `src/app.module.ts`, `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`, `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`
   - `complejidad:` media
