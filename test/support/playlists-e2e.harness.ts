@@ -2,6 +2,7 @@ import { Global, type INestApplication, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { App } from 'supertest/types';
 import {
+  GEMINI_BUDGET_NOW_TOKEN,
   GEMINI_CHAT_MODEL_FACTORY_TOKEN,
   type GeminiChatModelFactory,
   type LlmMessage,
@@ -64,6 +65,7 @@ const defaultItunesHandler: FetchLike = (input) => {
 
 function createOfflineBoundariesModule(providers: {
   geminiChatModelFactory: GeminiChatModelFactory;
+  geminiBudgetNow: NowLike;
   deezerFetch: FetchLike;
   deezerNow: NowLike;
   itunesFetch: FetchLike;
@@ -76,6 +78,7 @@ function createOfflineBoundariesModule(providers: {
         provide: GEMINI_CHAT_MODEL_FACTORY_TOKEN,
         useValue: providers.geminiChatModelFactory,
       },
+      { provide: GEMINI_BUDGET_NOW_TOKEN, useValue: providers.geminiBudgetNow },
       { provide: DEEZER_FETCH_TOKEN, useValue: providers.deezerFetch },
       { provide: DEEZER_NOW_TOKEN, useValue: providers.deezerNow },
       { provide: ITUNES_FETCH_TOKEN, useValue: providers.itunesFetch },
@@ -83,6 +86,7 @@ function createOfflineBoundariesModule(providers: {
     ],
     exports: [
       GEMINI_CHAT_MODEL_FACTORY_TOKEN,
+      GEMINI_BUDGET_NOW_TOKEN,
       DEEZER_FETCH_TOKEN,
       DEEZER_NOW_TOKEN,
       ITUNES_FETCH_TOKEN,
@@ -142,6 +146,7 @@ export async function createPlaylistsE2eHarness(): Promise<PlaylistsE2eHarness> 
 
   const OfflineBoundariesModule = createOfflineBoundariesModule({
     geminiChatModelFactory,
+    geminiBudgetNow: virtualNow,
     deezerFetch,
     deezerNow: virtualNow,
     itunesFetch,

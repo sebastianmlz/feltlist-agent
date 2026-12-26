@@ -88,6 +88,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const requestId = req.requestId ?? getRequestId() ?? randomUUID();
     res.setHeader(REQUEST_ID_HEADER, requestId);
 
+    if (
+      exception instanceof DomainException &&
+      typeof exception.retryAfterSec === 'number' &&
+      Number.isFinite(exception.retryAfterSec) &&
+      exception.retryAfterSec >= 1
+    ) {
+      res.setHeader('Retry-After', String(Math.trunc(exception.retryAfterSec)));
+    }
+
     const mapped = mapException(exception);
 
     if (mapped.status >= 500) {

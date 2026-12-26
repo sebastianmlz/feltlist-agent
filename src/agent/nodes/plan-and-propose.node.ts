@@ -7,6 +7,7 @@ import {
 import type { LangGraphRunnableConfig } from '@langchain/langgraph';
 import { HttpStatus } from '@nestjs/common';
 import { DomainException } from '@/common/errors';
+import type { GeminiBudgetConsumer } from '../gemini-budget.service';
 import type { LlmProvider } from '../llm.types';
 import {
   MAX_USER_PROMPT_LENGTH,
@@ -33,6 +34,7 @@ export interface PlanAndProposeNodeOptions {
   temperature?: number;
   timeoutMs?: number;
   metrics?: PipelineMetricsRecorder;
+  geminiBudget?: GeminiBudgetConsumer;
   now?: () => number;
 }
 
@@ -54,7 +56,7 @@ export function createPlanAndProposeNode(
   llmProvider: LlmProvider,
   options: PlanAndProposeNodeOptions = {},
 ): PlanAndProposeNodeFn {
-  const { temperature, timeoutMs, now = Date.now, metrics } = options;
+  const { temperature, timeoutMs, now = Date.now, metrics, geminiBudget } = options;
   const resolvedTemperature =
     typeof temperature === 'number' && Number.isFinite(temperature)
       ? Math.min(2, Math.max(0, temperature))
@@ -77,6 +79,22 @@ export function createPlanAndProposeNode(
           'VALIDATION_ERROR',
           `Prompt must not exceed ${MAX_USER_PROMPT_LENGTH} characters`,
           HttpStatus.BAD_REQUEST,
+        );
+      }
+
+      const budgetResult = geminiBudget?.tryConsume();
+      if (budgetResult && !budgetResult.allowed) {
+        metrics?.recordDegradation({
+          stage: PLAN_AND_PROPOSE_NODE_NAME,
+          provider: 'gemini',
+          reason: 'quota',
+        });
+        throw new DomainException(
+          'LLM_QUOTA_EXCEEDED',
+          'Shared Gemini call budget exceeded',
+          HttpStatus.TOO_MANY_REQUESTS,
+          undefined,
+          budgetResult.retryAfterSec,
         );
       }
 

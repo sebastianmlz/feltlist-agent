@@ -75,6 +75,79 @@ describe('HttpExceptionFilter', () => {
     });
   });
 
+  it('CA-2: sets Retry-After header when DomainException provides retryAfterSec >= 1', () => {
+    const filter = createFilter();
+    const { host, setHeader, status, json } = createMockHost('req-retry-after');
+    const exception = new DomainException(
+      'LLM_QUOTA_EXCEEDED',
+      'Shared Gemini call budget exceeded',
+      HttpStatus.TOO_MANY_REQUESTS,
+      undefined,
+      12,
+    );
+
+    expect(exception.retryAfterSec).toBe(12);
+
+    filter.catch(exception, host);
+
+    expect(setHeader).toHaveBeenCalledWith(REQUEST_ID_HEADER, 'req-retry-after');
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '12');
+    expect(status).toHaveBeenCalledWith(429);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'LLM_QUOTA_EXCEEDED',
+        message: 'Shared Gemini call budget exceeded',
+        requestId: 'req-retry-after',
+      },
+    });
+  });
+
+  it('CA-2: truncates finite decimal retryAfterSec >= 1 when setting Retry-After header', () => {
+    const filter = createFilter();
+    const { host, setHeader, status } = createMockHost('req-retry-decimal');
+
+    filter.catch(
+      new DomainException(
+        'LLM_QUOTA_EXCEEDED',
+        'Shared Gemini call budget exceeded',
+        HttpStatus.TOO_MANY_REQUESTS,
+        undefined,
+        12.9,
+      ),
+      host,
+    );
+
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '12');
+    expect(status).toHaveBeenCalledWith(429);
+  });
+
+  it.each([
+    { label: 'undefined', value: undefined },
+    { label: '0', value: 0 },
+    { label: '-5', value: -5 },
+    { label: '0.5', value: 0.5 },
+    { label: 'NaN', value: Number.NaN },
+    { label: 'Infinity', value: Number.POSITIVE_INFINITY },
+    { label: '-Infinity', value: Number.NEGATIVE_INFINITY },
+  ])('CA-2: omits Retry-After header when retryAfterSec is $label', ({ value }) => {
+    const filter = createFilter();
+    const { host, setHeader, status } = createMockHost('req-no-retry');
+
+    filter.catch(
+      new DomainException(
+        'LLM_QUOTA_EXCEEDED',
+        'Quota exceeded',
+        HttpStatus.TOO_MANY_REQUESTS,
+        undefined,
+        value,
+      ),
+      host,
+    );
+
+    expect(setHeader).not.toHaveBeenCalledWith('Retry-After', expect.anything());
+    expect(status).toHaveBeenCalledWith(429);
+  });
+
   it('maps NestJS BadRequestException array messages to VALIDATION_ERROR with details', () => {
     const filter = createFilter();
     const { host, status, json } = createMockHost('req-val');
