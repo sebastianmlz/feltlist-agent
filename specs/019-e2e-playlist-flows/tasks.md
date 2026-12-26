@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Harness E2E offline, fixtures base y escenario por defecto**
+- [x] **T1 — Harness E2E offline, fixtures base y escenario por defecto**
   - `cubre:` CA-1, CA-8
   - `archivos:` `test/support/playlists-e2e.harness.ts`, `test/support/playlists-e2e.fixtures.ts`, `test/playlists.e2e-spec.ts`
   - `complejidad:` media

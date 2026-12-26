@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
-| T1 | pendiente | 0 | ninguno | |
+| T1 | gemini-4-neon (medium) | 0 | fallback cuota Codex → gemini-4-neon (medium) | Codex gpt-6.3-astra (medium) alcanzó límite hasta 04:09Z |
 | T2 | pendiente | 0 | ninguno | |
 | T3 | pendiente | 0 | ninguno | |
 
@@ -19,3 +19,4 @@
 
 | Tarea | Observación | ¿Se tomó? |
 | --- | --- | :-: |
+| T1 | Envolver `vi.restoreAllMocks()` en `finally` dentro de `afterEach` en `test/playlists.e2e-spec.ts` | no |
