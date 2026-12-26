@@ -154,9 +154,17 @@ export class CatalogService {
   ): Promise<ResolvedCatalogTrack | UnresolvedCatalogProposal> {
     const { artist, title, reason } = proposal;
     const query = { artist, title };
+    let deezerOptions = options.deezerOptions;
+    if (options.deadlineAtMs !== undefined) {
+      const remainingMs = Math.max(1, options.deadlineAtMs - Date.now());
+      deezerOptions = {
+        ...deezerOptions,
+        timeoutMs: Math.min(deezerOptions?.timeoutMs ?? this.config.httpTimeoutMs, remainingMs),
+      };
+    }
     let candidates: DeezerTrack[];
     try {
-      candidates = await this.deezerClient.searchTracks(query, options.deezerOptions);
+      candidates = await this.deezerClient.searchTracks(query, deezerOptions);
     } catch (error) {
       throwIfAborted(options.signal);
       if (!(error instanceof DeezerClientError)) throw error;

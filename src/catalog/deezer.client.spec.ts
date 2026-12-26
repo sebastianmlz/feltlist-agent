@@ -759,7 +759,7 @@ describe('DeezerClient', () => {
       expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
     });
 
-    it('CA-2: preserves DeezerClientError(TIMEOUT) and frees semaphore slot on individual timeout while queued or in flight', async () => {
+    it('CA-2: starts individual timeout timer only after acquiring semaphore slot and frees slot on timeout', async () => {
       vi.useFakeTimers();
       const deferreds: Array<{ signal: AbortSignal | null | undefined; done: Deferred<Response> }> =
         [];
@@ -778,9 +778,12 @@ describe('DeezerClient', () => {
       const firstPromise = captureRejectedError(
         client.searchTracks({ artist: 'Artist 1', title: 'Track 1' }),
       );
+      let secondSettled = false;
       const secondPromise = captureRejectedError(
         client.searchTracks({ artist: 'Artist 2', title: 'Track 2' }, { timeoutMs: 500 }),
-      );
+      ).finally(() => {
+        secondSettled = true;
+      });
       const thirdPromise = client.searchTracks(
         { artist: 'Artist 3', title: 'Track 3' },
         { timeoutMs: 5000 },
@@ -789,11 +792,12 @@ describe('DeezerClient', () => {
       await flushMicrotasks();
       expect(fetchFn).toHaveBeenCalledTimes(1);
 
+      // El tiempo en cola no debe disparar TIMEOUT local antes de iniciar fetch.
       await vi.advanceTimersByTimeAsync(500);
-      const secondError = await secondPromise;
-      expect(secondError).toBeInstanceOf(DeezerClientError);
-      expect((secondError as DeezerClientError).reason).toBe('TIMEOUT');
+      await flushMicrotasks();
+      expect(secondSettled).toBe(false);
       expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(deferreds[0]?.signal?.aborted).toBe(false);
 
       await vi.advanceTimersByTimeAsync(700);
       const firstError = await firstPromise;
@@ -803,8 +807,24 @@ describe('DeezerClient', () => {
 
       await flushMicrotasks();
       expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(secondSettled).toBe(false);
 
-      deferreds[1]!.done.resolve(createJsonResponse({ data: [createRawTrack()] }));
+      // El timeout individual de Artist 2 corre recién desde que adquirió el slot (t=1200ms).
+      await vi.advanceTimersByTimeAsync(499);
+      await flushMicrotasks();
+      expect(deferreds[1]?.signal?.aborted).toBe(false);
+      expect(secondSettled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const secondError = await secondPromise;
+      expect(secondError).toBeInstanceOf(DeezerClientError);
+      expect((secondError as DeezerClientError).reason).toBe('TIMEOUT');
+      expect(deferreds[1]?.signal?.aborted).toBe(true);
+
+      await flushMicrotasks();
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+
+      deferreds[2]!.done.resolve(createJsonResponse({ data: [createRawTrack()] }));
       const thirdTracks = await thirdPromise;
       expect(thirdTracks).toHaveLength(1);
       expect(vi.getTimerCount()).toBe(0);

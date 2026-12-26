@@ -2344,5 +2344,66 @@ describe('CatalogService', () => {
       expect(itunesOptions.timeoutMs).toBe(8000);
       expect(result.tracks[0]?.previewSource).toBe('itunes');
     });
+
+    it('CA-2: caps deezerOptions.timeoutMs to remaining budget when deadlineAtMs is shorter than configured timeout without mutating input options', async () => {
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+      const track = createDeezerTrack({ artist: 'Daft Punk', title: 'Discovery' });
+      const deezerOptions: DeezerSearchOptions = { limit: 4, timeoutMs: 8000 };
+
+      const { service, searchTracks } = createService({
+        searchTracks: () => Promise.resolve([track]),
+      });
+
+      const result = await service.resolveBatch(
+        [{ artist: 'Daft Punk', title: 'Discovery' }],
+        { deadlineAtMs: fixedNow + 1500, deezerOptions },
+      );
+
+      expect(searchTracks).toHaveBeenCalledWith(
+        { artist: 'Daft Punk', title: 'Discovery' },
+        { limit: 4, timeoutMs: 1500 },
+      );
+      expect(deezerOptions.timeoutMs).toBe(8000);
+      expect(result.tracks).toHaveLength(1);
+    });
+
+    it('CA-2: caps Deezer timeout to remaining budget using config.httpTimeoutMs and clamps elapsed deadlineAtMs to 1 ms', async () => {
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+      const track = createDeezerTrack({ artist: 'Daft Punk', title: 'Discovery' });
+      const { service, searchTracks } = createService({
+        searchTracks: () => Promise.resolve([track]),
+      });
+
+      await service.resolveBatch(
+        [{ artist: 'Daft Punk', title: 'Discovery' }],
+        { deadlineAtMs: fixedNow + 2500 },
+      );
+      expect(searchTracks).toHaveBeenLastCalledWith(
+        { artist: 'Daft Punk', title: 'Discovery' },
+        { timeoutMs: 2500 },
+      );
+
+      await service.resolveBatch(
+        [{ artist: 'Daft Punk', title: 'Discovery' }],
+        { deadlineAtMs: fixedNow - 500 },
+      );
+      expect(searchTracks).toHaveBeenLastCalledWith(
+        { artist: 'Daft Punk', title: 'Discovery' },
+        { timeoutMs: 1 },
+      );
+
+      await service.resolveBatch(
+        [{ artist: 'Daft Punk', title: 'Discovery' }],
+        { deadlineAtMs: fixedNow + 20_000, deezerOptions: { limit: 3, timeoutMs: 3000 } },
+      );
+      expect(searchTracks).toHaveBeenLastCalledWith(
+        { artist: 'Daft Punk', title: 'Discovery' },
+        { limit: 3, timeoutMs: 3000 },
+      );
+    });
   });
 });

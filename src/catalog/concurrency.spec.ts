@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   CATALOG_DEFAULT_CONCURRENCY,
   CATALOG_MAX_CONCURRENCY,
@@ -23,7 +23,12 @@ import type {
   UnresolvedCatalogProposal,
   UnresolvedCatalogReason,
 } from './catalog.types';
-import { AsyncSemaphore, mapWithConcurrency, normalizeConcurrency } from './concurrency';
+import {
+  AsyncSemaphore,
+  createRequestTimeout,
+  mapWithConcurrency,
+  normalizeConcurrency,
+} from './concurrency';
 import type { DeezerSearchOptions } from './deezer.types';
 import * as catalog from './index';
 import type { ItunesSearchOptions } from './itunes.types';
@@ -737,5 +742,56 @@ describe('AsyncSemaphore', () => {
   it('CA-3: re-exports AsyncSemaphore from src/catalog/index.ts', () => {
     expect(catalog.AsyncSemaphore).toBeDefined();
     expect(catalog.AsyncSemaphore).toBe(AsyncSemaphore);
+  });
+});
+
+describe('createRequestTimeout', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('CA-1: aborts immediately without registering setTimeout or listeners when external signal is already aborted', () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const externalController = new AbortController();
+    externalController.abort();
+    const addListenerSpy = vi.spyOn(externalController.signal, 'addEventListener');
+    const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+    const timeout = createRequestTimeout(5000, externalController.signal);
+
+    expect(timeout.signal.aborted).toBe(true);
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+    expect(addListenerSpy).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    expect(() => timeout.dispose()).not.toThrow();
+    expect(clearTimeoutSpy).not.toHaveBeenCalled();
+    expect(removeListenerSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-1: starts timer and cleans up timer and listener when external signal is not aborted', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const externalController = new AbortController();
+    const addListenerSpy = vi.spyOn(externalController.signal, 'addEventListener');
+    const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+    const timeout = createRequestTimeout(1000, externalController.signal);
+
+    expect(timeout.signal.aborted).toBe(false);
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(addListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function), { once: true });
+
+    timeout.dispose();
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(timeout.signal.aborted).toBe(false);
   });
 });

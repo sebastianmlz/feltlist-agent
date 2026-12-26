@@ -26,9 +26,12 @@ export function throwIfAborted(signal?: AbortSignal): void {
 
 export function createRequestTimeout(timeoutMs: number, external?: AbortSignal) {
   const controller = new AbortController();
+  if (external?.aborted) {
+    controller.abort();
+    return { signal: controller.signal, dispose: () => {} };
+  }
   const abort = () => controller.abort();
-  if (external?.aborted) abort();
-  else external?.addEventListener('abort', abort, { once: true });
+  external?.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, timeoutMs);
   return {
     signal: controller.signal,

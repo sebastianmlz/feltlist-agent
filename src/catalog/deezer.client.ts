@@ -54,19 +54,21 @@ export class DeezerClient {
       timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
         ? timeoutMs
         : this.config.httpTimeoutMs;
-    const { signal, dispose } = createRequestTimeout(delay, options.signal);
-    try {
-      return await this.semaphore.run(() => this.fetchTracks(url, signal), signal);
-    } catch (cause) {
-      throwIfAborted(options.signal);
-      if (cause instanceof DeezerClientError) throw cause;
-      if (signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
-        throw new DeezerClientError('TIMEOUT', 'Deezer search timed out', { cause });
+    return this.semaphore.run(async () => {
+      const { signal, dispose } = createRequestTimeout(delay, options.signal);
+      try {
+        return await this.fetchTracks(url, signal);
+      } catch (cause) {
+        throwIfAborted(options.signal);
+        if (cause instanceof DeezerClientError) throw cause;
+        if (signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+          throw new DeezerClientError('TIMEOUT', 'Deezer search timed out', { cause });
+        }
+        throw new DeezerClientError('NETWORK_ERROR', 'Deezer request failed', { cause });
+      } finally {
+        dispose();
       }
-      throw new DeezerClientError('NETWORK_ERROR', 'Deezer request failed', { cause });
-    } finally {
-      dispose();
-    }
+    }, options.signal);
   }
 
   private async fetchTracks(url: URL, signal: AbortSignal): Promise<DeezerTrack[]> {
