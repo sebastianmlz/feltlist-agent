@@ -3135,7 +3135,9 @@ describe('CatalogService', () => {
       });
 
       await runWithRequestContext({ requestId: 'req-catalog-match-115' }, () =>
-        service.resolveBatch([{ artist: 'ARTIST_MARKER_MATCH_115', title: 'TITLE_MARKER_MATCH_115' }]),
+        service.resolveBatch([
+          { artist: 'ARTIST_MARKER_MATCH_115', title: 'TITLE_MARKER_MATCH_115' },
+        ]),
       );
 
       expect(warnSpy).toHaveBeenCalledTimes(1);

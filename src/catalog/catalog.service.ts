@@ -240,7 +240,12 @@ export class CatalogService {
     }
     const durationMs = Date.now() - searchStartedAt;
     const unmatched = (reason: 'not_found' | 'no_match') => {
-      recordProviderResult(this.metrics, { ...dimensions, outcome: 'degraded', reason, durationMs });
+      recordProviderResult(this.metrics, {
+        ...dimensions,
+        outcome: 'degraded',
+        reason,
+        durationMs,
+      });
       return { proposal, reason };
     };
     if (!candidates.length) return unmatched('not_found');

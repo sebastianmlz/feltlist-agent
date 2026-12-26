@@ -218,8 +218,7 @@ describe('Production Observability & Stage Metrics (e2e)', () => {
       );
     };
 
-    const itunesFetch: FetchLike = () =>
-      Promise.reject(new Error('ITUNES_UPSTREAM_MARKER_500'));
+    const itunesFetch: FetchLike = () => Promise.reject(new Error('ITUNES_UPSTREAM_MARKER_500'));
 
     const llmProvider: LlmProvider = {
       generateStructured: vi.fn((req: LlmStructuredRequest<unknown>) => {
@@ -558,7 +557,9 @@ describe('Production Observability & Stage Metrics (e2e)', () => {
       if (q.includes('RateLimitDeezerArtist')) {
         return Promise.resolve(new Response('Too Many Requests', { status: 429 }));
       }
-      return Promise.resolve(createJsonResponse({ data: [createRawDeezerTrack(okSeed)], total: 1 }));
+      return Promise.resolve(
+        createJsonResponse({ data: [createRawDeezerTrack(okSeed)], total: 1 }),
+      );
     };
 
     const itunesFetch: FetchLike = () =>
@@ -670,12 +671,7 @@ describe('Production Observability & Stage Metrics (e2e)', () => {
       );
     };
 
-    const allSeeds = [
-      deezerNotFoundSeed,
-      deezerNoMatchSeed,
-      itunesNotFoundSeed,
-      itunesNoMatchSeed,
-    ];
+    const allSeeds = [deezerNotFoundSeed, deezerNoMatchSeed, itunesNotFoundSeed, itunesNoMatchSeed];
     const app = await createProductionApp({
       llmProvider: {
         generateStructured: vi.fn((req: LlmStructuredRequest<unknown>) => {
@@ -811,7 +807,9 @@ describe('Production Observability & Stage Metrics (e2e)', () => {
               buildPlanOutput([seed], { constraints: { targetTrackCount: 4 } }) as never,
             );
           }
-          throw new Error(`fill_gaps should be skipped under tight budget: ${String(req.schemaName)}`);
+          throw new Error(
+            `fill_gaps should be skipped under tight budget: ${String(req.schemaName)}`,
+          );
         }),
       },
       deezerFetch: catalog.deezerFetch,

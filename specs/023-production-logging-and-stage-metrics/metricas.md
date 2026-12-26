@@ -14,7 +14,7 @@
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | :-: | --- |
 | Spec | | 0 | 0 | |
-| Rama | | 0 | 0 | |
+| Rama | `claude-sonnet-5-5` (`low`) | 4 | 0 | 2 media (exportación futura ya fuera de alcance en spec; helper compartido `geminiFailureReason`) y 2 baja (`path` sin parámetros actuales; 400 en stage error / `recordProviderCall` en retry agotado); descartados en Gate 2 por no ser bloqueantes. |
 
 ## Observaciones del evaluador
 

@@ -2380,7 +2380,9 @@ describe('ItunesClient', () => {
 
       const httpErrClient = new ItunesClient(
         createConfig(),
-        vi.fn<FetchLike>().mockResolvedValue(new Response('ITUNES_BODY_MARKER_503', { status: 503 })),
+        vi
+          .fn<FetchLike>()
+          .mockResolvedValue(new Response('ITUNES_BODY_MARKER_503', { status: 503 })),
       );
       await runWithRequestContext({ requestId: 'req-itunes-503-115' }, () =>
         httpErrClient.findFallback(
@@ -2420,7 +2422,9 @@ describe('ItunesClient', () => {
         vi
           .fn<FetchLike>()
           .mockRejectedValue(
-            new Error('ITUNES_UPSTREAM_MARKER_115 https://itunes.apple.com/search?term=ARTIST_MARKER_NET'),
+            new Error(
+              'ITUNES_UPSTREAM_MARKER_115 https://itunes.apple.com/search?term=ARTIST_MARKER_NET',
+            ),
           ),
       );
       await runWithRequestContext({ requestId: 'req-itunes-net-115' }, () =>
@@ -2589,7 +2593,12 @@ describe('ItunesClient', () => {
         ]);
         expect(snapshot.degradations).toEqual([]);
         const serialized = JSON.stringify(snapshot);
-        for (const marker of ['REQ_ITUNES_118', 'ARTIST_ITUNES_118', 'TITLE_ITUNES_118', '888777666']) {
+        for (const marker of [
+          'REQ_ITUNES_118',
+          'ARTIST_ITUNES_118',
+          'TITLE_ITUNES_118',
+          '888777666',
+        ]) {
           expect(serialized).not.toContain(marker);
         }
       } finally {
@@ -2813,9 +2822,7 @@ describe('ItunesClient', () => {
             count: 1,
           },
         ]);
-        expect(JSON.stringify(networkSetup.metrics.snapshot())).not.toContain(
-          'NETWORK_MARKER_118',
-        );
+        expect(JSON.stringify(networkSetup.metrics.snapshot())).not.toContain('NETWORK_MARKER_118');
 
         expect(invalidSetup.metrics.snapshot().providers).toEqual([
           expect.objectContaining({
