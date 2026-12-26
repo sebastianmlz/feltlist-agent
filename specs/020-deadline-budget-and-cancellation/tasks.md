@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — (#98) Presupuesto dinámico y reserva de ensamblado en enriquecimiento opcional de iTunes**
+- [x] **T1 — (#98) Presupuesto dinámico y reserva de ensamblado en enriquecimiento opcional de iTunes**
   - `cubre:` CA-1, CA-2
   - `archivos:` `src/catalog/catalog.types.ts`, `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`, `src/catalog/concurrency.spec.ts`
   - `complejidad:` media

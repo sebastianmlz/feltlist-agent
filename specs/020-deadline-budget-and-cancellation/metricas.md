@@ -4,7 +4,7 @@
 
 | Tarea | Issue(s) | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | --- | :-: | --- | --- |
-| T1 | #98 | | 0 | ninguno | |
+| T1 | #98 | Codex `gpt-6.3-astra` (medium) | 0 | Tester `gemini-4-neon` (medium) para lint | Aprobada en primer intento de código; Tester corrigió 3 errores de lint (`expect.any(AbortSignal)`) en `src/catalog/catalog.service.spec.ts`. |
 | T2 | #99 | | 0 | ninguno | |
 | T3 | #109 | | 0 | ninguno | |
 | T4 | #98, #99, #109 | | 0 | ninguno | |
@@ -20,3 +20,5 @@
 
 | Tarea | Observación | ¿Se tomó? |
 | --- | --- | :-: |
+| T1 | `src/catalog/catalog.service.ts` omite búsquedas subsiguientes sin warn cuando `remainingMs` cae bajo `1000` ms en `completeTrack` (propuesta: loguear `Logger.warn` para paridad con el corte en vuelo). | no |
+| T1 | `createEnrichmentBudget` no chequea `signal.aborted` previo antes de `addEventListener` (propuesta: resolver `aborted` inmediatamente si `signal.aborted` es `true` como guarda defensiva). | no |

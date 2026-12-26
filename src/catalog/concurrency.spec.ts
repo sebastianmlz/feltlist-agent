@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   CATALOG_DEFAULT_CONCURRENCY,
+  CATALOG_ITUNES_RESERVE_MS,
   CATALOG_MAX_CONCURRENCY,
   CATALOG_MIN_CONCURRENCY,
   CATALOG_PROVIDERS,
@@ -61,6 +62,7 @@ describe('catalog.types', () => {
     expect(CATALOG_DEFAULT_CONCURRENCY).toBe(5);
     expect(CATALOG_MIN_CONCURRENCY).toBe(1);
     expect(CATALOG_MAX_CONCURRENCY).toBe(20);
+    expect(CATALOG_ITUNES_RESERVE_MS).toBe(500);
     expect(PREVIEW_SOURCES).toEqual(['deezer', 'itunes', 'none']);
     expect(CATALOG_PROVIDERS).toEqual(['deezer', 'itunes']);
     expect(UNRESOLVED_CATALOG_REASONS).toEqual([

@@ -2,6 +2,7 @@ import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { DomainException } from '@/common/errors';
 import { AppConfigService } from '@/config';
 import {
+  CATALOG_ITUNES_RESERVE_MS,
   CATALOG_MIN_ITUNES_BUDGET_MS,
   DEEZER_ATTRIBUTION,
   ITUNES_ATTRIBUTION,
@@ -11,13 +12,38 @@ import {
   type ResolvedCatalogTrack,
   type UnresolvedCatalogProposal,
 } from './catalog.types';
-import { mapWithConcurrency, normalizeConcurrency, throwIfAborted } from './concurrency';
+import {
+  createRequestTimeout,
+  mapWithConcurrency,
+  normalizeConcurrency,
+  throwIfAborted,
+} from './concurrency';
 import { DeezerClient } from './deezer.client';
 import { DeezerClientError, type DeezerTrack } from './deezer.types';
 import { ItunesClient } from './itunes.client';
 import { needsItunesFallback, type ItunesFallbackResult } from './itunes.types';
 import { deduplicateTracks, filterRequestedVersion, selectBestTrackMatch } from './track-matcher';
 import type { TrackMatchResult } from './track-matcher.types';
+
+function createEnrichmentBudget(deadlineAtMs: number, remainingMs: number, external?: AbortSignal) {
+  const timeout = createRequestTimeout(remainingMs, external);
+  const { signal } = timeout;
+  // Todas las búsquedas comparten un listener aunque el proveedor ignore la señal.
+  let onAbort: () => void;
+  const aborted = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return {
+    deadlineAtMs,
+    signal,
+    aborted,
+    dispose() {
+      signal.removeEventListener('abort', onAbort);
+      timeout.dispose();
+    },
+  };
+}
 
 function normalizeUrl(url: string | null | undefined): string | null {
   return url?.trim() || null;
@@ -124,28 +150,35 @@ export class CatalogService {
     const missing = tracks.filter(
       (track) => needsItunesFallback(track) && !(preferClean && track.explicit),
     );
-    if (missing.length && deadlineAtMs !== undefined) {
-      const remainingMs = deadlineAtMs - Date.now();
+    let budget: ReturnType<typeof createEnrichmentBudget> | undefined;
+    if (missing.length && deadlineAtMs !== undefined && Number.isFinite(deadlineAtMs)) {
+      const enrichmentDeadlineAtMs = deadlineAtMs - CATALOG_ITUNES_RESERVE_MS;
+      const remainingMs = enrichmentDeadlineAtMs - Date.now();
       if (remainingMs < CATALOG_MIN_ITUNES_BUDGET_MS) {
         this.logger.warn('Skipping iTunes fallback due to limited remaining time.');
         return buildResult(proposals.length, unresolved, tracks);
       }
-      batchOptions.itunesOptions = {
-        ...batchOptions.itunesOptions,
-        timeoutMs: Math.min(
-          options.itunesOptions?.timeoutMs ?? this.config.httpTimeoutMs,
-          remainingMs,
-        ),
-      };
+      budget = createEnrichmentBudget(enrichmentDeadlineAtMs, remainingMs, signal);
     }
-    const used = await mapWithConcurrency(
-      missing,
-      concurrency,
-      (track) => this.completeTrack(track, batchOptions),
-      { signal },
-    );
+    let fallbackUsedCount = 0;
+    try {
+      await mapWithConcurrency(
+        missing,
+        concurrency,
+        async (track) => {
+          if (await this.completeTrack(track, batchOptions, budget)) fallbackUsedCount++;
+        },
+        { signal: budget?.signal ?? signal },
+      );
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!budget?.signal.aborted) throw error;
+      this.logger.warn('Stopping iTunes fallback due to limited remaining time.');
+    } finally {
+      budget?.dispose();
+    }
     throwIfAborted(signal);
-    return buildResult(proposals.length, unresolved, tracks, used.filter(Boolean).length);
+    return buildResult(proposals.length, unresolved, tracks, fallbackUsedCount);
   }
 
   private async searchDeezer(
@@ -201,17 +234,30 @@ export class CatalogService {
   private async completeTrack(
     track: ResolvedCatalogTrack,
     options: CatalogResolveOptions,
+    budget?: ReturnType<typeof createEnrichmentBudget>,
   ): Promise<boolean> {
-    if (options.allowExplicit === false && track.explicit) return false;
+    let itunesOptions = options.itunesOptions;
+    if (budget) {
+      const remainingMs = budget.deadlineAtMs - Date.now();
+      if (budget.signal.aborted || remainingMs < CATALOG_MIN_ITUNES_BUDGET_MS) return false;
+      itunesOptions = {
+        ...itunesOptions,
+        timeoutMs: Math.min(itunesOptions?.timeoutMs ?? this.config.httpTimeoutMs, remainingMs),
+        signal: budget.signal,
+      };
+    }
     const { artist, title, previewUrl, coverUrl } = track;
     let fallback: ItunesFallbackResult | null;
     try {
-      fallback = await this.itunesClient.findFallback(
+      const search = this.itunesClient.findFallback(
         { artist, title, previewUrl, coverUrl },
-        options.itunesOptions,
+        itunesOptions,
       );
+      fallback = budget ? await Promise.race([search, budget.aborted]) : await search;
+      if (budget?.signal.aborted) return false;
     } catch (error) {
       throwIfAborted(options.signal);
+      if (budget?.signal.aborted) return false;
       this.logger.warn(`iTunes fallback failed for ${artist} - ${title}: ${String(error)}`);
       return false;
     }
