@@ -7,6 +7,8 @@ import {
   type UnresolvedCatalogProposal,
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
+import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
+import { runWithRequestContext } from '@/common/request-context';
 import type { LlmProvider, LlmStructuredRequest } from '../llm.types';
 import {
   FILL_GAPS_DEFAULT_TEMPERATURE,
@@ -194,6 +196,7 @@ describe('fill-gaps.node', () => {
         now?: () => number;
         minRemainingBudgetMs?: number;
         retryReserveMs?: number;
+        metrics?: PipelineMetricsRecorder;
       }>();
 
       expectTypeOf<FillGapsNodeFn>().toEqualTypeOf<
@@ -1034,6 +1037,223 @@ describe('fill-gaps.node', () => {
       } finally {
         process.off('unhandledRejection', onUnhandledRejection);
       }
+    });
+  });
+
+  describe('CA-1 & CA-2: structured logging and requestId correlation', () => {
+    const ALLOWED_LOG_KEYS = new Set([
+      'event',
+      'requestId',
+      'stage',
+      'provider',
+      'code',
+      'status',
+      'durationMs',
+    ]);
+
+    function parseWarnEntry(call: unknown[] | undefined): {
+      raw: string;
+      parsed: Record<string, unknown>;
+    } {
+      const firstArg = call?.[0];
+      expect(typeof firstArg).toBe('string');
+      const raw = typeof firstArg === 'string' ? firstArg : '';
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      for (const key of Object.keys(parsed)) {
+        expect(ALLOWED_LOG_KEYS.has(key)).toBe(true);
+      }
+      if ('durationMs' in parsed) {
+        expect(typeof parsed.durationMs).toBe('number');
+        expect(Number.isInteger(parsed.durationMs)).toBe(true);
+        expect(parsed.durationMs as number).toBeGreaterThanOrEqual(0);
+      }
+      return { raw, parsed };
+    }
+
+    it('CA-1: emits structured SKIPPED_BUDGET warning with requestId and no prompt or track markers', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fixedNow = 1_700_000_010_000;
+      const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [makeProposal()] } });
+      const node = createFillGapsNode(fake.provider, {
+        now: () => fixedNow,
+      });
+
+      const sensitiveTrack = makeResolvedTrack({
+        artist: 'ARTIST_MARKER_SKIP_115',
+        title: 'TITLE_MARKER_SKIP_115',
+      });
+      await runWithRequestContext({ requestId: 'req-fill-skip-115' }, () =>
+        node(
+          makeState({
+            prompt: 'PROMPT_MARKER_SKIP_115',
+            resolvedTracks: [sensitiveTrack],
+            validatedTracks: [sensitiveTrack],
+          }),
+          { configurable: { deadlineAtMs: fixedNow + 1_500 } },
+        ),
+      );
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(parsed).toEqual({
+        event: 'stage_degradation',
+        requestId: 'req-fill-skip-115',
+        stage: 'fill_gaps',
+        provider: 'gemini',
+        code: 'SKIPPED_BUDGET',
+      });
+      expect(raw).not.toContain('PROMPT_MARKER_SKIP_115');
+      expect(raw).not.toContain('ARTIST_MARKER_SKIP_115');
+      expect(raw).not.toContain('TITLE_MARKER_SKIP_115');
+    });
+
+    it('CA-1: emits structured TIMEOUT warning with requestId and no prompt or track markers', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_010_000;
+      vi.setSystemTime(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fake = createFakeLlmProvider({
+        implementation: (request) =>
+          new Promise((_resolve, reject) => {
+            request.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('GEMINI_TIMEOUT_MARKER_115', 'AbortError')),
+              { once: true },
+            );
+          }),
+      });
+      const node = createFillGapsNode(fake.provider, {
+        now: () => fixedNow,
+      });
+
+      const sensitiveTrack = makeResolvedTrack({
+        artist: 'ARTIST_MARKER_TIMEOUT_115',
+        title: 'TITLE_MARKER_TIMEOUT_115',
+      });
+      const pending = runWithRequestContext({ requestId: 'req-fill-timeout-115' }, () =>
+        node(
+          makeState({
+            prompt: 'PROMPT_MARKER_TIMEOUT_115',
+            resolvedTracks: [sensitiveTrack],
+            validatedTracks: [sensitiveTrack],
+          }),
+          { configurable: { deadlineAtMs: fixedNow + 2_100 } },
+        ),
+      );
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      await pending;
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(parsed).toMatchObject({
+        event: 'stage_degradation',
+        requestId: 'req-fill-timeout-115',
+        stage: 'fill_gaps',
+        provider: 'gemini',
+        code: 'TIMEOUT',
+      });
+      expect(parsed.durationMs).toEqual(expect.any(Number));
+      expect(raw).not.toContain('PROMPT_MARKER_TIMEOUT_115');
+      expect(raw).not.toContain('ARTIST_MARKER_TIMEOUT_115');
+      expect(raw).not.toContain('TITLE_MARKER_TIMEOUT_115');
+      expect(raw).not.toContain('GEMINI_TIMEOUT_MARKER_115');
+    });
+
+    it.each([
+      {
+        label: 'LLM_QUOTA_EXCEEDED',
+        error: new DomainException(
+          'LLM_QUOTA_EXCEEDED',
+          'GEMINI_UPSTREAM_QUOTA_MARKER_115',
+          HttpStatus.TOO_MANY_REQUESTS,
+        ),
+        expectedCode: 'LLM_QUOTA_EXCEEDED',
+        marker: 'GEMINI_UPSTREAM_QUOTA_MARKER_115',
+      },
+      {
+        label: 'LLM_UNAVAILABLE',
+        error: new DomainException(
+          'LLM_UNAVAILABLE',
+          'GEMINI_UPSTREAM_UNAVAIL_MARKER_115',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+        expectedCode: 'LLM_UNAVAILABLE',
+        marker: 'GEMINI_UPSTREAM_UNAVAIL_MARKER_115',
+      },
+      {
+        label: 'AgentSchemaError mapped to INVALID_OUTPUT',
+        error: new AgentSchemaError('FillGapsOutput', [
+          {
+            path: 'proposedTracks',
+            message: 'GEMINI_SCHEMA_MARKER_115',
+            code: 'invalid_type',
+          },
+        ]),
+        expectedCode: 'INVALID_OUTPUT',
+        marker: 'GEMINI_SCHEMA_MARKER_115',
+      },
+    ])(
+      'CA-1: emits structured warning for recoverable error $label with requestId and no markers',
+      async ({ error, expectedCode, marker }) => {
+        const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const fake = createFakeLlmProvider({ error });
+        const node = createFillGapsNode(fake.provider);
+        const sensitiveTrack = makeResolvedTrack({
+          artist: 'ARTIST_MARKER_ERR_115',
+          title: 'TITLE_MARKER_ERR_115',
+        });
+
+        await runWithRequestContext({ requestId: `req-fill-${expectedCode}` }, () =>
+          node(
+            makeState({
+              prompt: 'PROMPT_MARKER_ERR_115',
+              resolvedTracks: [sensitiveTrack],
+              validatedTracks: [sensitiveTrack],
+            }),
+          ),
+        );
+
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+        expect(parsed).toMatchObject({
+          event: 'stage_degradation',
+          requestId: `req-fill-${expectedCode}`,
+          stage: 'fill_gaps',
+          provider: 'gemini',
+          code: expectedCode,
+        });
+        expect(parsed.durationMs).toEqual(expect.any(Number));
+        expect(raw).not.toContain(marker);
+        expect(raw).not.toContain('PROMPT_MARKER_ERR_115');
+        expect(raw).not.toContain('ARTIST_MARKER_ERR_115');
+        expect(raw).not.toContain('TITLE_MARKER_ERR_115');
+      },
+    );
+
+    it('CA-2: omits requestId cleanly when fill_gaps logs outside a request context', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fake = createFakeLlmProvider({
+        error: new DomainException(
+          'LLM_UNAVAILABLE',
+          'OUTSIDE_FILL_GAPS_MARKER',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+      });
+      const node = createFillGapsNode(fake.provider);
+
+      await node(makeState());
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect('requestId' in parsed).toBe(false);
+      expect(parsed).toMatchObject({
+        event: 'stage_degradation',
+        stage: 'fill_gaps',
+        provider: 'gemini',
+        code: 'LLM_UNAVAILABLE',
+      });
+      expect(raw).not.toContain('OUTSIDE_FILL_GAPS_MARKER');
     });
   });
 });

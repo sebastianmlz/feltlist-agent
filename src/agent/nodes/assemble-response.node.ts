@@ -1,3 +1,4 @@
+import { type PipelineMetricsRecorder, type StageOutcome } from '@/common/pipeline-metrics';
 import { HttpStatus } from '@nestjs/common';
 import {
   CATALOG_PROVIDERS,
@@ -22,6 +23,7 @@ export const ASSEMBLE_RESPONSE_NODE_NAME = 'assemble_response';
 export const MAX_COVER_COLLAGE_URLS = 4;
 
 export interface AssembleResponseNodeOptions {
+  metrics?: PipelineMetricsRecorder;
   now?: () => number;
 }
 
@@ -213,5 +215,20 @@ export function assembleResponse(
 export function createAssembleResponseNode(
   options?: AssembleResponseNodeOptions,
 ): AssembleResponseNodeFn {
-  return (state) => assembleResponse(state, options);
+  const { now = Date.now, metrics } = options ?? {};
+  return (state) => {
+    const stageStartedAt = metrics ? now() : 0;
+    let outcome: StageOutcome = 'error';
+    try {
+      const result = assembleResponse(state, options);
+      outcome = result.finalPlaylist.fulfillment.status === 'complete' ? 'success' : 'degraded';
+      return result;
+    } finally {
+      metrics?.recordStage({
+        stage: ASSEMBLE_RESPONSE_NODE_NAME,
+        outcome,
+        durationMs: now() - stageStartedAt,
+      });
+    }
+  };
 }

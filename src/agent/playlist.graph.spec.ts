@@ -12,6 +12,7 @@ import {
   type UnresolvedCatalogProposal,
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
+import { PipelineMetricsRegistry } from '@/common/pipeline-metrics';
 import { LLM_PROVIDER_TOKEN, type LlmProvider, type LlmStructuredRequest } from './llm.types';
 import {
   ASSEMBLE_RESPONSE_NODE_NAME,
@@ -20,7 +21,12 @@ import {
 } from './nodes/assemble-response.node';
 import { FILL_GAPS_NODE_NAME, type FillGapsNodeOptions } from './nodes/fill-gaps.node';
 import { FILL_GAPS_SCHEMA_NAME } from './prompts/fill-gaps.prompt';
-import type { FillGapsOutput, PlanAndProposeOutput, ProposedTrack } from './schemas';
+import {
+  AgentSchemaError,
+  type FillGapsOutput,
+  type PlanAndProposeOutput,
+  type ProposedTrack,
+} from './schemas';
 import type { CatalogResolver } from './nodes/resolve-catalog.node';
 import type { TrackSelectorFn } from './nodes/validate-and-fit.node';
 import type { PlaylistGraphStateType, PlaylistGraphUpdateType } from './state';
@@ -2938,6 +2944,612 @@ describe('playlist.graph', () => {
       expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
       expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('succeeded');
       expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('CA-3 & CA-4: pipeline stage and Gemini operational metrics', () => {
+    it('CA-3, CA-4: records stage durations and Gemini success metric on linear success without spurious degradations or sensitive labels', async () => {
+      const metrics = new PipelineMetricsRegistry();
+      let tick = FIXED_NOW_MS;
+      const now = () => {
+        tick += 10;
+        return tick;
+      };
+
+      const proposal = createProposal({
+        artist: 'MetricArtistUnique',
+        title: 'MetricSongUnique',
+      });
+      const track = createTrack({
+        isrc: 'USMETRIC0001',
+        deezerTrackId: '777888999',
+        artist: 'MetricArtistUnique',
+        title: 'MetricSongUnique',
+      });
+
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Metrics Success Set',
+          moodSummary: 'Steady tempo for focus.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['focus'],
+          },
+          proposedTracks: [proposal],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [track] })),
+      );
+
+      const graph = compilePlaylistGraph(
+        { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+        { metrics, now },
+      );
+
+      await graph.invoke({ prompt: 'PROMPT_SENSITIVE_MARKER_SUCCESS' });
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stage: 'plan_and_propose', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'resolve_catalog', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'validate_and_fit', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'assemble_response', outcome: 'success', count: 1 }),
+        ]),
+      );
+      expect(snapshot.stages.some((s) => s.stage === 'fill_gaps')).toBe(false);
+      for (const stage of snapshot.stages) {
+        expect(stage.totalDurationMs).toBeGreaterThanOrEqual(0);
+        expect(stage.minDurationMs).toBeGreaterThanOrEqual(0);
+        expect(stage.maxDurationMs).toBeGreaterThanOrEqual(stage.minDurationMs);
+      }
+
+      expect(snapshot.providers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'plan_and_propose',
+            provider: 'gemini',
+            outcome: 'success',
+            reason: null,
+            count: 1,
+          }),
+        ]),
+      );
+      expect(snapshot.degradations).toEqual([]);
+
+      const serialized = JSON.stringify(snapshot);
+      for (const forbidden of [
+        'PROMPT_SENSITIVE_MARKER_SUCCESS',
+        'MetricArtistUnique',
+        'MetricSongUnique',
+        'USMETRIC0001',
+        '777888999',
+      ]) {
+        expect(serialized).not.toContain(forbidden);
+      }
+    });
+
+    it('CA-3, CA-4: records plan_and_propose error and Gemini degradation for quota, timeout, invalid_output, and unavailable', async () => {
+      const cases: Array<{
+        label: string;
+        error: Error;
+        expectedReason: 'quota' | 'timeout' | 'invalid_output' | 'unavailable';
+      }> = [
+        {
+          label: 'LLM_QUOTA_EXCEEDED',
+          error: new DomainException(
+            'LLM_QUOTA_EXCEEDED',
+            'Gemini quota exceeded',
+            HttpStatus.TOO_MANY_REQUESTS,
+          ),
+          expectedReason: 'quota',
+        },
+        {
+          label: 'REQUEST_TIMEOUT',
+          error: new DomainException(
+            'REQUEST_TIMEOUT',
+            'Gemini timed out',
+            HttpStatus.GATEWAY_TIMEOUT,
+          ),
+          expectedReason: 'timeout',
+        },
+        {
+          label: 'AgentSchemaError',
+          error: new AgentSchemaError('PlanAndProposeOutput', [
+            { path: 'proposedTracks', message: 'Invalid structured output', code: 'custom' },
+          ]),
+          expectedReason: 'invalid_output',
+        },
+        {
+          label: 'LLM_UNAVAILABLE',
+          error: new DomainException(
+            'LLM_UNAVAILABLE',
+            'Gemini unavailable',
+            HttpStatus.SERVICE_UNAVAILABLE,
+          ),
+          expectedReason: 'unavailable',
+        },
+      ];
+
+      for (const { error, expectedReason } of cases) {
+        const metrics = new PipelineMetricsRegistry();
+        const llm = createFakeLlm(() => Promise.reject(error));
+        const catalog = createFakeCatalog(() =>
+          Promise.reject(new Error('catalog must not be called')),
+        );
+
+        const graph = compilePlaylistGraph(
+          { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+          { metrics, now: () => FIXED_NOW_MS },
+        );
+
+        await captureRejection(graph.invoke({ prompt: 'late night focus beats' }));
+
+        const snapshot = metrics.snapshot();
+        expect(snapshot.stages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'plan_and_propose',
+              outcome: 'error',
+              count: 1,
+            }),
+          ]),
+        );
+        expect(snapshot.providers).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'plan_and_propose',
+              provider: 'gemini',
+              outcome: 'error',
+              reason: expectedReason,
+              count: 1,
+            }),
+          ]),
+        );
+        expect(snapshot.degradations).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'plan_and_propose',
+              provider: 'gemini',
+              reason: expectedReason,
+              count: 1,
+            }),
+          ]),
+        );
+      }
+    });
+
+    it('CA-3, CA-4: records fill_gaps quota degradation and partial assemble_response when pass 1 has valid tracks', async () => {
+      const metrics = new PipelineMetricsRegistry();
+      const firstProposal = createProposal({ artist: 'Pass One', title: 'Track One' });
+      const firstTrack = createTrack({
+        isrc: 'PASS1000001',
+        deezerTrackId: '501',
+        artist: 'Pass One',
+        title: 'Track One',
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.reject(
+            new DomainException(
+              'LLM_QUOTA_EXCEEDED',
+              'Gemini quota exceeded on retry',
+              HttpStatus.TOO_MANY_REQUESTS,
+            ),
+          );
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Partial Quota Set',
+          moodSummary: 'Partial playlist after quota on fill_gaps.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [firstTrack] })),
+      );
+
+      const graph = compilePlaylistGraph(
+        { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+        { metrics, now: () => FIXED_NOW_MS },
+      );
+
+      const state = await graph.invoke({ prompt: '2 indie songs' });
+      expect(state.finalPlaylist?.fulfillment.status).toBe('partial');
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stage: 'plan_and_propose', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'resolve_catalog', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'validate_and_fit', outcome: 'degraded' }),
+          expect.objectContaining({ stage: 'fill_gaps', outcome: 'degraded', count: 1 }),
+          expect.objectContaining({ stage: 'assemble_response', outcome: 'degraded', count: 1 }),
+        ]),
+      );
+      expect(snapshot.providers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'fill_gaps',
+            provider: 'gemini',
+            outcome: 'error',
+            reason: 'quota',
+            count: 1,
+          }),
+        ]),
+      );
+      expect(snapshot.degradations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'fill_gaps',
+            provider: 'gemini',
+            reason: 'quota',
+            count: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('CA-3, CA-4: records validate_and_fit degraded, fill_gaps success, and assemble_response error on 422 INSUFFICIENT_TRACKS', async () => {
+      const metrics = new PipelineMetricsRegistry();
+      const miss1 = createProposal({ artist: 'Ghost One', title: 'Missing One' });
+      const miss2 = createProposal({ artist: 'Ghost Two', title: 'Missing Two' });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [miss2] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Unmatched Set',
+          moodSummary: 'No tracks match.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['ambient'],
+          },
+          proposedTracks: [miss1],
+        });
+      });
+      const catalog = createFakeCatalog((proposals) =>
+        Promise.resolve(
+          createResolutionResult({
+            tracks: [],
+            unresolved: proposals.map((proposal) => ({ proposal, reason: 'no_match' })),
+          }),
+        ),
+      );
+
+      const graph = compilePlaylistGraph(
+        { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+        { metrics, now: () => FIXED_NOW_MS },
+      );
+
+      const caught = await captureRejection(graph.invoke({ prompt: '2 unmatched ambient tracks' }));
+      expect(caught).toBeInstanceOf(DomainException);
+      expect((caught as DomainException).code).toBe('INSUFFICIENT_TRACKS');
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stage: 'plan_and_propose', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'resolve_catalog', outcome: 'success', count: 2 }),
+          expect.objectContaining({ stage: 'validate_and_fit', outcome: 'degraded', count: 2 }),
+          expect.objectContaining({ stage: 'fill_gaps', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'assemble_response', outcome: 'error', count: 1 }),
+        ]),
+      );
+      expect(snapshot.providers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'fill_gaps',
+            provider: 'gemini',
+            outcome: 'success',
+            reason: null,
+            count: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('CA-3, CA-4: records fill_gaps skipped and budget_exhausted when remaining budget is below threshold', async () => {
+      const metrics = new PipelineMetricsRegistry();
+      const firstProposal = createProposal({ artist: 'Budget Artist', title: 'Budget Song' });
+      const firstTrack = createTrack({
+        isrc: 'BUDGET00001',
+        deezerTrackId: '601',
+        artist: 'Budget Artist',
+        title: 'Budget Song',
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.reject(new Error('fill_gaps must be skipped'));
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Budget Skipped Set',
+          moodSummary: 'Skips retry when budget is low.',
+          constraints: {
+            targetTrackCount: 3,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['chill'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [firstTrack] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        metrics,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const state = await runner.run('3 chill tracks', { deadlineAtMs: FIXED_NOW_MS + 1_500 });
+      expect(state.retryOutcome).toBe('skipped_budget');
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stage: 'fill_gaps', outcome: 'skipped', count: 1 }),
+          expect.objectContaining({ stage: 'assemble_response', outcome: 'degraded', count: 1 }),
+        ]),
+      );
+      expect(snapshot.degradations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'fill_gaps',
+            provider: 'gemini',
+            reason: 'budget_exhausted',
+            count: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('CA-3, CA-4: records fill_gaps timeout degradation when retry LLM exceeds retry budget', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(FIXED_NOW_MS);
+
+      const metrics = new PipelineMetricsRegistry();
+      const firstProposal = createProposal({ artist: 'Timeout One', title: 'Track One' });
+      const firstTrack = createTrack({
+        isrc: 'TIMEO000001',
+        deezerTrackId: '701',
+        artist: 'Timeout One',
+        title: 'Track One',
+      });
+
+      let markFillGapsStarted: (() => void) | undefined;
+      const fillGapsStarted = new Promise<void>((resolve) => {
+        markFillGapsStarted = resolve;
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          markFillGapsStarted?.();
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => reject(createAbortError());
+            if (request.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            request.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Timeout Fill Gaps Set',
+          moodSummary: 'Handles fill_gaps timeout cleanly.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [firstTrack] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        metrics,
+        now: () => Date.now(),
+      });
+
+      const pending = runner.run('2 indie tracks', { deadlineAtMs: FIXED_NOW_MS + 2_500 });
+
+      await fillGapsStarted;
+      await vi.advanceTimersByTimeAsync(1_500);
+      const state = await pending;
+      expect(state.retryOutcome).toBe('failed');
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stage: 'fill_gaps', outcome: 'degraded', count: 1 }),
+        ]),
+      );
+      expect(snapshot.providers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'fill_gaps',
+            provider: 'gemini',
+            outcome: 'error',
+            reason: 'timeout',
+            count: 1,
+          }),
+        ]),
+      );
+      expect(snapshot.degradations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'fill_gaps',
+            provider: 'gemini',
+            reason: 'timeout',
+            count: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('CA-3, CA-4: records resolve_catalog degraded and budget_exhausted when pass 2 catalog exceeds retry budget', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(FIXED_NOW_MS);
+
+      const metrics = new PipelineMetricsRegistry();
+      const firstProposal = createProposal({ artist: 'Pass One', title: 'Song One' });
+      const retryProposal = createProposal({ artist: 'Pass Two', title: 'Song Two' });
+      const firstTrack = createTrack({
+        isrc: 'RCBUDGET001',
+        deezerTrackId: '801',
+        artist: 'Pass One',
+        title: 'Song One',
+      });
+
+      let markPass2Started: (() => void) | undefined;
+      const pass2Started = new Promise<void>((resolve) => {
+        markPass2Started = resolve;
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [retryProposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Resolve Budget Set',
+          moodSummary: 'Cuts pass 2 catalog resolution when budget runs out.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog((proposals, options) => {
+        if (proposals.some((proposal) => proposal.artist === 'Pass Two')) {
+          markPass2Started?.();
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => reject(createAbortError());
+            if (options?.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            options?.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+        return Promise.resolve(createResolutionResult({ tracks: [firstTrack] }));
+      });
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        metrics,
+        now: () => Date.now(),
+      });
+
+      const pending = runner.run('2 indie songs', { deadlineAtMs: FIXED_NOW_MS + 2_100 });
+
+      await pass2Started;
+      await vi.advanceTimersByTimeAsync(1_100);
+      await pending;
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stage: 'resolve_catalog', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'resolve_catalog', outcome: 'degraded', count: 1 }),
+        ]),
+      );
+      expect(snapshot.degradations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            reason: 'budget_exhausted',
+            count: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('CA-3, CA-4: records resolve_catalog degraded and unavailable when pass 2 catalog throws CATALOG_UNAVAILABLE', async () => {
+      const metrics = new PipelineMetricsRegistry();
+      const firstProposal = createProposal({ artist: 'Pass One', title: 'Song One' });
+      const retryProposal = createProposal({ artist: 'Pass Two', title: 'Song Two' });
+      const firstTrack = createTrack({
+        isrc: 'RCUNAVAIL01',
+        deezerTrackId: '802',
+        artist: 'Pass One',
+        title: 'Song One',
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [retryProposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Resolve Unavailable Set',
+          moodSummary: 'Preserves pass 1 tracks when pass 2 catalog is unavailable.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog((proposals) => {
+        if (proposals.some((proposal) => proposal.artist === 'Pass Two')) {
+          return Promise.reject(
+            new DomainException(
+              'CATALOG_UNAVAILABLE',
+              'Deezer service unavailable',
+              HttpStatus.SERVICE_UNAVAILABLE,
+            ),
+          );
+        }
+        return Promise.resolve(createResolutionResult({ tracks: [firstTrack] }));
+      });
+
+      const graph = compilePlaylistGraph(
+        { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+        { metrics, now: () => FIXED_NOW_MS },
+      );
+
+      const state = await graph.invoke({ prompt: '2 indie songs' });
+      expect(state.finalPlaylist?.trackCount).toBe(1);
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stage: 'resolve_catalog', outcome: 'success', count: 1 }),
+          expect.objectContaining({ stage: 'resolve_catalog', outcome: 'degraded', count: 1 }),
+        ]),
+      );
+      expect(snapshot.degradations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            reason: 'unavailable',
+            count: 1,
+          }),
+        ]),
+      );
     });
   });
 });

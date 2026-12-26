@@ -10,6 +10,7 @@ import {
   vi,
 } from 'vitest';
 import type { ResolvedCatalogTrack } from '@/catalog';
+import type { PipelineMetricsRecorder } from '@/common';
 import * as agentBarrel from '../index';
 import type {
   DurationAndPopularitySelectionResult,
@@ -251,6 +252,8 @@ describe('validate_and_fit barrel exports and StateGraph offline integration', (
       >();
       expectTypeOf<ValidateAndFitNodeOptions>().toEqualTypeOf<{
         selectTracks?: TrackSelectorFn;
+        now?: () => number;
+        metrics?: PipelineMetricsRecorder;
       }>();
       expectTypeOf<ValidateAndFitResult>().toEqualTypeOf<{
         validatedTracks: ResolvedCatalogTrack[];

@@ -12,6 +12,8 @@ import {
   type UnresolvedCatalogProposal,
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
+import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
+import { runWithRequestContext } from '@/common/request-context';
 import type { ParsedConstraints, ProposedTrack } from '../schemas';
 import {
   mergeResolvedTracks,
@@ -182,6 +184,7 @@ describe('resolve-catalog.node', () => {
         resolveOptions?: Omit<CatalogResolveOptions, 'allowExplicit'>;
         now?: () => number;
         retryReserveMs?: number;
+        metrics?: PipelineMetricsRecorder;
       }>();
 
       expectTypeOf<ResolveCatalogNodeFn>().toEqualTypeOf<
@@ -1275,6 +1278,170 @@ describe('resolve-catalog.node', () => {
       expect(capturedSignal?.aborted).toBe(true);
       expect(warnSpy).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('CA-1 & CA-2: structured logging and requestId correlation', () => {
+    const ALLOWED_LOG_KEYS = new Set([
+      'event',
+      'requestId',
+      'stage',
+      'provider',
+      'code',
+      'status',
+      'durationMs',
+    ]);
+
+    function parseWarnEntry(call: unknown[] | undefined): {
+      raw: string;
+      parsed: Record<string, unknown>;
+    } {
+      const firstArg = call?.[0];
+      expect(typeof firstArg).toBe('string');
+      const raw = typeof firstArg === 'string' ? firstArg : '';
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      for (const key of Object.keys(parsed)) {
+        expect(ALLOWED_LOG_KEYS.has(key)).toBe(true);
+      }
+      if ('durationMs' in parsed) {
+        expect(typeof parsed.durationMs).toBe('number');
+        expect(Number.isInteger(parsed.durationMs)).toBe(true);
+        expect(parsed.durationMs as number).toBeGreaterThanOrEqual(0);
+      }
+      return { raw, parsed };
+    }
+
+    it('CA-1: emits structured RETRY_BUDGET_EXHAUSTED warning with requestId and no proposal markers', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_010_000;
+      vi.setSystemTime(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const fake = createFakeCatalogResolver(
+        (_proposals, options) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true },
+            );
+          }),
+      );
+      const node = createResolveCatalogNode(fake.resolver, {
+        now: () => fixedNow,
+      });
+
+      const pending = runWithRequestContext({ requestId: 'req-resolve-retry-115' }, () =>
+        node(
+          createInitialState({
+            retryCount: 1,
+            validatedTracks: [createTrack()],
+            pendingProposals: [
+              createProposal({
+                artist: 'ARTIST_MARKER_RETRY_115',
+                title: 'TITLE_MARKER_RETRY_115',
+                reason: 'REASON_MARKER_RETRY_115',
+              }),
+            ],
+          }),
+          {
+            configurable: { deadlineAtMs: fixedNow + 2_100 },
+          },
+        ),
+      );
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      await pending;
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(parsed).toMatchObject({
+        event: 'stage_degradation',
+        requestId: 'req-resolve-retry-115',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'RETRY_BUDGET_EXHAUSTED',
+      });
+      expect(parsed.durationMs).toEqual(expect.any(Number));
+      expect(raw).not.toContain('ARTIST_MARKER_RETRY_115');
+      expect(raw).not.toContain('TITLE_MARKER_RETRY_115');
+      expect(raw).not.toContain('REASON_MARKER_RETRY_115');
+    });
+
+    it('CA-1: emits structured CATALOG_UNAVAILABLE warning with requestId and no proposal or error markers', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fake = createFakeCatalogResolver(() =>
+        Promise.reject(
+          new DomainException(
+            'CATALOG_UNAVAILABLE',
+            'DEEZER_UPSTREAM_MARKER_NODE_115',
+            HttpStatus.SERVICE_UNAVAILABLE,
+          ),
+        ),
+      );
+      const node = createResolveCatalogNode(fake.resolver);
+
+      await runWithRequestContext({ requestId: 'req-resolve-unavail-115' }, () =>
+        node(
+          createInitialState({
+            resolvedTracks: [createTrack()],
+            pendingProposals: [
+              createProposal({
+                artist: 'ARTIST_MARKER_UNAVAIL_115',
+                title: 'TITLE_MARKER_UNAVAIL_115',
+                reason: 'REASON_MARKER_UNAVAIL_115',
+              }),
+            ],
+          }),
+        ),
+      );
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(parsed).toMatchObject({
+        event: 'stage_degradation',
+        requestId: 'req-resolve-unavail-115',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'CATALOG_UNAVAILABLE',
+      });
+      expect(parsed.durationMs).toEqual(expect.any(Number));
+      expect(raw).not.toContain('ARTIST_MARKER_UNAVAIL_115');
+      expect(raw).not.toContain('TITLE_MARKER_UNAVAIL_115');
+      expect(raw).not.toContain('REASON_MARKER_UNAVAIL_115');
+      expect(raw).not.toContain('DEEZER_UPSTREAM_MARKER_NODE_115');
+    });
+
+    it('CA-2: omits requestId cleanly when resolve_catalog logs outside a request context', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fake = createFakeCatalogResolver(() =>
+        Promise.reject(
+          new DomainException(
+            'CATALOG_UNAVAILABLE',
+            'OUTSIDE_NODE_ERROR_MARKER',
+            HttpStatus.SERVICE_UNAVAILABLE,
+          ),
+        ),
+      );
+      const node = createResolveCatalogNode(fake.resolver);
+
+      await node(
+        createInitialState({
+          resolvedTracks: [createTrack()],
+          pendingProposals: [createProposal({ artist: 'Tame Impala', title: 'Let It Happen' })],
+        }),
+      );
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect('requestId' in parsed).toBe(false);
+      expect(parsed).toMatchObject({
+        event: 'stage_degradation',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'CATALOG_UNAVAILABLE',
+      });
+      expect(raw).not.toContain('OUTSIDE_NODE_ERROR_MARKER');
     });
   });
 });

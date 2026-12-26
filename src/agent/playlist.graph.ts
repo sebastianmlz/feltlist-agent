@@ -1,3 +1,4 @@
+import { PIPELINE_METRICS_TOKEN, type PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import { DomainException } from '@/common/errors';
 import type { RunnableConfig } from '@langchain/core/runnables';
@@ -48,6 +49,7 @@ export interface PlaylistGraphDeps {
 }
 
 export interface PlaylistGraphOptions {
+  metrics?: PipelineMetricsRecorder;
   planAndPropose?: PlanAndProposeNodeOptions;
   resolveCatalog?: ResolveCatalogNodeOptions;
   validateAndFit?: ValidateAndFitNodeOptions;
@@ -92,31 +94,32 @@ export function compilePlaylistGraph(
   deps: PlaylistGraphDeps,
   options?: PlaylistGraphOptions,
 ): CompiledPlaylistGraph {
-  const planAndProposeOptions = options?.now
-    ? { now: options.now, ...options.planAndPropose }
-    : options?.planAndPropose;
-  const assembleResponseOptions = options?.now
-    ? { now: options.now, ...options.assembleResponse }
-    : options?.assembleResponse;
+  const shared = { now: options?.now, metrics: options?.metrics };
 
   return new StateGraph(PlaylistGraphState)
     .addNode(
       PLAN_AND_PROPOSE_NODE_NAME,
-      createPlanAndProposeNode(deps.llmProvider, planAndProposeOptions),
+      createPlanAndProposeNode(deps.llmProvider, { ...shared, ...options?.planAndPropose }),
     )
     .addNode(
       RESOLVE_CATALOG_NODE_NAME,
       createResolveCatalogNode(deps.catalogResolver, {
-        now: options?.now,
+        ...shared,
         ...options?.resolveCatalog,
       }),
     )
-    .addNode(VALIDATE_AND_FIT_NODE_NAME, createValidateAndFitNode(options?.validateAndFit))
+    .addNode(
+      VALIDATE_AND_FIT_NODE_NAME,
+      createValidateAndFitNode({ ...shared, ...options?.validateAndFit }),
+    )
     .addNode(
       FILL_GAPS_NODE_NAME,
-      createFillGapsNode(deps.llmProvider, { now: options?.now, ...options?.fillGaps }),
+      createFillGapsNode(deps.llmProvider, { ...shared, ...options?.fillGaps }),
     )
-    .addNode(ASSEMBLE_RESPONSE_NODE_NAME, createAssembleResponseNode(assembleResponseOptions))
+    .addNode(
+      ASSEMBLE_RESPONSE_NODE_NAME,
+      createAssembleResponseNode({ ...shared, ...options?.assembleResponse }),
+    )
     .addEdge(START, PLAN_AND_PROPOSE_NODE_NAME)
     .addEdge(PLAN_AND_PROPOSE_NODE_NAME, RESOLVE_CATALOG_NODE_NAME)
     .addEdge(RESOLVE_CATALOG_NODE_NAME, VALIDATE_AND_FIT_NODE_NAME)
@@ -138,9 +141,10 @@ export class PlaylistGraphRunner {
     @Inject(LLM_PROVIDER_TOKEN) llmProvider: LlmProvider,
     @Inject(CatalogService) catalogResolver: CatalogResolver,
     @Optional() @Inject(PLAYLIST_GRAPH_OPTIONS_TOKEN) options?: PlaylistGraphOptions,
+    @Optional() @Inject(PIPELINE_METRICS_TOKEN) metrics?: PipelineMetricsRecorder,
   ) {
     this.now = options?.now ?? Date.now;
-    this.graph = compilePlaylistGraph({ llmProvider, catalogResolver }, options);
+    this.graph = compilePlaylistGraph({ llmProvider, catalogResolver }, { metrics, ...options });
   }
 
   async run(prompt: string, options?: PlaylistGraphRunOptions): Promise<PlaylistGraphStateType> {

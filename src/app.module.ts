@@ -5,7 +5,7 @@ import type { Request } from 'express';
 import { AgentModule } from './agent';
 import { AppController } from './app.controller';
 import { CatalogModule } from './catalog';
-import { HttpExceptionFilter, RequestIdMiddleware } from './common';
+import { HttpExceptionFilter, ObservabilityModule, RequestIdMiddleware } from './common';
 import { AppConfigModule, AppConfigService } from './config';
 import { HealthModule } from './health';
 import { PlaylistsModule } from './playlists';
@@ -13,6 +13,7 @@ import { PlaylistsModule } from './playlists';
 @Module({
   imports: [
     AppConfigModule,
+    ObservabilityModule,
     ThrottlerModule.forRootAsync({
       inject: [AppConfigService],
       useFactory: (config: AppConfigService) => ({

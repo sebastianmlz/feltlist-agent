@@ -1,6 +1,9 @@
 import { HttpStatus, Logger } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DomainException } from '@/common/errors';
+import { PIPELINE_METRICS_TOKEN, PipelineMetricsRegistry } from '@/common/pipeline-metrics';
+import { runWithRequestContext } from '@/common/request-context';
 import { AppConfigService, parseEnv } from '@/config';
 import { CatalogService } from './catalog.service';
 import {
@@ -10,14 +13,14 @@ import {
   type CatalogTrackProposal,
   type ResolvedCatalogTrack,
 } from './catalog.types';
-import type { DeezerClient } from './deezer.client';
+import { DeezerClient } from './deezer.client';
 import {
   DeezerClientError,
   type DeezerSearchOptions,
   type DeezerSearchQuery,
   type DeezerTrack,
 } from './deezer.types';
-import type { ItunesClient } from './itunes.client';
+import { ItunesClient } from './itunes.client';
 import type {
   ItunesFallbackQuery,
   ItunesFallbackResult,
@@ -1374,7 +1377,16 @@ describe('CatalogService', () => {
 
       expect(findFallback).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toContain('Broken Match');
+      const rawWarn = String(warnSpy.mock.calls[0]?.[0] ?? '');
+      const parsedWarn = JSON.parse(rawWarn) as Record<string, unknown>;
+      expect(parsedWarn).toMatchObject({
+        event: 'provider_degradation',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'MATCH_ERROR',
+      });
+      expect(rawWarn).not.toContain('Broken Match');
+      expect(rawWarn).not.toContain('Corrupt Candidate');
       expect(result.tracks).toHaveLength(1);
       expect(result.tracks[0]?.deezerTrackId).toBe('901');
       expect(result.unresolved).toEqual([{ proposal: proposals[1], reason: 'no_match' }]);
@@ -1503,12 +1515,32 @@ describe('CatalogService', () => {
         'not_found',
       ]);
       const loggedMessages = warnSpy.mock.calls.map((call) => String(call[0] ?? ''));
-      expect(
-        loggedMessages.some((msg) => msg.includes('TIMEOUT') && msg.includes('Timeout Artist')),
-      ).toBe(true);
-      expect(
-        loggedMessages.some((msg) => msg.includes('RATE_LIMITED') && msg.includes('Quota Artist')),
-      ).toBe(true);
+      const parsedLogs = loggedMessages.map((msg) => JSON.parse(msg) as Record<string, unknown>);
+      expect(parsedLogs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            event: 'provider_degradation',
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            code: 'TIMEOUT',
+          }),
+          expect.objectContaining({
+            event: 'provider_degradation',
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            code: 'RATE_LIMITED',
+            status: 429,
+          }),
+        ]),
+      );
+      for (const msg of loggedMessages) {
+        expect(msg).not.toContain('Timeout Artist');
+        expect(msg).not.toContain('Quota Artist');
+        expect(msg).not.toContain('Track A');
+        expect(msg).not.toContain('Track B');
+        expect(msg).not.toContain('Deezer request timed out');
+        expect(msg).not.toContain('Deezer quota exceeded');
+      }
     });
 
     it('CA-2: trims surrounding whitespace from Deezer previewUrl and coverUrl and skips iTunes when both are present', async () => {
@@ -2707,7 +2739,16 @@ describe('CatalogService', () => {
 
       expect(findFallback).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toMatch(/itunes/i);
+      const parsedBudgetWarn = JSON.parse(String(warnSpy.mock.calls[0]?.[0] ?? '')) as Record<
+        string,
+        unknown
+      >;
+      expect(parsedBudgetWarn).toEqual({
+        event: 'provider_degradation',
+        stage: 'resolve_catalog',
+        provider: 'itunes',
+        code: 'BUDGET_EXHAUSTED',
+      });
       expect(result.stats).toEqual({
         proposedCount: 2,
         resolvedCount: 2,
@@ -3019,6 +3060,424 @@ describe('CatalogService', () => {
         { artist: 'Daft Punk', title: 'Discovery' },
         { limit: 3, timeoutMs: 3000 },
       );
+    });
+  });
+
+  describe('CA-1 & CA-2: structured logging and requestId correlation', () => {
+    const ALLOWED_LOG_KEYS = new Set([
+      'event',
+      'requestId',
+      'stage',
+      'provider',
+      'code',
+      'status',
+      'durationMs',
+    ]);
+
+    function parseWarnEntry(call: unknown[] | undefined): {
+      raw: string;
+      parsed: Record<string, unknown>;
+    } {
+      const firstArg = call?.[0];
+      expect(typeof firstArg).toBe('string');
+      const raw = typeof firstArg === 'string' ? firstArg : '';
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      for (const key of Object.keys(parsed)) {
+        expect(ALLOWED_LOG_KEYS.has(key)).toBe(true);
+      }
+      if ('durationMs' in parsed) {
+        expect(typeof parsed.durationMs).toBe('number');
+        expect(Number.isInteger(parsed.durationMs)).toBe(true);
+        expect(parsed.durationMs as number).toBeGreaterThanOrEqual(0);
+      }
+      return { raw, parsed };
+    }
+
+    it('CA-1: emits allowlisted JSON with requestId and omits artist, title, and upstream messages on Deezer API_ERROR', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service } = createService({
+        searchTracks: () =>
+          Promise.reject(
+            new DeezerClientError('API_ERROR', 'DEEZER_UPSTREAM_MARKER_API', { statusCode: 502 }),
+          ),
+      });
+
+      await expect(
+        runWithRequestContext({ requestId: 'req-catalog-deezer-115' }, () =>
+          service.resolveBatch([{ artist: 'ARTIST_MARKER_115', title: 'TITLE_MARKER_115' }]),
+        ),
+      ).rejects.toBeInstanceOf(DomainException);
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(parsed).toMatchObject({
+        event: 'provider_degradation',
+        requestId: 'req-catalog-deezer-115',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'API_ERROR',
+        status: 502,
+      });
+      expect(parsed.durationMs).toEqual(expect.any(Number));
+      expect(raw).not.toContain('ARTIST_MARKER_115');
+      expect(raw).not.toContain('TITLE_MARKER_115');
+      expect(raw).not.toContain('DEEZER_UPSTREAM_MARKER_API');
+    });
+
+    it('CA-1: emits allowlisted JSON with requestId on matcher errors without leaking artist, title, or thrown message', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const malformedCandidate = createDeezerTrack({
+        artist: undefined as unknown as string,
+        title: 'TITLE_MARKER_MATCH_115',
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([malformedCandidate]),
+      });
+
+      await runWithRequestContext({ requestId: 'req-catalog-match-115' }, () =>
+        service.resolveBatch([
+          { artist: 'ARTIST_MARKER_MATCH_115', title: 'TITLE_MARKER_MATCH_115' },
+        ]),
+      );
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(parsed).toMatchObject({
+        event: 'provider_degradation',
+        requestId: 'req-catalog-match-115',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'MATCH_ERROR',
+      });
+      expect(parsed.durationMs).toEqual(expect.any(Number));
+      expect(raw).not.toContain('ARTIST_MARKER_MATCH_115');
+      expect(raw).not.toContain('TITLE_MARKER_MATCH_115');
+    });
+
+    it('CA-1: emits allowlisted JSON with requestId for iTunes BUDGET_EXHAUSTED and FALLBACK_ERROR without leaking markers', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+      const missingPreviewTrack = createDeezerTrack({
+        artist: 'ARTIST_MARKER_ITUNES_115',
+        title: 'TITLE_MARKER_ITUNES_115',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const budgetService = createService({
+        searchTracks: () => Promise.resolve([missingPreviewTrack]),
+      });
+      await runWithRequestContext({ requestId: 'req-catalog-budget-115' }, () =>
+        budgetService.service.resolveBatch(
+          [{ artist: 'ARTIST_MARKER_ITUNES_115', title: 'TITLE_MARKER_ITUNES_115' }],
+          { deadlineAtMs: fixedNow + 100 },
+        ),
+      );
+
+      const fallbackErrorService = createService({
+        searchTracks: () => Promise.resolve([missingPreviewTrack]),
+        findFallback: () => Promise.reject(new Error('ITUNES_UPSTREAM_MARKER_115')),
+      });
+      await runWithRequestContext({ requestId: 'req-catalog-fallback-115' }, () =>
+        fallbackErrorService.service.resolveBatch([
+          { artist: 'ARTIST_MARKER_ITUNES_115', title: 'TITLE_MARKER_ITUNES_115' },
+        ]),
+      );
+
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      const budgetEntry = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(budgetEntry.parsed).toEqual({
+        event: 'provider_degradation',
+        requestId: 'req-catalog-budget-115',
+        stage: 'resolve_catalog',
+        provider: 'itunes',
+        code: 'BUDGET_EXHAUSTED',
+      });
+      expect(budgetEntry.raw).not.toContain('ARTIST_MARKER_ITUNES_115');
+      expect(budgetEntry.raw).not.toContain('TITLE_MARKER_ITUNES_115');
+
+      const fallbackEntry = parseWarnEntry(warnSpy.mock.calls[1]);
+      expect(fallbackEntry.parsed).toMatchObject({
+        event: 'provider_degradation',
+        requestId: 'req-catalog-fallback-115',
+        stage: 'resolve_catalog',
+        provider: 'itunes',
+        code: 'FALLBACK_ERROR',
+      });
+      expect(fallbackEntry.parsed.durationMs).toEqual(expect.any(Number));
+      expect(fallbackEntry.raw).not.toContain('ARTIST_MARKER_ITUNES_115');
+      expect(fallbackEntry.raw).not.toContain('TITLE_MARKER_ITUNES_115');
+      expect(fallbackEntry.raw).not.toContain('ITUNES_UPSTREAM_MARKER_115');
+    });
+
+    it('CA-2: omits requestId cleanly when CatalogService logs outside a request context', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service } = createService({
+        searchTracks: () =>
+          Promise.reject(new DeezerClientError('TIMEOUT', 'DEEZER_TIMEOUT_OUTSIDE_CONTEXT')),
+      });
+
+      await expect(
+        service.resolveBatch([{ artist: 'Standalone Artist', title: 'Standalone Track' }]),
+      ).rejects.toBeInstanceOf(DomainException);
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect('requestId' in parsed).toBe(false);
+      expect(parsed).toMatchObject({
+        event: 'provider_degradation',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'TIMEOUT',
+      });
+      expect(raw).not.toContain('DEEZER_TIMEOUT_OUTSIDE_CONTEXT');
+    });
+  });
+
+  describe('CA-3 & CA-4: PipelineMetricsRegistry instrumentation', () => {
+    async function createInstrumentedService(options?: {
+      catalogConcurrency?: number;
+      searchTracks?: (
+        query: DeezerSearchQuery,
+        options?: DeezerSearchOptions,
+      ) => Promise<DeezerTrack[]>;
+      findFallback?: (
+        query: ItunesFallbackQuery,
+        options?: ItunesSearchOptions,
+      ) => Promise<ItunesFallbackResult | null>;
+    }) {
+      const metrics = new PipelineMetricsRegistry();
+      const searchTracks = vi.fn(options?.searchTracks ?? (() => Promise.resolve([])));
+      const findFallback = vi.fn(options?.findFallback ?? (() => Promise.resolve(null)));
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          CatalogService,
+          { provide: DeezerClient, useValue: { searchTracks } },
+          { provide: ItunesClient, useValue: { findFallback } },
+          { provide: AppConfigService, useValue: createConfig(options?.catalogConcurrency ?? 5) },
+          { provide: PIPELINE_METRICS_TOKEN, useValue: metrics },
+        ],
+      }).compile();
+
+      return {
+        service: moduleRef.get(CatalogService),
+        metrics,
+        close: () => moduleRef.close(),
+      };
+    }
+
+    it('CA-4: records successful deezer provider call with no degradations and no high-cardinality labels', async () => {
+      const track = createDeezerTrack({
+        deezerTrackId: 'TRACK_MARKER_118',
+        isrc: 'ISRC_MARKER_118',
+        artist: 'ARTIST_MARKER_118',
+        title: 'TITLE_MARKER_118',
+      });
+      const { service, metrics, close } = await createInstrumentedService({
+        searchTracks: () => Promise.resolve([track]),
+      });
+
+      try {
+        await runWithRequestContext({ requestId: 'REQ_MARKER_118' }, () =>
+          service.resolveBatch([{ artist: 'ARTIST_MARKER_118', title: 'TITLE_MARKER_118' }]),
+        );
+
+        const snapshot = metrics.snapshot();
+        expect(snapshot.providers).toHaveLength(1);
+        expect(snapshot.providers[0]).toMatchObject({
+          stage: 'resolve_catalog',
+          provider: 'deezer',
+          outcome: 'success',
+          reason: null,
+          count: 1,
+        });
+        expect(snapshot.providers[0]!.totalDurationMs).toEqual(expect.any(Number));
+        expect(snapshot.providers[0]!.minDurationMs).toEqual(expect.any(Number));
+        expect(snapshot.providers[0]!.maxDurationMs).toEqual(expect.any(Number));
+        expect(snapshot.providers[0]!.totalDurationMs).toBeGreaterThanOrEqual(0);
+        expect(snapshot.degradations).toEqual([]);
+
+        const serialized = JSON.stringify(snapshot);
+        for (const marker of [
+          'TRACK_MARKER_118',
+          'ISRC_MARKER_118',
+          'ARTIST_MARKER_118',
+          'TITLE_MARKER_118',
+          'REQ_MARKER_118',
+        ]) {
+          expect(serialized).not.toContain(marker);
+        }
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: records not_found, no_match, and invalid_proposal degradations for deezer', async () => {
+      const wrongCandidate = createDeezerTrack({
+        artist: 'Completely Different Band',
+        title: 'Unrelated Song',
+      });
+      const { service, metrics, close } = await createInstrumentedService({
+        searchTracks: (query) => {
+          if (query.title === 'Missing Track') return Promise.resolve([]);
+          return Promise.resolve([wrongCandidate]);
+        },
+      });
+
+      try {
+        await service.resolveBatch([
+          { artist: '   ', title: 'Invalid Proposal' },
+          { artist: 'Artist A', title: 'Missing Track' },
+          { artist: 'Artist B', title: 'Mismatched Track' },
+        ]);
+
+        const snapshot = metrics.snapshot();
+        expect(snapshot.providers).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'degraded',
+              reason: 'not_found',
+              count: 1,
+            }),
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'degraded',
+              reason: 'no_match',
+              count: 1,
+            }),
+          ]),
+        );
+        expect(snapshot.degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'invalid_proposal',
+              count: 1,
+            },
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'not_found',
+              count: 1,
+            },
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'no_match',
+              count: 1,
+            },
+          ]),
+        );
+      } finally {
+        await close();
+      }
+    });
+
+    it.each([
+      { deezerReason: 'RATE_LIMITED' as const, metricReason: 'rate_limited' as const },
+      { deezerReason: 'TIMEOUT' as const, metricReason: 'timeout' as const },
+      { deezerReason: 'HTTP_ERROR' as const, metricReason: 'http_error' as const },
+      { deezerReason: 'API_ERROR' as const, metricReason: 'http_error' as const },
+      { deezerReason: 'NETWORK_ERROR' as const, metricReason: 'network_error' as const },
+      { deezerReason: 'INVALID_RESPONSE' as const, metricReason: 'invalid_output' as const },
+    ])(
+      'CA-4: maps DeezerClientError($deezerReason) to error provider call and $metricReason degradation',
+      async ({ deezerReason, metricReason }) => {
+        vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const { service, metrics, close } = await createInstrumentedService({
+          searchTracks: () =>
+            Promise.reject(new DeezerClientError(deezerReason, 'DEEZER_SECRET_ERR_118')),
+        });
+
+        try {
+          await expect(
+            service.resolveBatch([{ artist: 'ARTIST_ERR_118', title: 'TITLE_ERR_118' }]),
+          ).rejects.toBeInstanceOf(DomainException);
+
+          const snapshot = metrics.snapshot();
+          expect(snapshot.providers).toEqual([
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'error',
+              reason: metricReason,
+              count: 1,
+            }),
+          ]);
+          expect(snapshot.degradations).toEqual([
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: metricReason,
+              count: 1,
+            },
+          ]);
+          const serialized = JSON.stringify(snapshot);
+          expect(serialized).not.toContain('DEEZER_SECRET_ERR_118');
+          expect(serialized).not.toContain('ARTIST_ERR_118');
+          expect(serialized).not.toContain('TITLE_ERR_118');
+        } finally {
+          await close();
+        }
+      },
+    );
+
+    it('CA-4: records budget_exhausted and explicit_filtered degradations for itunes enrichment', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+      const missingPreview = createDeezerTrack({
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+        explicit: false,
+      });
+
+      const budgetSetup = await createInstrumentedService({
+        searchTracks: () => Promise.resolve([missingPreview]),
+      });
+      const explicitSetup = await createInstrumentedService({
+        searchTracks: () => Promise.resolve([missingPreview]),
+        findFallback: () => Promise.resolve(createItunesFallback({ explicit: true })),
+      });
+
+      try {
+        await budgetSetup.service.resolveBatch([{ artist: 'Daft Punk', title: 'Instant Crush' }], {
+          deadlineAtMs: fixedNow + 100,
+        });
+        expect(budgetSetup.metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            reason: 'budget_exhausted',
+            count: 1,
+          },
+        ]);
+
+        await explicitSetup.service.resolveBatch(
+          [{ artist: 'Daft Punk', title: 'Instant Crush' }],
+          { allowExplicit: false },
+        );
+        expect(explicitSetup.metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'itunes',
+            reason: 'explicit_filtered',
+            count: 1,
+          },
+        ]);
+      } finally {
+        await budgetSetup.close();
+        await explicitSetup.close();
+      }
     });
   });
 });

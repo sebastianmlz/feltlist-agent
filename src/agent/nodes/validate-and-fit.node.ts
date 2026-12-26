@@ -1,3 +1,4 @@
+import { type PipelineMetricsRecorder, type StageOutcome } from '@/common/pipeline-metrics';
 import { extractCreditedArtists, normalizeArtistKey, type ResolvedCatalogTrack } from '@/catalog';
 import { DEFAULT_MAX_TRACKS, DEFAULT_MIN_TRACKS, type ParsedConstraints } from '../schemas';
 import type { PlaylistGapReport, PlaylistGraphStateType } from '../state';
@@ -44,6 +45,8 @@ export type TrackSelectorFn = (
 
 export interface ValidateAndFitNodeOptions {
   /** Sustituye la selección por duración y popularidad sobre las pistas elegibles. */
+  metrics?: PipelineMetricsRecorder;
+  now?: () => number;
   selectTracks?: TrackSelectorFn;
 }
 
@@ -140,5 +143,20 @@ export function validateAndFit(
 export function createValidateAndFitNode(
   options?: ValidateAndFitNodeOptions,
 ): ValidateAndFitNodeFn {
-  return (state) => validateAndFit(state, options);
+  const { now = Date.now, metrics } = options ?? {};
+  return (state) => {
+    const stageStartedAt = metrics ? now() : 0;
+    let outcome: StageOutcome = 'error';
+    try {
+      const result = validateAndFit(state, options);
+      outcome = result.gapReport.satisfied ? 'success' : 'degraded';
+      return result;
+    } finally {
+      metrics?.recordStage({
+        stage: VALIDATE_AND_FIT_NODE_NAME,
+        outcome,
+        durationMs: now() - stageStartedAt,
+      });
+    }
+  };
 }
