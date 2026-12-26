@@ -41,6 +41,7 @@ export interface ItunesSearchOptions {
   limit?: number;
   /** Override opcional del timeout en ms (default: AppConfigService.httpTimeoutMs). */
   timeoutMs?: number;
+  signal?: AbortSignal;
   /** Override opcional de umbrales pasados a selectBestTrackMatch. */
   matchOptions?: TrackMatchOptions;
   /** Si es `false`, excluye candidatos explícitos y prioriza los confirmados limpios. */

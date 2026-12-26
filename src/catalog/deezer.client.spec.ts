@@ -17,12 +17,37 @@ import {
 } from './deezer.types';
 import * as catalog from './index';
 
-function createConfig(httpTimeoutMs = 2500): AppConfigService {
+function createConfig(httpTimeoutMs = 2500, catalogConcurrency?: number): AppConfigService {
   return new AppConfigService(
     parseEnv({
       HTTP_TIMEOUT_MS: String(httpTimeoutMs),
+      ...(catalogConcurrency !== undefined
+        ? { CATALOG_CONCURRENCY: String(catalogConcurrency) }
+        : {}),
     }),
   );
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(ticks = 5): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
 }
 
 function createRawTrack(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -558,5 +583,231 @@ describe('DeezerClient', () => {
     expect(catalog.DEEZER_ERROR_REASONS).toBe(DEEZER_ERROR_REASONS);
     expect(catalog.DEEZER_FETCH_TOKEN).toBe(DEEZER_FETCH_TOKEN);
     expect(catalog.DEEZER_BASE_URL_TOKEN).toBe(DEEZER_BASE_URL_TOKEN);
+  });
+
+  describe('global semaphore concurrency and external AbortSignal', () => {
+    it('CA-3: shares config.catalogConcurrency limit across concurrent searchTracks calls on the same instance', async () => {
+      const deferreds: Array<Deferred<Response>> = [];
+      let inFlight = 0;
+      let maxInFlight = 0;
+
+      const fetchFn = vi.fn<FetchLike>(() => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const deferred = createDeferred<Response>();
+        deferreds.push(deferred);
+        return deferred.promise.finally(() => {
+          inFlight -= 1;
+        });
+      });
+
+      const client = new DeezerClient(createConfig(5000, 2), fetchFn);
+
+      const batchA = [
+        client.searchTracks({ artist: 'Artist A1', title: 'Track 1' }),
+        client.searchTracks({ artist: 'Artist A2', title: 'Track 2' }),
+        client.searchTracks({ artist: 'Artist A3', title: 'Track 3' }),
+      ];
+      const batchB = [
+        client.searchTracks({ artist: 'Artist B1', title: 'Track 4' }),
+        client.searchTracks({ artist: 'Artist B2', title: 'Track 5' }),
+        client.searchTracks({ artist: 'Artist B3', title: 'Track 6' }),
+      ];
+      const allPending = Promise.all([...batchA, ...batchB]);
+
+      await flushMicrotasks();
+      expect(inFlight).toBe(2);
+      expect(maxInFlight).toBe(2);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      deferreds[0]!.resolve(createJsonResponse({ data: [] }));
+      deferreds[1]!.resolve(createJsonResponse({ data: [] }));
+      await vi.waitFor(() => {
+        expect(fetchFn).toHaveBeenCalledTimes(4);
+      });
+      expect(inFlight).toBe(2);
+      expect(maxInFlight).toBe(2);
+
+      deferreds[2]!.resolve(createJsonResponse({ data: [] }));
+      deferreds[3]!.resolve(createJsonResponse({ data: [] }));
+      await vi.waitFor(() => {
+        expect(fetchFn).toHaveBeenCalledTimes(6);
+      });
+      expect(inFlight).toBe(2);
+      expect(maxInFlight).toBe(2);
+
+      deferreds[4]!.resolve(createJsonResponse({ data: [] }));
+      deferreds[5]!.resolve(createJsonResponse({ data: [] }));
+
+      const results = await allPending;
+      expect(results).toHaveLength(6);
+      expect(maxInFlight).toBe(2);
+      expect(inFlight).toBe(0);
+    });
+
+    it('CA-1: rejects immediately with AbortError without calling fetch when options.signal is already aborted', async () => {
+      vi.useFakeTimers();
+      const fetchFn = vi.fn<FetchLike>();
+      const client = new DeezerClient(createConfig(5000, 2), fetchFn);
+      const externalController = new AbortController();
+      externalController.abort();
+
+      const error = await captureRejectedError(
+        client.searchTracks(
+          { artist: 'Daft Punk', title: 'Veridis Quo' },
+          { signal: externalController.signal },
+        ),
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).name).toBe('AbortError');
+      expect(error).not.toBeInstanceOf(DeezerClientError);
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-1: removes queued call cleanly and rejects with AbortError when options.signal aborts while waiting in semaphore', async () => {
+      vi.useFakeTimers();
+      const deferreds: Array<Deferred<Response>> = [];
+      const fetchFn = vi.fn<FetchLike>(() => {
+        const deferred = createDeferred<Response>();
+        deferreds.push(deferred);
+        return deferred.promise;
+      });
+      const client = new DeezerClient(createConfig(5000, 1), fetchFn);
+
+      const firstPromise = client.searchTracks({ artist: 'Artist 1', title: 'Track 1' });
+      const secondController = new AbortController();
+      const removeListenerSpy = vi.spyOn(secondController.signal, 'removeEventListener');
+      const secondPromise = captureRejectedError(
+        client.searchTracks(
+          { artist: 'Artist 2', title: 'Track 2' },
+          { signal: secondController.signal },
+        ),
+      );
+      const thirdPromise = client.searchTracks({ artist: 'Artist 3', title: 'Track 3' });
+
+      await flushMicrotasks();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      secondController.abort();
+      const secondError = await secondPromise;
+
+      expect(secondError).toBeInstanceOf(Error);
+      expect((secondError as Error).name).toBe('AbortError');
+      expect(secondError).not.toBeInstanceOf(DeezerClientError);
+      expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      deferreds[0]!.resolve(createJsonResponse({ data: [] }));
+      await firstPromise;
+      await flushMicrotasks();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      deferreds[1]!.resolve(createJsonResponse({ data: [createRawTrack()] }));
+      const thirdTracks = await thirdPromise;
+      expect(thirdTracks).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-1: aborts in-flight fetch, throws AbortError, clears timer and listener, and frees slot when options.signal aborts mid-request', async () => {
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+      const { fetchFn, getSignal } = createAbortableFetch();
+      const client = new DeezerClient(createConfig(5000, 1), fetchFn);
+
+      const externalController = new AbortController();
+      const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+      const errorPromise = captureRejectedError(
+        client.searchTracks(
+          { artist: 'Daft Punk', title: 'One More Time' },
+          { signal: externalController.signal },
+        ),
+      );
+
+      await flushMicrotasks();
+      expect(getSignal()?.aborted).toBe(false);
+
+      externalController.abort();
+      const error = await errorPromise;
+
+      expect(getSignal()?.aborted).toBe(true);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).name).toBe('AbortError');
+      expect(error).not.toBeInstanceOf(DeezerClientError);
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(vi.getTimerCount()).toBe(0);
+
+      fetchFn.mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack()] }));
+      const recovered = await client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' });
+      expect(recovered).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-1: cleans up external signal abort listener after a successful searchTracks response', async () => {
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createJsonResponse({ data: [] }));
+      const client = new DeezerClient(createConfig(5000, 2), fetchFn);
+      const externalController = new AbortController();
+      const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+      await client.searchTracks(
+        { artist: 'Daft Punk', title: 'Voyager' },
+        { signal: externalController.signal },
+      );
+
+      expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    });
+
+    it('CA-2: preserves DeezerClientError(TIMEOUT) and frees semaphore slot on individual timeout while queued or in flight', async () => {
+      vi.useFakeTimers();
+      const deferreds: Array<{ signal: AbortSignal | null | undefined; done: Deferred<Response> }> =
+        [];
+      const fetchFn = vi.fn<FetchLike>((_input, init) => {
+        const done = createDeferred<Response>();
+        deferreds.push({ signal: init?.signal, done });
+        init?.signal?.addEventListener(
+          'abort',
+          () => done.reject(new DOMException('The operation was aborted', 'AbortError')),
+          { once: true },
+        );
+        return done.promise;
+      });
+      const client = new DeezerClient(createConfig(1200, 1), fetchFn);
+
+      const firstPromise = captureRejectedError(
+        client.searchTracks({ artist: 'Artist 1', title: 'Track 1' }),
+      );
+      const secondPromise = captureRejectedError(
+        client.searchTracks({ artist: 'Artist 2', title: 'Track 2' }, { timeoutMs: 500 }),
+      );
+      const thirdPromise = client.searchTracks(
+        { artist: 'Artist 3', title: 'Track 3' },
+        { timeoutMs: 5000 },
+      );
+
+      await flushMicrotasks();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      const secondError = await secondPromise;
+      expect(secondError).toBeInstanceOf(DeezerClientError);
+      expect((secondError as DeezerClientError).reason).toBe('TIMEOUT');
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(700);
+      const firstError = await firstPromise;
+      expect(firstError).toBeInstanceOf(DeezerClientError);
+      expect((firstError as DeezerClientError).reason).toBe('TIMEOUT');
+      expect(deferreds[0]?.signal?.aborted).toBe(true);
+
+      await flushMicrotasks();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+
+      deferreds[1]!.done.resolve(createJsonResponse({ data: [createRawTrack()] }));
+      const thirdTracks = await thirdPromise;
+      expect(thirdTracks).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 });

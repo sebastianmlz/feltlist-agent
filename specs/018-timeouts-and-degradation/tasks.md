@@ -13,7 +13,7 @@
     - **Tester:** actualiza `src/config/env.schema.spec.ts` para cubrir `REQUEST_TIMEOUT_MS` (default `25000`, override válido, rechazo de valores fuera de `1000..120000` o no enteros, y `AppConfigService.requestTimeoutMs`), y verifica en `src/playlists/playlists.controller.spec.ts` que `ERROR_CODES` incluye `REQUEST_TIMEOUT` y que el response `504` mantiene `ErrorEnvelopeDto`.
     - **Implementador:** agrega `REQUEST_TIMEOUT_MS` en `src/config/env.schema.ts` + getter `requestTimeoutMs` en `src/config/app-config.service.ts` + entrada documentada en `.env.example`; agrega `'REQUEST_TIMEOUT'` a `ERROR_CODES` en `src/common/errors.ts`; actualiza la descripción de `@ApiGatewayTimeoutResponse` en `src/playlists/playlists.controller.ts` y regenera `openapi/openapi.json` ejecutando `pnpm openapi:export`.
 
-- [ ] **T2 — Semáforo global de Deezer (`AsyncSemaphore`) y soporte de `AbortSignal` en clientes de catálogo**
+- [x] **T2 — Semáforo global de Deezer (`AsyncSemaphore`) y soporte de `AbortSignal` en clientes de catálogo**
   - `cubre:` CA-1, CA-2, CA-3, CA-4
   - `archivos:` `src/catalog/concurrency.ts`, `src/catalog/deezer.types.ts`, `src/catalog/deezer.client.ts`, `src/catalog/itunes.types.ts`, `src/catalog/itunes.client.ts`, `src/catalog/index.ts`, `src/catalog/concurrency.spec.ts`, `src/catalog/deezer.client.spec.ts`, `src/catalog/itunes.client.spec.ts`
   - `complejidad:` media

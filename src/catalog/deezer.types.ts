@@ -18,6 +18,7 @@ export interface DeezerSearchOptions {
   limit?: number;
   /** Override opcional del timeout en ms (default: AppConfigService.httpTimeoutMs). */
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface DeezerTrack {
