@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { deduplicateTracks, scoreTrackCandidate, selectBestTrackMatch } from './track-matcher';
+import {
+  deduplicateTracks,
+  filterRequestedVersion,
+  scoreTrackCandidate,
+  selectBestTrackMatch,
+} from './track-matcher';
 import { extractTrackVariants, normalizeTitle, normalizeTrackText } from './track-normalizer';
 
 type Pair = [artist: string, title: string, candidateArtist: string, candidateTitle: string];
@@ -186,5 +191,81 @@ describe('deduplication keys', () => {
     expect(deduplicateTracks([track('Wall, Pt. 2'), track('Wall (Part II)')])).toHaveLength(1);
     expect(deduplicateTracks([track('Wall, Pt. 1'), track('Wall, Pt. 2')])).toHaveLength(2);
     expect(deduplicateTracks([track('Wall'), track('Wall (Demo)')])).toHaveLength(2);
+  });
+});
+
+describe('combined live variants, album-backed live and undelimited subtitles (#66)', () => {
+  it('CA-1: accepts Acoustic Live for a live/unplugged request and rejects it for studio', () => {
+    expect(
+      matches(['Eric Clapton', 'Layla (Unplugged)', 'Eric Clapton', 'Layla (Acoustic Live)']),
+    ).toBe(true);
+    expect(matches(['Eric Clapton', 'Layla (Live)', 'Eric Clapton', 'Layla (Acoustic Live)'])).toBe(
+      true,
+    );
+    expect(matches(['Eric Clapton', 'Layla', 'Eric Clapton', 'Layla (Acoustic Live)'])).toBe(false);
+    expect(matches(['Eric Clapton', 'Layla (Live)', 'Eric Clapton', 'Layla (Acoustic)'])).toBe(
+      false,
+    );
+  });
+
+  it('CA-2: recognizes undelimited Live/Directo only when album evidence supports it', () => {
+    const liveProposal = { artist: 'Charly García', title: 'Demoliendo Hoteles (Unplugged)' };
+    const studioProposal = { artist: 'Charly García', title: 'Demoliendo Hoteles' };
+    const withLiveAlbum = {
+      artist: 'Charly García',
+      title: 'Demoliendo Hoteles Live',
+      album: 'Unplugged',
+    };
+    const withoutLiveAlbum = {
+      artist: 'Charly García',
+      title: 'Demoliendo Hoteles Live',
+      album: 'Piano Bar',
+    };
+
+    expect(extractTrackVariants(withLiveAlbum).conditional).toEqual(['live']);
+    expect(extractTrackVariants(withoutLiveAlbum).conditional).toEqual([]);
+    expect(scoreTrackCandidate(liveProposal, withLiveAlbum).matched).toBe(true);
+    expect(scoreTrackCandidate(studioProposal, withLiveAlbum).matched).toBe(false);
+    expect(filterRequestedVersion(liveProposal, [withLiveAlbum, withoutLiveAlbum])).toEqual([
+      withLiveAlbum,
+    ]);
+
+    expect(
+      scoreTrackCandidate(
+        { artist: 'Héroes del Silencio', title: 'Entre dos tierras (En Directo)' },
+        {
+          artist: 'Héroes del Silencio',
+          title: 'Entre dos tierras Directo',
+          album: 'En Directo',
+        },
+      ).matched,
+    ).toBe(true);
+
+    expect(
+      extractTrackVariants({ artist: 'Taylor Swift', title: 'Long Live', album: 'Speak Now' })
+        .conditional,
+    ).toEqual([]);
+    expect(
+      scoreTrackCandidate(
+        { artist: 'Taylor Swift', title: 'Long Live' },
+        { artist: 'Taylor Swift', title: 'Long Live', album: 'Speak Now' },
+      ).matched,
+    ).toBe(true);
+  });
+
+  it('CA-3: matches undelimited subtitles while still rejecting different songs and variants', () => {
+    expect(matches(['ROSALÍA', 'MALAMENTE', 'ROSALÍA', 'MALAMENTE Cap.1: Augurio'])).toBe(true);
+    expect(matches(['ROSALÍA', 'MALAMENTE Cap.1: Augurio', 'ROSALÍA', 'MALAMENTE'])).toBe(true);
+    expect(
+      matches(['ROSALÍA', 'PIENSO EN TU MIRÁ', 'ROSALÍA', 'PIENSO EN TU MIRÁ Cap.3: Celos']),
+    ).toBe(true);
+
+    expect(matches(['ROSALÍA', 'MALAMENTE', 'ROSALÍA', 'MALAMENTE Forever'])).toBe(false);
+    expect(matches(['ROSALÍA', 'MALAMENTE', 'ROSALÍA', 'MALAMENTE: Live'])).toBe(false);
+    expect(
+      matches(['ROSALÍA', 'MALAMENTE Cap.1: Augurio', 'ROSALÍA', 'MALAMENTE Cap.2: Boda']),
+    ).toBe(false);
+    expect(matches(['Artist', 'Interlude: Dawn', 'Artist', 'Interlude: Dusk'])).toBe(false);
+    expect(matches(['Pink Floyd', 'Time', 'Pink Floyd', 'Time: Reprise'])).toBe(false);
   });
 });

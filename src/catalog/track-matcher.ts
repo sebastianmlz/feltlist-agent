@@ -13,12 +13,16 @@ import {
 import {
   buildTrackFallbackKey,
   extractTrackVariants,
+  hasInlineAmbiguousLive,
+  hasUndelimitedSubtitle,
   isTitleSegment,
   normalizeArtist,
   normalizeCoreTitle,
   normalizeIsrc,
   normalizeTitle,
   splitArtistMembers,
+  stripInlineAmbiguousLive,
+  stripUndelimitedSubtitle,
 } from './track-normalizer';
 
 const SCORE_EPSILON = 1e-9;
@@ -152,7 +156,15 @@ function scoreTitle(a: string, b: string, normalizedA: string, normalizedB: stri
     normalizedB.replace(/^the /u, ''),
     'title',
   );
-  return coreA && coreA === coreB ? Math.max(score, CORE_TITLE_SCORE) : score;
+  if (coreA && coreA === coreB) return Math.max(score, CORE_TITLE_SCORE);
+  const aHasSubtitle = hasUndelimitedSubtitle(a);
+  const bHasSubtitle = hasUndelimitedSubtitle(b);
+  if (aHasSubtitle !== bHasSubtitle) {
+    const baseA = aHasSubtitle ? stripUndelimitedSubtitle(a) : coreA;
+    const baseB = bHasSubtitle ? stripUndelimitedSubtitle(b) : coreB;
+    if (baseA && baseA === baseB) return Math.max(score, CORE_TITLE_SCORE);
+  }
+  return score;
 }
 
 function threshold(value: number | undefined, fallback: number): number {
@@ -171,11 +183,23 @@ export function scoreTrackCandidate(
   );
   const [title, candidateTitle] = normalizePair(proposal.title, candidate.title, normalizeTitle);
   const artistScore = scoreArtist(proposal.artist, candidate.artist, artist, candidateArtist);
-  const titleScore = scoreTitle(proposal.title, candidate.title, title, candidateTitle);
+  let titleScore = scoreTitle(proposal.title, candidate.title, title, candidateTitle);
+  if (hasInlineAmbiguousLive(candidate.title, candidate.album)) {
+    const strippedTitle = stripInlineAmbiguousLive(candidate.title);
+    const [, strippedCandidateTitle] = normalizePair(proposal.title, strippedTitle, normalizeTitle);
+    titleScore = Math.max(
+      titleScore,
+      scoreTitle(proposal.title, strippedTitle, title, strippedCandidateTitle),
+    );
+  }
 
   const requested = extractTrackVariants(proposal).conditional;
   const { junk: junkVariants, conditional } = extractTrackVariants(candidate);
-  const unexpectedVariants = conditional.filter((tag) => !requested.includes(tag));
+  const unexpectedVariants = conditional.filter(
+    (tag) =>
+      !requested.includes(tag) &&
+      !(tag === 'acoustic' && requested.includes('live') && conditional.includes('live')),
+  );
   const missingRequestedVariants = requested.filter((tag) => !conditional.includes(tag));
   const penalty =
     (junkVariants.length ? 0.6 : 0) +
