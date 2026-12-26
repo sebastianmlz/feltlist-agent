@@ -12,7 +12,7 @@ Este contexto consolida decisiones de `AGENTS.md`, `docs/architecture.md`, Fase 
   - `src/agent/schemas.ts`: `DEFAULT_MIN_TRACKS = 10`, `DEFAULT_MAX_TRACKS = 15`, `DURATION_TOLERANCE_RATIO = 0.05`, `MAX_LLM_RETRIES = 1`, `ParsedConstraints`.
   - `src/agent/state.ts`: `AssembledPlaylist`, `PlaylistGraphStateType`, `PlaylistResponseMetrics`.
   - `src/agent/playlist.graph.ts`: `PlaylistGraphRunner`, `PlaylistGraphRunOptions`, `CompiledPlaylistGraph`.
-  - `src/catalog/`: `buildTrackFallbackKey`, `normalizeArtist`, `splitArtistMembers`, `ResolvedCatalogTrack`.
+  - `src/catalog/`: `groupTracksByIdentity`, `normalizeArtist`, `splitArtistMembers`, `ResolvedCatalogTrack`.
   - `src/common/`: `DomainException`.
 - **Convenciones de tests:** `src/**/*.spec.ts` (unitarios) y `test/**/*.e2e-spec.ts` (E2E); nunca llamadas reales a Gemini, Deezer, iTunes ni LangSmith; bloquear `globalThis.fetch` en tests offline y restaurar spies con `vi.restoreAllMocks()`; evitar non-null assertions (`!`); usar `import type`; validar tipos con `expectTypeOf`.
 
@@ -272,8 +272,8 @@ Reglas deterministas exactas de cada evaluador (todos redondeados a 4 decimales 
    - `score = Math.min(1, state.resolvedTracks.length / state.proposedTracks.length)`; `passed = score >= 0.7`.
 3. **`noDuplicates`:**
    - Si `playlist === null || playlist.tracks.length === 0` → `{ score: 0, passed: false, details: '0 tracks' }`.
-   - Clave por pista: `track.isrc?.trim().toUpperCase() || buildTrackFallbackKey(track.artist, track.title) || track.deezerTrackId`.
-   - `score = uniqueKeys.size / playlist.tracks.length`; `passed = uniqueKeys.size === playlist.tracks.length`.
+   - `groupTracksByIdentity` agrupa por ISRC normalizado o por la clave de artista, título y variante, incluidos los enlaces transitivos.
+   - `score = groups.length / playlist.tracks.length`. Si algún grupo contiene varias pistas, `passed` es falso y `details` muestra los IDs de Deezer de cada grupo repetido.
 4. **`previewCoverage`:**
    - Si `playlist === null || playlist.tracks.length === 0` → `{ score: 0, passed: false, details: '0/0' }`.
    - Pista con preview: `track.previewUrl !== null && track.previewUrl.trim().length > 0 && track.previewSource !== 'none'`.

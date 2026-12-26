@@ -260,10 +260,7 @@ export function selectBestTrackMatch<T extends TrackMatchCandidate>(
   return best;
 }
 
-export function deduplicateTracks<T extends DeduplicableTrack>(
-  tracks: readonly T[],
-  options?: TrackDeduplicateOptions,
-): T[] {
+export function groupTracksByIdentity<T extends DeduplicableTrack>(tracks: readonly T[]): T[][] {
   const byIsrc = new Map<string, number>();
   const byFallback = new Map<string, number>();
   const parents = tracks.map((_, index) => index);
@@ -297,13 +294,23 @@ export function deduplicateTracks<T extends DeduplicableTrack>(
   }
 
   // Resolver los puentes antes de comparar conserva el orden original incluso en empates.
-  const winners = new Map<number, T>();
+  const groups = new Map<number, T[]>();
   for (const [index, track] of tracks.entries()) {
-    const group = root(index);
-    const winner = winners.get(group);
-    if (!winner || compareCandidates(track, winner, options?.preferClean, 0) > 0) {
-      winners.set(group, track);
-    }
+    const key = root(index);
+    const group = groups.get(key);
+    if (group) group.push(track);
+    else groups.set(key, [track]);
   }
-  return [...winners.values()];
+  return [...groups.values()];
+}
+
+export function deduplicateTracks<T extends DeduplicableTrack>(
+  tracks: readonly T[],
+  options?: TrackDeduplicateOptions,
+): T[] {
+  return groupTracksByIdentity(tracks).map((group) =>
+    group.reduce((winner, track) =>
+      compareCandidates(track, winner, options?.preferClean, 0) > 0 ? track : winner,
+    ),
+  );
 }
