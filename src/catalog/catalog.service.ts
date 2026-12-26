@@ -34,6 +34,7 @@ import type { TrackMatchResult } from './track-matcher.types';
 
 const deezerReasons: Record<DeezerClientErrorReason, DegradationReason> = {
   RATE_LIMITED: 'rate_limited',
+  COOLDOWN_ACTIVE: 'cooldown_active',
   TIMEOUT: 'timeout',
   HTTP_ERROR: 'http_error',
   API_ERROR: 'http_error',

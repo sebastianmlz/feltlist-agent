@@ -10,6 +10,7 @@ import { AppModule } from '@/app.module';
 import { configureApp } from '@/app.setup';
 import {
   DEEZER_FETCH_TOKEN,
+  DEEZER_NOW_TOKEN,
   ITUNES_FETCH_TOKEN,
   ITUNES_NOW_TOKEN,
   type FetchLike,
@@ -64,6 +65,7 @@ const defaultItunesHandler: FetchLike = (input) => {
 function createOfflineBoundariesModule(providers: {
   geminiChatModelFactory: GeminiChatModelFactory;
   deezerFetch: FetchLike;
+  deezerNow: NowLike;
   itunesFetch: FetchLike;
   itunesNow: NowLike;
 }) {
@@ -75,12 +77,14 @@ function createOfflineBoundariesModule(providers: {
         useValue: providers.geminiChatModelFactory,
       },
       { provide: DEEZER_FETCH_TOKEN, useValue: providers.deezerFetch },
+      { provide: DEEZER_NOW_TOKEN, useValue: providers.deezerNow },
       { provide: ITUNES_FETCH_TOKEN, useValue: providers.itunesFetch },
       { provide: ITUNES_NOW_TOKEN, useValue: providers.itunesNow },
     ],
     exports: [
       GEMINI_CHAT_MODEL_FACTORY_TOKEN,
       DEEZER_FETCH_TOKEN,
+      DEEZER_NOW_TOKEN,
       ITUNES_FETCH_TOKEN,
       ITUNES_NOW_TOKEN,
     ],
@@ -134,13 +138,14 @@ export async function createPlaylistsE2eHarness(): Promise<PlaylistsE2eHarness> 
     return currentItunesHandler(input, init);
   };
 
-  const itunesNow: NowLike = () => virtualNowMs;
+  const virtualNow: NowLike = () => virtualNowMs;
 
   const OfflineBoundariesModule = createOfflineBoundariesModule({
     geminiChatModelFactory,
     deezerFetch,
+    deezerNow: virtualNow,
     itunesFetch,
-    itunesNow,
+    itunesNow: virtualNow,
   });
 
   const moduleRef = await Test.createTestingModule({

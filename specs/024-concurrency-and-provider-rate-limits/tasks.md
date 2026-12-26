@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — (#104) Cooldown compartido y acotado en `DeezerClient` con soporte `Retry-After` y distinción de errores aislados**
+- [x] **T1 — (#104) Cooldown compartido y acotado en `DeezerClient` con soporte `Retry-After` y distinción de errores aislados**
   - `cubre:` CA-4, CA-6
   - `archivos:` `src/catalog/retry-after.ts`, `src/catalog/deezer.types.ts`, `src/catalog/deezer.client.ts`, `src/catalog/deezer.client.spec.ts`, `src/catalog/itunes.client.ts`, `src/catalog/index.ts`, `test/support/playlists-e2e.harness.ts`
   - `complejidad:` media
