@@ -62,9 +62,12 @@ export class DeezerClient {
       this.minCooldownMs,
       positiveOrDefault(rateLimitOptions.maxCooldownMs, DEEZER_MAX_COOLDOWN_MS),
     );
-    this.defaultCooldownMs = positiveOrDefault(
-      rateLimitOptions.defaultCooldownMs,
-      DEEZER_DEFAULT_COOLDOWN_MS,
+    this.defaultCooldownMs = Math.min(
+      this.maxCooldownMs,
+      Math.max(
+        this.minCooldownMs,
+        positiveOrDefault(rateLimitOptions.defaultCooldownMs, DEEZER_DEFAULT_COOLDOWN_MS),
+      ),
     );
   }
 

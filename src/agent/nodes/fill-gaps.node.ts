@@ -140,25 +140,28 @@ export function createFillGapsNode(
         }
       }
 
-      const budgetResult = geminiBudget?.tryConsume();
-      if (budgetResult && !budgetResult.allowed) {
-        metrics?.recordDegradation({
-          stage: FILL_GAPS_NODE_NAME,
-          provider: 'gemini',
-          reason: 'quota',
-        });
-        if (state.validatedTracks.length > 0) {
-          logDegradation('SKIPPED_QUOTA_BUDGET');
-          outcome = 'skipped';
-          return { retryOutcome: 'skipped_budget', pendingProposals: [] };
+      if (geminiBudget) {
+        signal?.throwIfAborted();
+        const budgetResult = geminiBudget.tryConsume();
+        if (!budgetResult.allowed) {
+          metrics?.recordDegradation({
+            stage: FILL_GAPS_NODE_NAME,
+            provider: 'gemini',
+            reason: 'quota',
+          });
+          if (state.validatedTracks.length > 0) {
+            logDegradation('SKIPPED_QUOTA_BUDGET');
+            outcome = 'skipped';
+            return { retryOutcome: 'skipped_budget', pendingProposals: [] };
+          }
+          throw new DomainException(
+            'LLM_QUOTA_EXCEEDED',
+            'Shared Gemini call budget exceeded',
+            HttpStatus.TOO_MANY_REQUESTS,
+            undefined,
+            budgetResult.retryAfterSec,
+          );
         }
-        throw new DomainException(
-          'LLM_QUOTA_EXCEEDED',
-          'Shared Gemini call budget exceeded',
-          HttpStatus.TOO_MANY_REQUESTS,
-          undefined,
-          budgetResult.retryAfterSec,
-        );
       }
 
       const prompt = buildFillGapsPrompt({ ...state, gapReport });

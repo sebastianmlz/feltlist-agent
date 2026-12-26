@@ -23,6 +23,7 @@ import {
   type FetchLike,
 } from './deezer.types';
 import * as catalog from './index';
+import { parseRetryAfterMs } from './retry-after';
 
 function createConfig(httpTimeoutMs = 2500, catalogConcurrency?: number): AppConfigService {
   return new AppConfigService(
@@ -908,18 +909,14 @@ describe('DeezerClient', () => {
       maxMs: 60_000,
     };
 
-    it('CA-4: parses non-negative integer seconds and clamps to [minMs, maxMs]', async () => {
-      const { parseRetryAfterMs } = await import('./retry-after');
-
+    it('CA-4: parses non-negative integer seconds and clamps to [minMs, maxMs]', () => {
       expect(parseRetryAfterMs('12', baseOptions)).toBe(12_000);
       expect(parseRetryAfterMs('  7  ', baseOptions)).toBe(7_000);
       expect(parseRetryAfterMs('0', baseOptions)).toBe(1_000);
       expect(parseRetryAfterMs('999999', baseOptions)).toBe(60_000);
     });
 
-    it('CA-4: parses valid future HTTP-date and clamps to [minMs, maxMs]', async () => {
-      const { parseRetryAfterMs } = await import('./retry-after');
-
+    it('CA-4: parses valid future HTTP-date and clamps to [minMs, maxMs]', () => {
       const eightSecLater = new Date(baseOptions.now + 8_000).toUTCString();
       expect(parseRetryAfterMs(eightSecLater, baseOptions)).toBe(8_000);
 
@@ -934,9 +931,7 @@ describe('DeezerClient', () => {
       expect(parseRetryAfterMs(halfSecondLater, halfSecondOptions)).toBe(1_000);
     });
 
-    it('CA-4: returns fallbackMs for missing, empty, negative, malformed, or past headers', async () => {
-      const { parseRetryAfterMs } = await import('./retry-after');
-
+    it('CA-4: returns fallbackMs for missing, empty, negative, malformed, or past headers', () => {
       const invalidValues: Array<string | null | undefined> = [
         null,
         undefined,
@@ -1159,6 +1154,44 @@ describe('DeezerClient', () => {
         expect(customMaxSetup.client.getCooldownRemainingMs()).toBe(7_000);
       } finally {
         await customMaxSetup.close();
+      }
+    });
+
+    it('CA-4: clamps defaultCooldownMs into [minCooldownMs, maxCooldownMs]', async () => {
+      const belowMinFetch = vi.fn<FetchLike>().mockResolvedValueOnce(createRateLimitedResponse());
+      const belowMinSetup = await createClientWithClock({
+        fetchFn: belowMinFetch,
+        rateLimitOptions: {
+          defaultCooldownMs: 500,
+          minCooldownMs: 2_000,
+          maxCooldownMs: 7_000,
+        },
+      });
+      try {
+        await captureRejectedError(
+          belowMinSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(belowMinSetup.client.getCooldownRemainingMs()).toBe(2_000);
+      } finally {
+        await belowMinSetup.close();
+      }
+
+      const aboveMaxFetch = vi.fn<FetchLike>().mockResolvedValueOnce(createRateLimitedResponse());
+      const aboveMaxSetup = await createClientWithClock({
+        fetchFn: aboveMaxFetch,
+        rateLimitOptions: {
+          defaultCooldownMs: 15_000,
+          minCooldownMs: 2_000,
+          maxCooldownMs: 7_000,
+        },
+      });
+      try {
+        await captureRejectedError(
+          aboveMaxSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(aboveMaxSetup.client.getCooldownRemainingMs()).toBe(7_000);
+      } finally {
+        await aboveMaxSetup.close();
       }
     });
 

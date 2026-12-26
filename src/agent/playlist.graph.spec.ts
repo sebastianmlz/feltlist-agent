@@ -21,7 +21,8 @@ import {
   type AssembleResponseNodeOptions,
   type InsufficientTracksDetails,
 } from './nodes/assemble-response.node';
-import { FILL_GAPS_NODE_NAME, type FillGapsNodeOptions } from './nodes/fill-gaps.node';
+import { FILL_GAPS_NODE_NAME, createFillGapsNode, type FillGapsNodeOptions } from './nodes/fill-gaps.node';
+import { createPlanAndProposeNode } from './nodes/plan-and-propose.node';
 import { FILL_GAPS_SCHEMA_NAME } from './prompts/fill-gaps.prompt';
 import {
   AgentSchemaError,
@@ -3939,6 +3940,100 @@ describe('playlist.graph', () => {
       expect(state.retryOutcome).toBe('skipped_budget');
       // Only plan_and_propose consumed a slot; fill_gaps exited on deadline guard first.
       expect(geminiBudget.tryConsume).toHaveBeenCalledTimes(1);
+    });
+
+    it('CA-2: does not consume Gemini budget when signal is already aborted in plan_and_propose or fill_gaps', async () => {
+      const planBudget = createBudget(1, 60_000, () => FIXED_NOW_MS);
+      const planTryConsumeSpy = vi.spyOn(planBudget, 'tryConsume');
+      const planLlm = createFakeLlm(() => Promise.reject(new Error('LLM must not be called')));
+      const planNode = createPlanAndProposeNode(planLlm.provider, {
+        geminiBudget: planBudget,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const baseState: PlaylistGraphStateType = {
+        prompt: 'calm evening playlist',
+        title: 'Seed Title',
+        moodSummary: 'Seed Mood',
+        constraints: {
+          targetTrackCount: 2,
+          allowExplicit: true,
+          popularityBalance: 'balanced',
+          moodTags: ['chill'],
+        },
+        pendingProposals: [],
+        proposedTracks: [],
+        resolvedTracks: [],
+        unresolvedProposals: [],
+        attribution: {
+          providers: [],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+        validatedTracks: [],
+        rejectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 2,
+          missingDurationSec: 0,
+        },
+        retryCount: 0,
+        retryOutcome: 'not_needed',
+        metrics: {
+          llmCalls: 0,
+          fallbackUsedCount: 0,
+          startedAtMs: FIXED_NOW_MS,
+        },
+        finalPlaylist: null,
+      };
+
+      const planAbortController = new AbortController();
+      planAbortController.abort();
+      const planError = await captureRejection(
+        planNode(baseState, { signal: planAbortController.signal }),
+      );
+
+      expect(planError).toBeInstanceOf(Error);
+      expect((planError as Error).name).toBe('AbortError');
+      expect(planTryConsumeSpy).not.toHaveBeenCalled();
+      expect(planBudget.checkAvailability()).toEqual({ available: true });
+      expect(planLlm.generateStructured).not.toHaveBeenCalled();
+
+      const fillBudget = createBudget(1, 60_000, () => FIXED_NOW_MS);
+      const fillTryConsumeSpy = vi.spyOn(fillBudget, 'tryConsume');
+      const fillLlm = createFakeLlm(() => Promise.reject(new Error('LLM must not be called')));
+      const fillNode = createFillGapsNode(fillLlm.provider, {
+        geminiBudget: fillBudget,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const fillAbortController = new AbortController();
+      fillAbortController.abort();
+      const fillErrorWithTracks = await captureRejection(
+        fillNode(
+          {
+            ...baseState,
+            validatedTracks: [createTrack({ isrc: 'ABORT000001', deezerTrackId: '940' })],
+            gapReport: { satisfied: false, missingTracks: 1, missingDurationSec: 0 },
+          },
+          { signal: fillAbortController.signal },
+        ),
+      );
+
+      expect(fillErrorWithTracks).toBeInstanceOf(Error);
+      expect((fillErrorWithTracks as Error).name).toBe('AbortError');
+      expect(fillTryConsumeSpy).not.toHaveBeenCalled();
+      expect(fillBudget.checkAvailability()).toEqual({ available: true });
+      expect(fillLlm.generateStructured).not.toHaveBeenCalled();
+
+      const fillErrorEmpty = await captureRejection(
+        fillNode(baseState, { signal: fillAbortController.signal }),
+      );
+
+      expect(fillErrorEmpty).toBeInstanceOf(Error);
+      expect((fillErrorEmpty as Error).name).toBe('AbortError');
+      expect(fillTryConsumeSpy).not.toHaveBeenCalled();
+      expect(fillBudget.checkAvailability()).toEqual({ available: true });
+      expect(fillLlm.generateStructured).not.toHaveBeenCalled();
     });
   });
 });

@@ -25,6 +25,7 @@ import {
 } from '@/catalog';
 import { DomainException, REQUEST_ID_HEADER } from '@/common';
 import { APP_ENV_TOKEN, AppConfigService, parseEnv } from '@/config';
+import { GenerationLimiterService } from '@/playlists';
 import {
   assertMatchesOpenApiResponse,
   loadExportedOpenApiDocument,
@@ -355,9 +356,15 @@ describe('Concurrency & Provider Rate Limits (e2e)', () => {
       });
 
       // Free slot 2 via client disconnect/abort
+      const generationLimiter = app.get(GenerationLimiterService);
       client2Req.destroy();
       await waitForAbort(req2Signal!);
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await vi.waitFor(
+        () => {
+          expect(generationLimiter.inFlight).toBe(0);
+        },
+        { timeout: 3_000, interval: 5 },
+      );
 
       // Subsequent request is admitted cleanly once permits are released
       const req4Res = await request(app.getHttpServer())

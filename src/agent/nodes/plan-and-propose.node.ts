@@ -82,6 +82,8 @@ export function createPlanAndProposeNode(
         );
       }
 
+      config?.signal?.throwIfAborted();
+
       const budgetResult = geminiBudget?.tryConsume();
       if (budgetResult && !budgetResult.allowed) {
         metrics?.recordDegradation({
