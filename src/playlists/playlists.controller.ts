@@ -206,13 +206,13 @@ export class PlaylistsController {
   @ApiTooManyRequestsResponse({
     type: ErrorEnvelopeDto,
     description:
-      'Rate limit exceeded (RATE_LIMITED per-IP throttling with Retry-After header) or upstream LLM quota exceeded (LLM_QUOTA_EXCEEDED without Retry-After)',
+      'Rate limit exceeded (RATE_LIMITED per-IP throttling with Retry-After header) or LLM quota exceeded (LLM_QUOTA_EXCEEDED: includes Retry-After when triggered by the shared per-process Gemini budget; omitted when triggered by upstream Gemini quota)',
     headers: {
       ...RESPONSE_REQUEST_ID_HEADER,
       'Retry-After': {
         required: false,
         description:
-          'Seconds until the client may retry. Present on per-IP RATE_LIMITED responses; omitted on upstream LLM_QUOTA_EXCEEDED responses.',
+          'Seconds until the client may retry. Present on per-IP RATE_LIMITED and shared-budget LLM_QUOTA_EXCEEDED responses; omitted on upstream Gemini LLM_QUOTA_EXCEEDED responses.',
         schema: { type: 'string', example: '60' },
       },
     },
@@ -223,6 +223,16 @@ export class PlaylistsController {
           error: {
             code: 'RATE_LIMITED',
             message: 'Too many requests, please try again later',
+            requestId: EXAMPLE_REQUEST_ID,
+          },
+        },
+      },
+      sharedGeminiBudgetExceeded: {
+        summary: 'Shared per-process Gemini call budget exceeded (includes Retry-After header)',
+        value: {
+          error: {
+            code: 'LLM_QUOTA_EXCEEDED',
+            message: 'Shared Gemini call budget exceeded',
             requestId: EXAMPLE_REQUEST_ID,
           },
         },
@@ -258,7 +268,7 @@ export class PlaylistsController {
   })
   @ApiServiceUnavailableResponse({
     type: ErrorEnvelopeDto,
-    description: 'LLM or catalog unavailable',
+    description: 'LLM, catalog, or process concurrency capacity unavailable',
     headers: RESPONSE_REQUEST_ID_HEADER,
     examples: {
       llmUnavailable: {
@@ -267,6 +277,16 @@ export class PlaylistsController {
           error: {
             code: 'LLM_UNAVAILABLE',
             message: 'LLM provider unavailable',
+            requestId: EXAMPLE_REQUEST_ID,
+          },
+        },
+      },
+      capacityExceeded: {
+        summary: 'Concurrent playlist generation capacity exceeded',
+        value: {
+          error: {
+            code: 'CAPACITY_EXCEEDED',
+            message: 'Too many concurrent playlist generations in progress',
             requestId: EXAMPLE_REQUEST_ID,
           },
         },

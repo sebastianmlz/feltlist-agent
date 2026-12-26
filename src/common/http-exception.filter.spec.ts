@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfigService } from '@/config';
-import { DomainException } from './errors';
+import { DomainException, ERROR_CODES } from './errors';
 import { HttpExceptionFilter } from './http-exception.filter';
 import { REQUEST_ID_HEADER } from './request-id.middleware';
 
@@ -98,6 +98,33 @@ describe('HttpExceptionFilter', () => {
         code: 'LLM_QUOTA_EXCEEDED',
         message: 'Shared Gemini call budget exceeded',
         requestId: 'req-retry-after',
+      },
+    });
+  });
+
+  it('CA-3: includes CAPACITY_EXCEEDED in ERROR_CODES and maps DomainException 503 to ErrorEnvelope without Retry-After', () => {
+    expect(ERROR_CODES).toContain('CAPACITY_EXCEEDED');
+
+    const filter = createFilter();
+    const { host, setHeader, status, json } = createMockHost('req-capacity');
+
+    filter.catch(
+      new DomainException(
+        'CAPACITY_EXCEEDED',
+        'Too many concurrent playlist generations in progress',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      ),
+      host,
+    );
+
+    expect(setHeader).toHaveBeenCalledWith(REQUEST_ID_HEADER, 'req-capacity');
+    expect(setHeader).not.toHaveBeenCalledWith('Retry-After', expect.anything());
+    expect(status).toHaveBeenCalledWith(503);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'CAPACITY_EXCEEDED',
+        message: 'Too many concurrent playlist generations in progress',
+        requestId: 'req-capacity',
       },
     });
   });

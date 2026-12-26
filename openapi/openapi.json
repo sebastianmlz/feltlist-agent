@@ -280,7 +280,7 @@
             }
           },
           "429": {
-            "description": "Rate limit exceeded (RATE_LIMITED per-IP throttling with Retry-After header) or upstream LLM quota exceeded (LLM_QUOTA_EXCEEDED without Retry-After)",
+            "description": "Rate limit exceeded (RATE_LIMITED per-IP throttling with Retry-After header) or LLM quota exceeded (LLM_QUOTA_EXCEEDED: includes Retry-After when triggered by the shared per-process Gemini budget; omitted when triggered by upstream Gemini quota)",
             "headers": {
               "X-Request-Id": {
                 "description": "Correlation ID echoed from the request or generated as a UUID",
@@ -291,7 +291,7 @@
               },
               "Retry-After": {
                 "required": false,
-                "description": "Seconds until the client may retry. Present on per-IP RATE_LIMITED responses; omitted on upstream LLM_QUOTA_EXCEEDED responses.",
+                "description": "Seconds until the client may retry. Present on per-IP RATE_LIMITED and shared-budget LLM_QUOTA_EXCEEDED responses; omitted on upstream Gemini LLM_QUOTA_EXCEEDED responses.",
                 "schema": {
                   "type": "string",
                   "example": "60"
@@ -310,6 +310,16 @@
                       "error": {
                         "code": "RATE_LIMITED",
                         "message": "Too many requests, please try again later",
+                        "requestId": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
+                      }
+                    }
+                  },
+                  "sharedGeminiBudgetExceeded": {
+                    "summary": "Shared per-process Gemini call budget exceeded (includes Retry-After header)",
+                    "value": {
+                      "error": {
+                        "code": "LLM_QUOTA_EXCEEDED",
+                        "message": "Shared Gemini call budget exceeded",
                         "requestId": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
                       }
                     }
@@ -360,7 +370,7 @@
             }
           },
           "503": {
-            "description": "LLM or catalog unavailable",
+            "description": "LLM, catalog, or process concurrency capacity unavailable",
             "headers": {
               "X-Request-Id": {
                 "description": "Correlation ID echoed from the request or generated as a UUID",
@@ -382,6 +392,16 @@
                       "error": {
                         "code": "LLM_UNAVAILABLE",
                         "message": "LLM provider unavailable",
+                        "requestId": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
+                      }
+                    }
+                  },
+                  "capacityExceeded": {
+                    "summary": "Concurrent playlist generation capacity exceeded",
+                    "value": {
+                      "error": {
+                        "code": "CAPACITY_EXCEEDED",
+                        "message": "Too many concurrent playlist generations in progress",
                         "requestId": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
                       }
                     }
@@ -835,6 +855,7 @@
               "LLM_QUOTA_EXCEEDED",
               "LLM_UNAVAILABLE",
               "CATALOG_UNAVAILABLE",
+              "CAPACITY_EXCEEDED",
               "INSUFFICIENT_TRACKS",
               "RATE_LIMITED",
               "REQUEST_TIMEOUT",

@@ -2,11 +2,18 @@ import 'reflect-metadata';
 import { HttpStatus } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PlaylistGraphRunner, type AssembledPlaylist, type PlaylistGraphStateType } from '@/agent';
+import {
+  GEMINI_BUDGET_NOW_TOKEN,
+  GeminiBudgetService,
+  PlaylistGraphRunner,
+  type AssembledPlaylist,
+  type PlaylistGraphStateType,
+} from '@/agent';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { DomainException } from '@/common';
 import { AppConfigService, parseEnv } from '@/config';
 import type { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
+import { GenerationLimiterService } from './generation-limiter.service';
 import { PlaylistsService } from './playlists.service';
 
 const TEST_REQUEST_TIMEOUT_MS = 1_500;
@@ -115,16 +122,28 @@ function createGraphState(
 describe('PlaylistsService', () => {
   const runMock = vi.fn<PlaylistGraphRunner['run']>();
   let service: PlaylistsService;
+  let generationLimiter: GenerationLimiterService;
+  let budgetNowMs = 1_700_000_000_000;
 
-  beforeEach(async () => {
-    runMock.mockReset();
-
+  async function createService(envOverrides: Record<string, string | undefined> = {}) {
     const config = new AppConfigService(
-      parseEnv({ REQUEST_TIMEOUT_MS: String(TEST_REQUEST_TIMEOUT_MS) }),
+      parseEnv({
+        REQUEST_TIMEOUT_MS: String(TEST_REQUEST_TIMEOUT_MS),
+        MAX_CONCURRENT_GENERATIONS: '2',
+        GEMINI_BUDGET_WINDOW_MS: '60000',
+        GEMINI_BUDGET_MAX_CALLS: '5',
+        ...envOverrides,
+      }),
     );
     const moduleRef = await Test.createTestingModule({
       providers: [
         PlaylistsService,
+        GenerationLimiterService,
+        GeminiBudgetService,
+        {
+          provide: GEMINI_BUDGET_NOW_TOKEN,
+          useValue: () => budgetNowMs,
+        },
         {
           provide: PlaylistGraphRunner,
           useValue: { run: runMock },
@@ -136,7 +155,20 @@ describe('PlaylistsService', () => {
       ],
     }).compile();
 
-    service = moduleRef.get(PlaylistsService);
+    return {
+      service: moduleRef.get(PlaylistsService),
+      generationLimiter: moduleRef.get(GenerationLimiterService),
+      geminiBudget: moduleRef.get(GeminiBudgetService),
+    };
+  }
+
+  beforeEach(async () => {
+    runMock.mockReset();
+    budgetNowMs = 1_700_000_000_000;
+
+    const created = await createService();
+    service = created.service;
+    generationLimiter = created.generationLimiter;
   });
 
   afterEach(() => {
@@ -420,6 +452,186 @@ describe('PlaylistsService', () => {
 
       rejectLate?.(new Error('late timeout abort'));
       await Promise.resolve();
+    });
+  });
+
+  describe('concurrency admission & Gemini budget pre-check (CA-1, CA-2)', () => {
+    it('CA-1: rejects excess concurrent generations early with 503 CAPACITY_EXCEEDED without calling graphRunner and admits again after completion', async () => {
+      const playlist = createAssembledPlaylist();
+      const resolvers: Array<() => void> = [];
+
+      runMock.mockImplementation((prompt) => {
+        return new Promise((resolve) => {
+          resolvers.push(() => resolve(createGraphState(prompt, playlist)));
+        });
+      });
+
+      const first = service.generate({ prompt: 'concurrent prompt 1' });
+      const second = service.generate({ prompt: 'concurrent prompt 2' });
+
+      expect(generationLimiter.inFlight).toBe(2);
+      expect(runMock).toHaveBeenCalledTimes(2);
+
+      const thirdError: unknown = await service
+        .generate({ prompt: 'concurrent prompt 3' })
+        .catch((err: unknown) => err);
+
+      expect(thirdError).toBeInstanceOf(DomainException);
+      const domainError = thirdError as DomainException;
+      expect(domainError.code).toBe('CAPACITY_EXCEEDED');
+      expect(domainError.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+      expect(runMock).toHaveBeenCalledTimes(2);
+      expect(generationLimiter.inFlight).toBe(2);
+
+      resolvers[0]?.();
+      await first;
+      expect(generationLimiter.inFlight).toBe(1);
+
+      const fourth = service.generate({ prompt: 'concurrent prompt 4' });
+      expect(generationLimiter.inFlight).toBe(2);
+      expect(runMock).toHaveBeenCalledTimes(3);
+
+      resolvers[1]?.();
+      resolvers[2]?.();
+      await Promise.all([second, fourth]);
+      expect(generationLimiter.inFlight).toBe(0);
+    });
+
+    it('CA-1: releases concurrency permit after DomainException and unexpected errors', async () => {
+      const playlist = createAssembledPlaylist();
+      const domainErr = new DomainException(
+        'LLM_UNAVAILABLE',
+        'LLM down',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+
+      runMock.mockRejectedValueOnce(domainErr);
+      await expect(service.generate({ prompt: 'fails with domain error' })).rejects.toBe(domainErr);
+      expect(generationLimiter.inFlight).toBe(0);
+
+      const unexpectedErr = new Error('Unexpected boom');
+      runMock.mockRejectedValueOnce(unexpectedErr);
+      await expect(service.generate({ prompt: 'fails with unexpected error' })).rejects.toBe(
+        unexpectedErr,
+      );
+      expect(generationLimiter.inFlight).toBe(0);
+
+      runMock.mockResolvedValueOnce(createGraphState('recovers cleanly', playlist));
+      await expect(service.generate({ prompt: 'recovers cleanly' })).resolves.toBe(playlist);
+      expect(generationLimiter.inFlight).toBe(0);
+    });
+
+    it('CA-1: releases concurrency permit after 504 REQUEST_TIMEOUT and admits the next generation', async () => {
+      vi.useFakeTimers();
+      const playlist = createAssembledPlaylist();
+      let rejectLate: ((reason?: unknown) => void) | undefined;
+
+      runMock.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectLate = reject;
+          }),
+      );
+
+      const timedOutPromise = service
+        .generate({ prompt: 'times out while holding permit' })
+        .catch((err: unknown) => err);
+
+      expect(generationLimiter.inFlight).toBe(1);
+      await vi.advanceTimersByTimeAsync(TEST_REQUEST_TIMEOUT_MS);
+      const caught = await timedOutPromise;
+
+      expect(caught).toBeInstanceOf(DomainException);
+      expect((caught as DomainException).code).toBe('REQUEST_TIMEOUT');
+      expect(generationLimiter.inFlight).toBe(0);
+
+      rejectLate?.(new Error('late timeout rejection'));
+      await Promise.resolve();
+
+      runMock.mockResolvedValueOnce(createGraphState('admitted after timeout', playlist));
+      await expect(service.generate({ prompt: 'admitted after timeout' })).resolves.toBe(playlist);
+      expect(generationLimiter.inFlight).toBe(0);
+    });
+
+    it('CA-1: releases concurrency permit on in-flight AbortError and does not acquire permit when signal is already aborted', async () => {
+      const playlist = createAssembledPlaylist();
+      const alreadyAborted = new AbortController();
+      alreadyAborted.abort();
+
+      const preAbortedErr: unknown = await service
+        .generate({ prompt: 'already aborted' }, { signal: alreadyAborted.signal })
+        .catch((err: unknown) => err);
+      expect(preAbortedErr).toMatchObject({ name: 'AbortError' });
+      expect(generationLimiter.inFlight).toBe(0);
+
+      const external = new AbortController();
+      let rejectLate: ((reason?: unknown) => void) | undefined;
+      runMock.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectLate = reject;
+          }),
+      );
+
+      const abortedPromise = service
+        .generate({ prompt: 'aborted in flight' }, { signal: external.signal })
+        .catch((err: unknown) => err);
+
+      expect(generationLimiter.inFlight).toBe(1);
+      external.abort();
+      const caught = await abortedPromise;
+
+      expect(caught).toMatchObject({ name: 'AbortError' });
+      expect(generationLimiter.inFlight).toBe(0);
+
+      rejectLate?.(new Error('late abort rejection'));
+      await Promise.resolve();
+
+      runMock.mockResolvedValueOnce(createGraphState('admitted after abort', playlist));
+      await expect(service.generate({ prompt: 'admitted after abort' })).resolves.toBe(playlist);
+      expect(generationLimiter.inFlight).toBe(0);
+    });
+
+    it('CA-2: rejects early with 429 LLM_QUOTA_EXCEEDED and retryAfterSec when Gemini budget is exhausted, releases concurrency permit, and recovers when window expires', async () => {
+      vi.useFakeTimers();
+      const created = await createService({
+        MAX_CONCURRENT_GENERATIONS: '1',
+        GEMINI_BUDGET_WINDOW_MS: '60000',
+        GEMINI_BUDGET_MAX_CALLS: '2',
+      });
+      const localService = created.service;
+      const localLimiter = created.generationLimiter;
+      const localBudget = created.geminiBudget;
+
+      // Exhaust the shared Gemini budget before calling PlaylistsService.generate()
+      expect(localBudget.tryConsume()).toEqual({ allowed: true });
+      budgetNowMs += 10_000;
+      expect(localBudget.tryConsume()).toEqual({ allowed: true });
+      budgetNowMs += 5_000; // 15s since oldest -> 45s remaining
+
+      const caught: unknown = await localService
+        .generate({ prompt: 'should fail before graphRunner' })
+        .catch((err: unknown) => err);
+
+      expect(caught).toBeInstanceOf(DomainException);
+      const domainError = caught as DomainException;
+      expect(domainError.code).toBe('LLM_QUOTA_EXCEEDED');
+      expect(domainError.getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      expect(domainError.retryAfterSec).toBe(45);
+      expect(runMock).not.toHaveBeenCalled();
+      expect(localLimiter.inFlight).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Advance past window expiration -> request is admitted again
+      budgetNowMs += 45_001;
+      const playlist = createAssembledPlaylist();
+      runMock.mockResolvedValueOnce(createGraphState('recovered after budget window', playlist));
+
+      await expect(
+        localService.generate({ prompt: 'recovered after budget window' }),
+      ).resolves.toBe(playlist);
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect(localLimiter.inFlight).toBe(0);
     });
   });
 });
