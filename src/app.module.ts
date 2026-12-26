@@ -1,6 +1,7 @@
 import { type MiddlewareConsumer, Module, type NestModule, ValidationPipe } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import type { Request } from 'express';
 import { AgentModule } from './agent';
 import { AppController } from './app.controller';
 import { CatalogModule } from './catalog';
@@ -15,6 +16,7 @@ import { PlaylistsModule } from './playlists';
     ThrottlerModule.forRootAsync({
       inject: [AppConfigService],
       useFactory: (config: AppConfigService) => ({
+        skipIf: (context) => context.switchToHttp().getRequest<Request>().method === 'OPTIONS',
         throttlers: [
           {
             name: 'default',

@@ -20,10 +20,13 @@ function createFakeApp(instance: Record<string, unknown>) {
   return { app, enableCors, getHttpAdapter, getInstance };
 }
 
-function createFakeConfig(overrides: Partial<Pick<AppConfigService, 'isProduction' | 'corsOrigins'>> = {}) {
+function createFakeConfig(
+  overrides: Partial<Pick<AppConfigService, 'isProduction' | 'corsOrigins' | 'trustProxyHops'>> = {},
+) {
   return {
     isProduction: false,
     corsOrigins: ['https://feltlist.app', 'https://preview.feltlist.app'],
+    trustProxyHops: 0,
     ...overrides,
   } as AppConfigService;
 }
@@ -65,10 +68,10 @@ describe('configureApp', () => {
     ]);
   });
 
-  it('CA-3: configures Express trust proxy to 1 when isProduction is true', () => {
+  it('CA-3: configures Express trust proxy to 1 when trustProxyHops is 1', () => {
     const set = vi.fn();
     const { app, enableCors } = createFakeApp({ set });
-    const config = createFakeConfig({ isProduction: true });
+    const config = createFakeConfig({ isProduction: false, trustProxyHops: 1 });
 
     configureApp(app, config);
 
@@ -77,10 +80,33 @@ describe('configureApp', () => {
     expect(enableCors).toHaveBeenCalledTimes(1);
   });
 
-  it('CA-3: does not configure trust proxy when isProduction is false', () => {
+  it('CA-3: configures Express trust proxy to 2 when trustProxyHops is 2', () => {
     const set = vi.fn();
     const { app, enableCors } = createFakeApp({ set });
-    const config = createFakeConfig({ isProduction: false });
+    const config = createFakeConfig({ isProduction: true, trustProxyHops: 2 });
+
+    configureApp(app, config);
+
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledWith('trust proxy', 2);
+    expect(enableCors).toHaveBeenCalledTimes(1);
+  });
+
+  it('CA-3: does not configure trust proxy when trustProxyHops is 0 even in production', () => {
+    const set = vi.fn();
+    const { app, enableCors } = createFakeApp({ set });
+    const config = createFakeConfig({ isProduction: true, trustProxyHops: 0 });
+
+    configureApp(app, config);
+
+    expect(set).not.toHaveBeenCalled();
+    expect(enableCors).toHaveBeenCalledTimes(1);
+  });
+
+  it('CA-3: does not configure trust proxy when trustProxyHops is 0 in non-production', () => {
+    const set = vi.fn();
+    const { app, enableCors } = createFakeApp({ set });
+    const config = createFakeConfig({ isProduction: false, trustProxyHops: 0 });
 
     configureApp(app, config);
 
@@ -90,7 +116,7 @@ describe('configureApp', () => {
 
   it('CA-3: still enables CORS when the underlying HTTP instance does not expose set()', () => {
     const { app, enableCors } = createFakeApp({});
-    const config = createFakeConfig({ isProduction: true });
+    const config = createFakeConfig({ isProduction: true, trustProxyHops: 1 });
 
     expect(() => configureApp(app, config)).not.toThrow();
     expect(enableCors).toHaveBeenCalledTimes(1);

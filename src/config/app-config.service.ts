@@ -74,4 +74,8 @@ export class AppConfigService implements OnModuleInit {
   get rateLimitMax(): number {
     return this.env.RATE_LIMIT_MAX;
   }
+
+  get trustProxyHops(): number {
+    return this.env.TRUST_PROXY_HOPS;
+  }
 }

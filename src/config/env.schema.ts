@@ -57,6 +57,10 @@ const envSchema = z
     CATALOG_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(5),
     RATE_LIMIT_TTL_MS: z.coerce.number().int().min(1000).default(60000),
     RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
+    TRUST_PROXY_HOPS: z.preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      z.coerce.number().int().min(0).max(10).optional(),
+    ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && env.GEMINI_API_KEY.length === 0) {
@@ -80,7 +84,11 @@ const envSchema = z
         message: 'LANGSMITH_TRACING must be disabled when NODE_ENV is production',
       });
     }
-  });
+  })
+  .transform((env) => ({
+    ...env,
+    TRUST_PROXY_HOPS: env.TRUST_PROXY_HOPS ?? (env.NODE_ENV === 'production' ? 1 : 0),
+  }));
 
 export type AppEnv = z.infer<typeof envSchema>;
 

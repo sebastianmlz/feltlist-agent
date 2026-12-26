@@ -1,4 +1,4 @@
-import type { INestApplication } from '@nestjs/common';
+import { All, Controller, HttpCode, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
@@ -369,5 +369,202 @@ describe('Security - IP isolation in production (e2e)', () => {
       .get('/')
       .set('X-Forwarded-For', '203.0.113.20')
       .expect(200);
+  });
+});
+
+@Controller('__test__/throttle-probe')
+class ThrottleProbeController {
+  @All()
+  @HttpCode(200)
+  handle(): { ok: true } {
+    return { ok: true };
+  }
+}
+
+describe('Security - OPTIONS throttling exemption (e2e)', () => {
+  const runMock = vi.fn<PlaylistGraphRunner['run']>();
+
+  afterEach(() => {
+    runMock.mockReset();
+  });
+
+  it('CA-1: skips OPTIONS requests in ThrottlerGuard without consuming handler quota or returning 429', async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+      controllers: [ThrottleProbeController],
+    })
+      .overrideProvider(APP_ENV_TOKEN)
+      .useValue(
+        parseEnv({
+          ...process.env,
+          RATE_LIMIT_MAX: '2',
+          RATE_LIMIT_TTL_MS: '60000',
+        }),
+      )
+      .overrideProvider(PlaylistGraphRunner)
+      .useValue({ run: runMock })
+      .compile();
+
+    const app: INestApplication<App> = moduleRef.createNestApplication();
+    await app.init();
+
+    try {
+      await request(app.getHttpServer()).options('/__test__/throttle-probe').expect(200);
+      await request(app.getHttpServer()).options('/__test__/throttle-probe').expect(200);
+      await request(app.getHttpServer()).options('/__test__/throttle-probe').expect(200);
+
+      await request(app.getHttpServer()).get('/__test__/throttle-probe').expect(200);
+      await request(app.getHttpServer()).get('/__test__/throttle-probe').expect(200);
+      const limitedGet = await request(app.getHttpServer())
+        .get('/__test__/throttle-probe')
+        .expect(429);
+      expect(limitedGet.body).toMatchObject({
+        error: {
+          code: 'RATE_LIMITED',
+        },
+      });
+
+      await request(app.getHttpServer()).options('/__test__/throttle-probe').expect(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('CA-2: allows CORS preflight OPTIONS /playlists/generate with 204 before and after exhausting quota', async () => {
+    const playlist = createAssembledPlaylist();
+    runMock.mockResolvedValue(createGraphState('chill lofi beats', playlist));
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(APP_ENV_TOKEN)
+      .useValue(
+        parseEnv({
+          ...process.env,
+          CORS_ORIGINS: 'https://feltlist.app',
+          RATE_LIMIT_MAX: '2',
+          RATE_LIMIT_TTL_MS: '60000',
+        }),
+      )
+      .overrideProvider(PlaylistGraphRunner)
+      .useValue({ run: runMock })
+      .compile();
+
+    const app: INestApplication<App> = moduleRef.createNestApplication();
+    configureApp(app, app.get(AppConfigService));
+    await app.init();
+
+    try {
+      const preflightBefore = await request(app.getHttpServer())
+        .options('/playlists/generate')
+        .set('Origin', 'https://feltlist.app')
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', `Content-Type, ${REQUEST_ID_HEADER}`)
+        .expect(204);
+      expect(preflightBefore.headers['access-control-allow-origin']).toBe('https://feltlist.app');
+
+      await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set('Origin', 'https://feltlist.app')
+        .send({ prompt: 'chill lofi beats' })
+        .expect(200);
+      await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set('Origin', 'https://feltlist.app')
+        .send({ prompt: 'chill lofi beats' })
+        .expect(200);
+      await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set('Origin', 'https://feltlist.app')
+        .send({ prompt: 'chill lofi beats' })
+        .expect(429);
+
+      const preflightAfter = await request(app.getHttpServer())
+        .options('/playlists/generate')
+        .set('Origin', 'https://feltlist.app')
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', `Content-Type, ${REQUEST_ID_HEADER}`)
+        .expect(204);
+      expect(preflightAfter.headers['access-control-allow-origin']).toBe('https://feltlist.app');
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('Security - TRUST_PROXY_HOPS=2 (e2e)', () => {
+  const runMock = vi.fn<PlaylistGraphRunner['run']>();
+  let app: INestApplication<App>;
+
+  beforeEach(async () => {
+    runMock.mockReset();
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(APP_ENV_TOKEN)
+      .useValue(
+        parseEnv({
+          ...process.env,
+          NODE_ENV: 'production',
+          GEMINI_API_KEY: 'test-key',
+          LANGSMITH_TRACING: 'false',
+          CORS_ORIGINS: 'https://feltlist.app',
+          RATE_LIMIT_MAX: '2',
+          RATE_LIMIT_TTL_MS: '60000',
+          TRUST_PROXY_HOPS: '2',
+        }),
+      )
+      .overrideProvider(PlaylistGraphRunner)
+      .useValue({ run: runMock })
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    configureApp(app, app.get(AppConfigService));
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('CA-3: respects the 2nd hop from the right of X-Forwarded-For and ignores spoofed leftmost IPs', async () => {
+    await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '192.0.2.1, 203.0.113.10, 198.51.100.1')
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '192.0.2.2, 203.0.113.10, 198.51.100.1')
+      .expect(200);
+
+    const limitedClientA = await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '192.0.2.3, 203.0.113.10, 198.51.100.1')
+      .expect(429);
+    expect(limitedClientA.body).toMatchObject({
+      error: {
+        code: 'RATE_LIMITED',
+      },
+    });
+
+    await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '192.0.2.1, 203.0.113.20, 198.51.100.1')
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '192.0.2.9, 203.0.113.20, 198.51.100.1')
+      .expect(200);
+
+    const limitedClientB = await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '192.0.2.10, 203.0.113.20, 198.51.100.1')
+      .expect(429);
+    expect(limitedClientB.body).toMatchObject({
+      error: {
+        code: 'RATE_LIMITED',
+      },
+    });
   });
 });
