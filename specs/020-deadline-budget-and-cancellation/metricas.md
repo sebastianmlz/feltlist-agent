@@ -6,7 +6,7 @@
 | --- | --- | --- | :-: | --- | --- |
 | T1 | #98 | Codex `gpt-6.3-astra` (medium) | 0 | Tester `gemini-4-neon` (medium) para lint | Aprobada en primer intento de código; Tester corrigió 3 errores de lint (`expect.any(AbortSignal)`) en `src/catalog/catalog.service.spec.ts`. |
 | T2 | #99 | Codex `gpt-6.3-astra` (medium) | 0 | Tester `gemini-4-neon` (medium) para aserción de tipo | Aprobada en primer intento de código; Tester escalado actualizó `expectTypeOf<ResolveCatalogNodeOptions>()` en `src/agent/nodes/resolve-catalog.integration.spec.ts:226`. |
-| T3 | #109 | | 0 | ninguno | |
+| T3 | #109 | Codex `gpt-6.3-astra` (medium) | 0 | ninguno | Aprobada en primer intento; 12 tests nuevos en rojo escritos por Tester (`gemini-helium` high), 888 unitarios y 44 E2E en verde. |
 | T4 | #98, #99, #109 | | 0 | ninguno | |
 
 ## Auditorías
@@ -23,3 +23,4 @@
 | T1 | `src/catalog/catalog.service.ts` omite búsquedas subsiguientes sin warn cuando `remainingMs` cae bajo `1000` ms en `completeTrack` (propuesta: loguear `Logger.warn` para paridad con el corte en vuelo). | no |
 | T1 | `createEnrichmentBudget` no chequea `signal.aborted` previo antes de `addEventListener` (propuesta: resolver `aborted` inmediatamente si `signal.aborted` es `true` como guarda defensiva). | no |
 | T2 | `src/agent/nodes/retry-budget.ts` usa aserción no nula `onAbort!` en `finally` (propuesta: inicializar `onAbort` en un helper de presupuesto como `createEnrichmentBudget` en `catalog.service.ts` para evitar el operador non-null). | no |
+| T3 | En `src/playlists/playlists.service.ts`, opcional evitar definite assignment en `onExternalAbort` y cubrir carrera de `DomainException` síncrono en abort. | no |

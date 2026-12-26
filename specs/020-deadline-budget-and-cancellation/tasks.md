@@ -21,7 +21,7 @@
     - **Tester:** actualiza las aserciones exactas `expectTypeOf<FillGapsNodeOptions>()` y `expectTypeOf<ResolveCatalogNodeOptions>()`; añade unitarios en `fill-gaps.node.spec.ts` (2100 ms restantes → `timeoutMs` acotado a `1100` ms y degradación con aborto local si Gemini cuelga; sin recorte si `validatedTracks` está vacío), en `resolve-catalog.node.spec.ts` (pase 2 con `validatedTracks.length > 0` acotado a `deadlineAtMs - retryReserveMs`, omisión si presupuesto `<= 0` y aborto local con degradación si catálogo cuelga; pase 1 sin recorte), y en `playlist.graph.spec.ts` (simulación separada de Gemini lento y catálogo lento en pase 2 verificando respuesta parcial de la primera selección, cancelación del trabajo pendiente y máximo 2 llamadas LLM).
     - **Implementador:** crea `src/agent/nodes/retry-budget.ts` (`RETRY_DEADLINE_RESERVE_MS = 1_000`, `resolveFiniteDeadline`, `computeRetryDeadline`, `runWithRetryBudget`, re-exportado en `src/agent/index.ts`), aplica el presupuesto acotado de reintento en `fill-gaps.node.ts` y `resolve-catalog.node.ts` cuando hay pistas válidas de pase 1, y reenvía `options.now` a `createResolveCatalogNode` en `src/agent/playlist.graph.ts`.
 
-- [ ] **T3 — (#109) Cancelación al desconectarse el cliente HTTP sin escrituras tardías ni fugas de listeners**
+- [x] **T3 — (#109) Cancelación al desconectarse el cliente HTTP sin escrituras tardías ni fugas de listeners**
   - `cubre:` CA-5, CA-6
   - `archivos:` `src/playlists/playlists.service.ts`, `src/playlists/playlists.controller.ts`, `src/common/http-exception.filter.ts`, `src/playlists/playlists.service.spec.ts`, `src/playlists/playlists.controller.spec.ts`, `src/common/http-exception.filter.spec.ts`
   - `complejidad:` media

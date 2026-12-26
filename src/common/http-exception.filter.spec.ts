@@ -15,7 +15,10 @@ import { DomainException } from './errors';
 import { HttpExceptionFilter } from './http-exception.filter';
 import { REQUEST_ID_HEADER } from './request-id.middleware';
 
-function createMockHost(requestId?: string) {
+function createMockHost(
+  requestId?: string,
+  resFlags: Partial<{ destroyed: boolean; writableEnded: boolean; headersSent: boolean }> = {},
+) {
   const setHeader = vi.fn();
   const json = vi.fn();
   const status = vi.fn().mockReturnValue({ json });
@@ -23,7 +26,7 @@ function createMockHost(requestId?: string) {
   const host = {
     switchToHttp: () => ({
       getRequest: () => ({ requestId }),
-      getResponse: () => ({ setHeader, status }),
+      getResponse: () => ({ setHeader, status, ...resFlags }),
     }),
   } as unknown as ArgumentsHost;
 
@@ -193,4 +196,32 @@ describe('HttpExceptionFilter', () => {
     expect(entry.stack).toBe(isProduction ? undefined : error.stack);
     expect(JSON.stringify(json.mock.calls)).not.toContain('boom');
   });
+
+  it.each([
+    {
+      label: 'res.destroyed is true',
+      flags: { destroyed: true, writableEnded: false, headersSent: false },
+    },
+    {
+      label: 'res.writableEnded is true',
+      flags: { destroyed: false, writableEnded: true, headersSent: false },
+    },
+    {
+      label: 'res.headersSent is true',
+      flags: { destroyed: false, writableEnded: false, headersSent: true },
+    },
+  ])(
+    'CA-5: returns without writing response or logging errors when $label',
+    ({ flags }) => {
+      const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const { host, setHeader, status, json } = createMockHost('req-closed', flags);
+
+      createFilter().catch(new DOMException('Client disconnected', 'AbortError'), host);
+
+      expect(setHeader).not.toHaveBeenCalled();
+      expect(status).not.toHaveBeenCalled();
+      expect(json).not.toHaveBeenCalled();
+      expect(logError).not.toHaveBeenCalled();
+    },
+  );
 });
