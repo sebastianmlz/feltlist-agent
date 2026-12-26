@@ -5,9 +5,21 @@ import type { App } from 'supertest/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlaylistGraphRunner, type AssembledPlaylist, type PlaylistGraphStateType } from '@/agent';
 import { AppModule } from '@/app.module';
+import { configureApp } from '@/app.setup';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { REQUEST_ID_HEADER } from '@/common';
-import { APP_ENV_TOKEN, parseEnv } from '@/config';
+import { APP_ENV_TOKEN, AppConfigService, parseEnv } from '@/config';
+
+function parseHeaderList(value: string | string[] | undefined): string[] {
+  if (!value) {
+    return [];
+  }
+  const raw = Array.isArray(value) ? value.join(',') : value;
+  return raw
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+}
 
 function createAssembledPlaylist(): AssembledPlaylist {
   return {
@@ -175,5 +187,187 @@ describe('Security - Rate Limiting (e2e)', () => {
 
     const secondHealth = await request(app.getHttpServer()).get('/health').expect(200);
     expect(secondHealth.body).toMatchObject({ status: 'ok' });
+
+    const thirdHealth = await request(app.getHttpServer()).get('/health').expect(200);
+    expect(thirdHealth.body).toMatchObject({ status: 'ok' });
+  });
+});
+
+describe('Security - CORS (e2e)', () => {
+  const runMock = vi.fn<PlaylistGraphRunner['run']>();
+  let app: INestApplication<App>;
+
+  beforeEach(async () => {
+    runMock.mockReset();
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(APP_ENV_TOKEN)
+      .useValue(
+        parseEnv({
+          ...process.env,
+          CORS_ORIGINS: 'https://feltlist.app, https://preview.feltlist.app',
+          RATE_LIMIT_MAX: '20',
+          RATE_LIMIT_TTL_MS: '60000',
+        }),
+      )
+      .overrideProvider(PlaylistGraphRunner)
+      .useValue({ run: runMock })
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    configureApp(app, app.get(AppConfigService));
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('CA-2: echoes exact allowed Origin and exposes x-request-id and Retry-After for each origin in CORS_ORIGINS', async () => {
+    const primaryResponse = await request(app.getHttpServer())
+      .get('/')
+      .set('Origin', 'https://feltlist.app')
+      .expect(200);
+
+    expect(primaryResponse.headers['access-control-allow-origin']).toBe('https://feltlist.app');
+    expect(primaryResponse.headers['access-control-allow-credentials']).toBeUndefined();
+    expect(parseHeaderList(primaryResponse.headers['access-control-expose-headers'])).toEqual(
+      expect.arrayContaining([REQUEST_ID_HEADER.toLowerCase(), 'retry-after']),
+    );
+
+    const previewResponse = await request(app.getHttpServer())
+      .get('/')
+      .set('Origin', 'https://preview.feltlist.app')
+      .expect(200);
+
+    expect(previewResponse.headers['access-control-allow-origin']).toBe(
+      'https://preview.feltlist.app',
+    );
+    expect(previewResponse.headers['access-control-allow-credentials']).toBeUndefined();
+    expect(parseHeaderList(previewResponse.headers['access-control-expose-headers'])).toEqual(
+      expect.arrayContaining([REQUEST_ID_HEADER.toLowerCase(), 'retry-after']),
+    );
+  });
+
+  it('CA-2: handles preflight OPTIONS /playlists/generate with 204 and allowed methods/headers for allowed origins', async () => {
+    const preflightResponse = await request(app.getHttpServer())
+      .options('/playlists/generate')
+      .set('Origin', 'https://feltlist.app')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', `Content-Type, ${REQUEST_ID_HEADER}`)
+      .expect(204);
+
+    expect(preflightResponse.headers['access-control-allow-origin']).toBe('https://feltlist.app');
+    expect(preflightResponse.headers['access-control-allow-credentials']).toBeUndefined();
+    expect(parseHeaderList(preflightResponse.headers['access-control-allow-methods'])).toEqual(
+      expect.arrayContaining(['get', 'post', 'options']),
+    );
+    expect(parseHeaderList(preflightResponse.headers['access-control-allow-headers'])).toEqual(
+      expect.arrayContaining(['content-type', 'accept', REQUEST_ID_HEADER.toLowerCase()]),
+    );
+  });
+
+  it('CA-2: omits Access-Control-Allow-Origin for disallowed origins including deceptive prefixes and wrong schemes', async () => {
+    const disallowedOrigins = [
+      'https://evil.example',
+      'https://feltlist.app.evil.com',
+      'http://feltlist.app',
+    ];
+
+    for (const origin of disallowedOrigins) {
+      const response = await request(app.getHttpServer()).get('/').set('Origin', origin);
+      expect(response.headers['access-control-allow-origin']).toBeUndefined();
+    }
+  });
+
+  it('CA-2: omits Access-Control-Allow-Origin on preflight OPTIONS from a disallowed origin', async () => {
+    const preflightResponse = await request(app.getHttpServer())
+      .options('/playlists/generate')
+      .set('Origin', 'https://feltlist.app.evil.com')
+      .set('Access-Control-Request-Method', 'POST');
+
+    expect(preflightResponse.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('CA-2: processes requests without an Origin header normally without CORS errors', async () => {
+    const playlist = createAssembledPlaylist();
+    runMock.mockResolvedValue(createGraphState('chill lofi beats', playlist));
+
+    const rootResponse = await request(app.getHttpServer()).get('/').expect(200);
+    expect(rootResponse.headers['access-control-allow-origin']).toBeUndefined();
+
+    const generateResponse = await request(app.getHttpServer())
+      .post('/playlists/generate')
+      .send({ prompt: 'chill lofi beats' })
+      .expect(200);
+    expect(generateResponse.headers['access-control-allow-origin']).toBeUndefined();
+  });
+});
+
+describe('Security - IP isolation in production (e2e)', () => {
+  const runMock = vi.fn<PlaylistGraphRunner['run']>();
+  let app: INestApplication<App>;
+
+  beforeEach(async () => {
+    runMock.mockReset();
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(APP_ENV_TOKEN)
+      .useValue(
+        parseEnv({
+          ...process.env,
+          NODE_ENV: 'production',
+          GEMINI_API_KEY: 'test-key',
+          LANGSMITH_TRACING: 'false',
+          CORS_ORIGINS: 'https://feltlist.app',
+          RATE_LIMIT_MAX: '2',
+          RATE_LIMIT_TTL_MS: '60000',
+        }),
+      )
+      .overrideProvider(PlaylistGraphRunner)
+      .useValue({ run: runMock })
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    configureApp(app, app.get(AppConfigService));
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('CA-3: isolates rate-limit quotas per client IP via X-Forwarded-For when NODE_ENV is production', async () => {
+    await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .expect(200);
+
+    const limitedClientA = await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .expect(429);
+    expect(limitedClientA.body).toMatchObject({
+      error: {
+        code: 'RATE_LIMITED',
+      },
+    });
+
+    await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '203.0.113.20')
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/')
+      .set('X-Forwarded-For', '203.0.113.20')
+      .expect(200);
   });
 });
