@@ -250,7 +250,9 @@ describe('Concurrency & Provider Rate Limits (e2e)', () => {
     const deezerFetch = vi.fn<FetchLike>((input) => {
       const query = new URL(String(input)).searchParams.get('q') ?? '';
       if (query === `${recoveredTrack.artist} ${recoveredTrack.title}`) {
-        return Promise.resolve(createJsonResponse({ data: [createDeezerRawTrack(recoveredTrack)] }));
+        return Promise.resolve(
+          createJsonResponse({ data: [createDeezerRawTrack(recoveredTrack)] }),
+        );
       }
       return Promise.resolve(createJsonResponse({ data: [] }));
     });
@@ -423,7 +425,9 @@ describe('Concurrency & Provider Rate Limits (e2e)', () => {
     const deezerFetch = vi.fn<FetchLike>((input) => {
       const query = new URL(String(input)).searchParams.get('q') ?? '';
       const match = knownTracks.find((t) => query === `${t.artist} ${t.title}`);
-      return Promise.resolve(createJsonResponse({ data: match ? [createDeezerRawTrack(match)] : [] }));
+      return Promise.resolve(
+        createJsonResponse({ data: match ? [createDeezerRawTrack(match)] : [] }),
+      );
     });
 
     const app = await createConcurrencyTestApp({

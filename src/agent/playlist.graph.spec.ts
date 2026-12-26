@@ -21,7 +21,11 @@ import {
   type AssembleResponseNodeOptions,
   type InsufficientTracksDetails,
 } from './nodes/assemble-response.node';
-import { FILL_GAPS_NODE_NAME, createFillGapsNode, type FillGapsNodeOptions } from './nodes/fill-gaps.node';
+import {
+  FILL_GAPS_NODE_NAME,
+  createFillGapsNode,
+  type FillGapsNodeOptions,
+} from './nodes/fill-gaps.node';
 import { createPlanAndProposeNode } from './nodes/plan-and-propose.node';
 import { FILL_GAPS_SCHEMA_NAME } from './prompts/fill-gaps.prompt';
 import {
@@ -3676,7 +3680,9 @@ describe('playlist.graph', () => {
 
       const llm = createFakeLlm((request) => {
         if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
-          return Promise.reject(new Error('fill_gaps LLM must not be called when budget exhausted'));
+          return Promise.reject(
+            new Error('fill_gaps LLM must not be called when budget exhausted'),
+          );
         }
         return Promise.resolve<PlanAndProposeOutput>({
           title: 'Budget Exhausted Before Retry',
@@ -3753,7 +3759,9 @@ describe('playlist.graph', () => {
 
       const llm = createFakeLlm((request) => {
         if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
-          return Promise.reject(new Error('fill_gaps LLM must not be called when budget exhausted'));
+          return Promise.reject(
+            new Error('fill_gaps LLM must not be called when budget exhausted'),
+          );
         }
         nowMs += 5_000;
         return Promise.resolve<PlanAndProposeOutput>({

@@ -4,12 +4,10 @@ import { AppConfigService } from '@/config';
 export const GEMINI_BUDGET_NOW_TOKEN = Symbol('GEMINI_BUDGET_NOW_TOKEN');
 
 export type GeminiBudgetCheckResult =
-  | { readonly available: true }
-  | { readonly available: false; readonly retryAfterSec: number };
+  { readonly available: true } | { readonly available: false; readonly retryAfterSec: number };
 
 export type GeminiBudgetConsumeResult =
-  | { readonly allowed: true }
-  | { readonly allowed: false; readonly retryAfterSec: number };
+  { readonly allowed: true } | { readonly allowed: false; readonly retryAfterSec: number };
 
 export interface GeminiBudgetConsumer {
   checkAvailability(): GeminiBudgetCheckResult;

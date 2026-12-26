@@ -1234,13 +1234,15 @@ describe('DeezerClient', () => {
         await defaultSetup.close();
       }
 
-      const headerQuotaFetch = vi.fn<FetchLike>().mockResolvedValueOnce(
-        createJsonResponse(
-          { error: { type: 'Exception', message: 'Quota limit exceeded', code: 4 } },
-          200,
-          { 'Retry-After': '9' },
-        ),
-      );
+      const headerQuotaFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(
+          createJsonResponse(
+            { error: { type: 'Exception', message: 'Quota limit exceeded', code: 4 } },
+            200,
+            { 'Retry-After': '9' },
+          ),
+        );
       const headerSetup = await createClientWithClock({ fetchFn: headerQuotaFetch });
       try {
         await captureRejectedError(
