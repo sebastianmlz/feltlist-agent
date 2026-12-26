@@ -11,7 +11,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Crea el harness E2E con `AppModule` real + `OfflineBoundariesModule` (`GEMINI_CHAT_MODEL_FACTORY_TOKEN`, `DEEZER_FETCH_TOKEN`, `ITUNES_FETCH_TOKEN`, `ITUNES_NOW_TOKEN`), guardia estricta sobre `globalThis.fetch`, builders de fixtures deterministas y el primer bloque E2E en `test/playlists.e2e-spec.ts` verificando el flujo por defecto (10–15 canciones en 1 llamada LLM, cero red real).
 
-- [ ] **T2 — Escenarios E2E de restricciones (duración ±5%, cantidad exacta y sin explícito)**
+- [x] **T2 — Escenarios E2E de restricciones (duración ±5%, cantidad exacta y sin explícito)**
   - `cubre:` CA-2, CA-3, CA-4, CA-8
   - `archivos:` `test/playlists.e2e-spec.ts`, `test/support/playlists-e2e.fixtures.ts`
   - `complejidad:` baja

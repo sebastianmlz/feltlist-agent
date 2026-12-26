@@ -13,6 +13,7 @@ import {
 import {
   DEFAULT_MAX_TRACKS,
   DEFAULT_MIN_TRACKS,
+  DURATION_TOLERANCE_RATIO,
   PLAN_AND_PROPOSE_SCHEMA_NAME,
   type AssembledPlaylist,
   type RawPlanAndProposeOutput,
@@ -29,10 +30,19 @@ import {
   type PlaylistsE2eHarness,
 } from './support/playlists-e2e.harness';
 
-function buildDefaultPlanOutput(seeds: readonly MockTrackSeed[]): RawPlanAndProposeOutput {
+function buildDefaultPlanOutput(
+  seeds: readonly MockTrackSeed[],
+  overrides?: {
+    title?: string;
+    moodSummary?: string;
+    constraints?: Partial<RawPlanAndProposeOutput['constraints']>;
+  },
+): RawPlanAndProposeOutput {
   return {
-    title: 'Late Night Focus Flow',
-    moodSummary: 'Warm atmospheric electronic and mellow indie tracks for deep focus.',
+    title: overrides?.title ?? 'Late Night Focus Flow',
+    moodSummary:
+      overrides?.moodSummary ??
+      'Warm atmospheric electronic and mellow indie tracks for deep focus.',
     constraints: {
       targetDurationSec: null,
       targetTrackCount: null,
@@ -41,6 +51,7 @@ function buildDefaultPlanOutput(seeds: readonly MockTrackSeed[]): RawPlanAndProp
       moodTags: ['focus', 'chill', 'electronic'],
       seedArtists: null,
       excludedArtists: null,
+      ...overrides?.constraints,
     },
     proposedTracks: seeds.map((seed, index) => ({
       artist: seed.artist,
@@ -138,6 +149,200 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
       expect(track.deezerTrackId).toBeTruthy();
       expect(track.externalUrl).toContain('deezer.com/track/');
     }
+
+    expect(harness.llmInvocations).toHaveLength(1);
+    expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
+    expect(harness.deezerRequests).toHaveLength(seeds.length);
+    expect(harness.itunesRequests).toHaveLength(0);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-2: fits a 30-minute target duration within +/-5% in 1 LLM call', async () => {
+    const targetDurationSec = 1800;
+    const minDurationSec = Math.ceil(targetDurationSec * (1 - DURATION_TOLERANCE_RATIO));
+    const maxDurationSec = Math.floor(targetDurationSec * (1 + DURATION_TOLERANCE_RATIO));
+    const durations = [240, 260, 210, 230, 195, 250, 220, 245, 200, 235, 215, 255];
+    const seeds = createTrackSeeds(durations.length, {
+      startId: 3001,
+      prefix: 'Duration',
+      durationSec: (index) => durations[index] ?? 210,
+    });
+    const catalog = createCatalogHandlers(seeds);
+    const planOutput = buildDefaultPlanOutput(seeds, {
+      title: '30-Minute Synthwave Run',
+      moodSummary: 'Driving retro synth tracks paced for a 30-minute run.',
+      constraints: {
+        targetDurationSec,
+        moodTags: ['running', 'synthwave', 'energetic'],
+      },
+    });
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca2-duration')
+      .send({ prompt: '30 minute upbeat synthwave run playlist' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca2-duration');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.constraintsApplied.targetDurationSec).toBe(targetDurationSec);
+    expect(body.totalDurationSec).toBeGreaterThanOrEqual(minDurationSec);
+    expect(body.totalDurationSec).toBeLessThanOrEqual(maxDurationSec);
+    expect(body.trackCount).toBe(body.tracks.length);
+    expect(body.trackCount).toBeLessThan(seeds.length);
+
+    const expectedTotalDuration = body.tracks.reduce((sum, track) => sum + track.durationSec, 0);
+    expect(body.totalDurationSec).toBe(expectedTotalDuration);
+
+    expect(body.attribution).toEqual({
+      providers: ['deezer'],
+      deezer: DEEZER_ATTRIBUTION,
+    });
+    expect(body.attribution.itunes).toBeUndefined();
+    expect(body.metrics.llmCalls).toBe(1);
+    expect(body.metrics.retryCount).toBe(0);
+    expect(body.metrics.fallbackUsedCount).toBe(0);
+    expect(body.metrics.resolvedCount).toBe(seeds.length);
+
+    expect(harness.llmInvocations).toHaveLength(1);
+    expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
+    expect(harness.deezerRequests).toHaveLength(seeds.length);
+    expect(harness.itunesRequests).toHaveLength(0);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-3: returns exactly 8 tracks when targetTrackCount is 8 from a larger pool', async () => {
+    const targetTrackCount = 8;
+    const seeds = createTrackSeeds(12, {
+      startId: 4001,
+      prefix: 'ExactCount',
+      durationSec: (index) => 190 + (index % 4) * 15,
+    });
+    const catalog = createCatalogHandlers(seeds);
+    const planOutput = buildDefaultPlanOutput(seeds, {
+      title: 'Sunday Morning 8',
+      moodSummary: 'Eight mellow indie tracks for slow Sunday coffee.',
+      constraints: {
+        targetTrackCount,
+        moodTags: ['indie', 'morning', 'mellow'],
+      },
+    });
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca3-exact-count')
+      .send({ prompt: '8 mellow indie songs for Sunday morning coffee' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca3-exact-count');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.constraintsApplied.targetTrackCount).toBe(targetTrackCount);
+    expect(body.trackCount).toBe(targetTrackCount);
+    expect(body.tracks).toHaveLength(targetTrackCount);
+    expect(new Set(body.tracks.map((track) => track.deezerTrackId)).size).toBe(targetTrackCount);
+
+    const expectedTotalDuration = body.tracks.reduce((sum, track) => sum + track.durationSec, 0);
+    expect(body.totalDurationSec).toBe(expectedTotalDuration);
+
+    expect(body.attribution).toEqual({
+      providers: ['deezer'],
+      deezer: DEEZER_ATTRIBUTION,
+    });
+    expect(body.attribution.itunes).toBeUndefined();
+    expect(body.metrics.llmCalls).toBe(1);
+    expect(body.metrics.retryCount).toBe(0);
+    expect(body.metrics.fallbackUsedCount).toBe(0);
+    expect(body.metrics.resolvedCount).toBe(seeds.length);
+
+    expect(harness.llmInvocations).toHaveLength(1);
+    expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
+    expect(harness.deezerRequests).toHaveLength(seeds.length);
+    expect(harness.itunesRequests).toHaveLength(0);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-4: strictly filters out explicit tracks when allowExplicit is false', async () => {
+    const explicitIndices = [0, 2, 4, 7];
+    const seeds = createTrackSeeds(16, {
+      startId: 5001,
+      prefix: 'CleanFilter',
+      durationSec: (index) => 200 + (index % 3) * 15,
+      explicitIndices,
+    });
+    const explicitTrackIds = new Set(
+      seeds.filter((seed) => seed.explicit).map((seed) => String(seed.id)),
+    );
+    const catalog = createCatalogHandlers(seeds);
+    const planOutput = buildDefaultPlanOutput(seeds, {
+      title: 'Clean Road Trip Mix',
+      moodSummary: 'Upbeat pop favorites with zero explicit lyrics.',
+      constraints: {
+        allowExplicit: false,
+        moodTags: ['roadtrip', 'pop', 'clean'],
+      },
+    });
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca4-clean')
+      .send({ prompt: 'family road trip pop hits, no explicit lyrics' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca4-clean');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.constraintsApplied.allowExplicit).toBe(false);
+    expect(body.trackCount).toBe(seeds.length - explicitIndices.length);
+    expect(body.trackCount).toBeGreaterThanOrEqual(DEFAULT_MIN_TRACKS);
+    expect(body.trackCount).toBeLessThanOrEqual(DEFAULT_MAX_TRACKS);
+    expect(body.tracks).toHaveLength(body.trackCount);
+
+    for (const track of body.tracks) {
+      expect(track.explicit).toBe(false);
+      expect(explicitTrackIds.has(track.deezerTrackId)).toBe(false);
+    }
+
+    const expectedTotalDuration = body.tracks.reduce((sum, track) => sum + track.durationSec, 0);
+    expect(body.totalDurationSec).toBe(expectedTotalDuration);
+
+    expect(body.attribution).toEqual({
+      providers: ['deezer'],
+      deezer: DEEZER_ATTRIBUTION,
+    });
+    expect(body.attribution.itunes).toBeUndefined();
+    expect(body.metrics.llmCalls).toBe(1);
+    expect(body.metrics.retryCount).toBe(0);
+    expect(body.metrics.fallbackUsedCount).toBe(0);
+    expect(body.metrics.resolvedCount).toBe(seeds.length);
 
     expect(harness.llmInvocations).toHaveLength(1);
     expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
