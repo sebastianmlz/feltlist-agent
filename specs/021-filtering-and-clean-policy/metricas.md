@@ -13,7 +13,7 @@
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | :-: | --- |
 | Spec | | 0 | 0 | |
-| Rama | | 0 | 0 | |
+| Rama | `claude-sonnet-5-5` (`low`) | 3 | 0 | 3 hallazgos de severidad baja (créditos en línea sin guion, `flatMap` wrapper en `evaluators.ts`, test adicional de portada en `itunes.client.spec.ts`); descartados en Gate 2 por ser menores. |
 
 ## Observaciones del evaluador
 
