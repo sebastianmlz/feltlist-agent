@@ -13,7 +13,7 @@
     - **Tester:** añade pruebas unitarias en `src/agent/nodes/plan-and-propose.node.spec.ts` para `countUnicodeCodePoints` y para prompts mixtos (ASCII, acentos y emojis astrales como `😀`, con espacios iniciales/finales) de `999`, `1000` y `1001` puntos de código Unicode, verificando que `999` y `1000` (incluso cuando `.length` UTF-16 > `1000`) pasan e invocan al LLM, mientras `1001` lanza `DomainException('VALIDATION_ERROR', ..., 400)` sin invocar al LLM.
     - **Implementador:** exporta `countUnicodeCodePoints(value: string): number` en `src/agent/prompts/plan-and-propose.prompt.ts`, adopta `countUnicodeCodePoints(prompt) > MAX_USER_PROMPT_LENGTH` en `src/agent/nodes/plan-and-propose.node.ts`, aclara en `@ApiProperty` de `GeneratePlaylistRequestDto` que los límites `3–1000` son puntos de código Unicode tras `trim`, y regenera `openapi/openapi.json` con `pnpm openapi:export`.
 
-- [ ] **T2 — (#110) Separar reintentos omitidos de intentados en estado, grafo y métricas (`retryOutcome`)**
+- [x] **T2 — (#110) Separar reintentos omitidos de intentados en estado, grafo y métricas (`retryOutcome`)**
   - `cubre:` CA-4
   - `archivos:` `src/agent/state.ts`, `src/agent/state.spec.ts`, `src/agent/nodes/fill-gaps.node.ts`, `src/agent/nodes/fill-gaps.node.spec.ts`, `src/agent/playlist.graph.ts`, `src/agent/playlist.graph.spec.ts`, `src/agent/nodes/assemble-response.node.ts`, `src/agent/nodes/assemble-response.node.spec.ts`, `src/playlists/dto/generate-playlist-response.dto.ts`, `src/playlists/playlists.controller.spec.ts`, `test/app.e2e-spec.ts`, `openapi/openapi.json`
   - `complejidad:` media

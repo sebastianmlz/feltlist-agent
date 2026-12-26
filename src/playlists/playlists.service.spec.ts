@@ -34,6 +34,7 @@ function createAssembledPlaylist(): AssembledPlaylist {
     metrics: {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: 2,
       fallbackUsedCount: 0,
       latencyMs: 1250,
@@ -93,6 +94,7 @@ function createGraphState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: finalPlaylist?.metrics.retryOutcome ?? 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,

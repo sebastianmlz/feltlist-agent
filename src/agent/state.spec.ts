@@ -10,6 +10,7 @@ import {
 import type { ParsedConstraints, ProposedTrack } from './schemas';
 import {
   PlaylistGraphState,
+  RETRY_OUTCOMES,
   mergeCatalogAttribution,
   mergePlaylistMetrics,
   mergeProposedTracks,
@@ -25,6 +26,7 @@ import type {
   PlaylistGraphStateType,
   PlaylistGraphUpdateType,
   PlaylistResponseMetrics,
+  RetryOutcome,
 } from './state';
 
 function createProposal(overrides: Partial<ProposedTrack> = {}): ProposedTrack {
@@ -543,6 +545,7 @@ describe('PlaylistGraphState', () => {
     expectTypeOf<PlaylistGraphStateType['attribution']>().toEqualTypeOf<CatalogAttribution>();
     expectTypeOf<PlaylistGraphStateType['gapReport']>().toEqualTypeOf<PlaylistGapReport | null>();
     expectTypeOf<PlaylistGraphStateType['retryCount']>().toEqualTypeOf<number>();
+    expectTypeOf<PlaylistGraphStateType['retryOutcome']>().toEqualTypeOf<RetryOutcome>();
     expectTypeOf<PlaylistGraphStateType['metrics']>().toEqualTypeOf<PlaylistGraphMetrics>();
     expectTypeOf<
       PlaylistGraphStateType['finalPlaylist']
@@ -555,19 +558,24 @@ describe('PlaylistGraphState', () => {
     expectTypeOf<PlaylistResponseMetrics>().toEqualTypeOf<{
       llmCalls: number;
       retryCount: number;
+      retryOutcome: RetryOutcome;
       resolvedCount: number;
       fallbackUsedCount: number;
       latencyMs: number;
     }>();
 
+    expect(RETRY_OUTCOMES).toEqual(['not_needed', 'succeeded', 'failed', 'skipped_budget']);
+
     const update: PlaylistGraphUpdateType = {
       metrics: { llmCallsDelta: 1, fallbackUsedDelta: 1, startedAtMs: 1_700_000_000_000 },
       retryCount: 1,
+      retryOutcome: 'succeeded',
     };
     expect(update.retryCount).toBe(1);
+    expect(update.retryOutcome).toBe('succeeded');
   });
 
-  it('CA-1: initializes all 15 channels with documented default values', async () => {
+  it('CA-1: initializes all 16 channels with documented default values', async () => {
     let captured: PlaylistGraphStateType | undefined;
     const graph = new StateGraph(PlaylistGraphState)
       .addNode('inspect', (state) => {
@@ -599,6 +607,7 @@ describe('PlaylistGraphState', () => {
         rejectedTracks: [],
         gapReport: null,
         retryCount: 0,
+        retryOutcome: 'not_needed',
         metrics: {
           llmCalls: 0,
           fallbackUsedCount: 0,
@@ -681,6 +690,7 @@ describe('PlaylistGraphState', () => {
       metrics: {
         llmCalls: 2,
         retryCount: 1,
+        retryOutcome: 'succeeded',
         resolvedCount: 2,
         fallbackUsedCount: 1,
         latencyMs: 120,
@@ -741,6 +751,7 @@ describe('PlaylistGraphState', () => {
           rejectedTracks: [],
           gapReport: gap2,
           retryCount: state.retryCount + 1,
+          retryOutcome: 'succeeded',
           metrics: { llmCallsDelta: 1, fallbackUsedDelta: 0 },
           finalPlaylist,
         };
@@ -784,10 +795,25 @@ describe('PlaylistGraphState', () => {
       itunes: ITUNES_ATTRIBUTION,
     });
     expect(result.retryCount).toBe(1);
+    expect(result.retryOutcome).toBe('succeeded');
     expect(result.metrics).toEqual({
       llmCalls: 2,
       fallbackUsedCount: 1,
       startedAtMs: 1_700_000_000_000,
     });
+  });
+
+  it('CA-4: updates retryOutcome to skipped_budget without incrementing retryCount', async () => {
+    const graph = new StateGraph(PlaylistGraphState)
+      .addNode('skip', () => ({ retryOutcome: 'skipped_budget' as const }))
+      .addEdge(START, 'skip')
+      .addEdge('skip', END)
+      .compile();
+
+    const result = await graph.invoke({});
+
+    expect(result.retryCount).toBe(0);
+    expect(result.retryOutcome).toBe('skipped_budget');
+    expect(result.metrics.llmCalls).toBe(0);
   });
 });

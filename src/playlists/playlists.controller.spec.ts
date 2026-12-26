@@ -41,6 +41,7 @@ function createPlaylistResponse(): GeneratePlaylistResponseDto {
     metrics: {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: 1,
       fallbackUsedCount: 0,
       latencyMs: 980,

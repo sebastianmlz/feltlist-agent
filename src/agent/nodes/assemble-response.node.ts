@@ -114,6 +114,7 @@ export function assembleResponse(
       metrics: {
         llmCalls: nonNegativeInteger(state.metrics.llmCalls),
         retryCount: nonNegativeInteger(state.retryCount),
+        retryOutcome: state.retryOutcome,
         resolvedCount: Math.max(state.resolvedTracks.length, tracks.length),
         fallbackUsedCount: nonNegativeInteger(state.metrics.fallbackUsedCount),
         latencyMs: computeLatencyMs(state.metrics.startedAtMs, now()),

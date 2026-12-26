@@ -113,6 +113,7 @@ function makeState(overrides: Partial<PlaylistGraphStateType> = {}): PlaylistGra
     rejectedTracks: [],
     gapReport: { ...DEFAULT_GAP_REPORT },
     retryCount: 0,
+    retryOutcome: 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,
@@ -387,6 +388,7 @@ describe('fill-gaps.node', () => {
         pendingProposals: [freshTrackA, freshTrackB],
         proposedTracks: [freshTrackA, freshTrackB],
         retryCount: 1,
+        retryOutcome: 'succeeded',
         metrics: { llmCallsDelta: 1 },
       });
       expect(update.pendingProposals).not.toBe(update.proposedTracks);
@@ -426,6 +428,7 @@ describe('fill-gaps.node', () => {
       expect(pendingProposals[0]?.artist).toBe('Beach House');
       expect(pendingProposals[0]?.reason).toHaveLength(MAX_TRACK_REASON_LENGTH);
       expect(update.retryCount).toBe(1);
+      expect(update.retryOutcome).toBe('succeeded');
       expect(update.metrics).toEqual({ llmCallsDelta: 1 });
     });
 
@@ -447,6 +450,7 @@ describe('fill-gaps.node', () => {
         pendingProposals: [],
         proposedTracks: [],
         retryCount: 1,
+        retryOutcome: 'succeeded',
         metrics: { llmCallsDelta: 1 },
       });
     });
@@ -493,6 +497,18 @@ describe('fill-gaps.node', () => {
         const node = createFillGapsNode(fake.provider);
 
         const update = await node(makeState({ retryCount }));
+
+        expect(fake.generateStructured).not.toHaveBeenCalled();
+        expect(update).toEqual({ pendingProposals: [] });
+      }
+    });
+
+    it('CA-4: returns empty pendingProposals with zero LLM calls when retryOutcome is not not_needed', async () => {
+      for (const retryOutcome of ['skipped_budget', 'succeeded', 'failed'] as const) {
+        const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [makeProposal()] } });
+        const node = createFillGapsNode(fake.provider);
+
+        const update = await node(makeState({ retryCount: 0, retryOutcome }));
 
         expect(fake.generateStructured).not.toHaveBeenCalled();
         expect(update).toEqual({ pendingProposals: [] });
@@ -571,6 +587,7 @@ describe('fill-gaps.node', () => {
         expect(update).toEqual({
           pendingProposals: [],
           retryCount: 1,
+          retryOutcome: 'failed',
           metrics: { llmCallsDelta: 1 },
         });
       },
@@ -692,9 +709,10 @@ describe('fill-gaps.node', () => {
       expect(fake.generateStructured).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(update).toEqual({
-        retryCount: 1,
+        retryOutcome: 'skipped_budget',
         pendingProposals: [],
       });
+      expect('retryCount' in update).toBe(false);
       expect('metrics' in update).toBe(false);
     });
 
@@ -717,7 +735,9 @@ describe('fill-gaps.node', () => {
 
       expect(skippedFake.generateStructured).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(skippedUpdate).toEqual({ retryCount: 1, pendingProposals: [] });
+      expect(skippedUpdate).toEqual({ retryOutcome: 'skipped_budget', pendingProposals: [] });
+      expect('retryCount' in skippedUpdate).toBe(false);
+      expect('metrics' in skippedUpdate).toBe(false);
 
       const allowedFake = createFakeLlmProvider({
         rawResponse: { proposedTracks: [freshProposal] },
@@ -734,6 +754,7 @@ describe('fill-gaps.node', () => {
       expect(allowedFake.generateStructured).toHaveBeenCalledTimes(1);
       expect(allowedUpdate.pendingProposals).toEqual([freshProposal]);
       expect(allowedUpdate.retryCount).toBe(1);
+      expect(allowedUpdate.retryOutcome).toBe('succeeded');
       expect(allowedUpdate.metrics).toEqual({ llmCallsDelta: 1 });
     });
 
@@ -752,6 +773,7 @@ describe('fill-gaps.node', () => {
       expect(fake.generateStructured).toHaveBeenCalledTimes(1);
       expect(update.pendingProposals).toEqual([freshProposal]);
       expect(update.retryCount).toBe(1);
+      expect(update.retryOutcome).toBe('succeeded');
       expect(update.metrics).toEqual({ llmCallsDelta: 1 });
     });
   });
@@ -845,9 +867,11 @@ describe('fill-gaps.node', () => {
       expect(fake.generateStructured).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(update).toEqual({
-        retryCount: 1,
+        retryOutcome: 'skipped_budget',
         pendingProposals: [],
       });
+      expect('retryCount' in update).toBe(false);
+      expect('metrics' in update).toBe(false);
     });
 
     it('CA-4: aborts local signal, degrades gracefully, and clears timers when Gemini hangs past retryRemainingMs', async () => {
@@ -893,6 +917,7 @@ describe('fill-gaps.node', () => {
       expect(vi.getTimerCount()).toBe(0);
       expect(update).toEqual({
         retryCount: 1,
+        retryOutcome: 'failed',
         pendingProposals: [],
         metrics: { llmCallsDelta: 1 },
       });

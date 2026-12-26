@@ -10,7 +10,12 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PlaylistGraphRunner, type AssembledPlaylist, type PlaylistGraphStateType } from '@/agent';
+import {
+  PlaylistGraphRunner,
+  RETRY_OUTCOMES,
+  type AssembledPlaylist,
+  type PlaylistGraphStateType,
+} from '@/agent';
 import { AppModule } from '@/app.module';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { DomainException, REQUEST_ID_HEADER } from '@/common';
@@ -40,6 +45,7 @@ function createAssembledPlaylist(): AssembledPlaylist {
     metrics: {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: 2,
       fallbackUsedCount: 0,
       latencyMs: 1120,
@@ -99,6 +105,7 @@ function createGraphState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: finalPlaylist?.metrics.retryOutcome ?? 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,
@@ -193,6 +200,34 @@ describe('AppController (e2e)', () => {
         deadlineAtMs: expect.any(Number) as number,
       }),
     );
+  });
+
+  it('CA-4: POST /playlists/generate exposes metrics.retryOutcome in 200 response', async () => {
+    const base = createAssembledPlaylist();
+    const playlist: AssembledPlaylist = {
+      ...base,
+      metrics: {
+        ...base.metrics,
+        llmCalls: 1,
+        retryCount: 0,
+        retryOutcome: 'skipped_budget',
+      },
+    };
+    runMock.mockResolvedValue(createGraphState('chill lofi for studying', playlist));
+
+    const response = await request(app.getHttpServer())
+      .post('/playlists/generate')
+      .send({ prompt: 'chill lofi for studying' })
+      .expect(200);
+
+    expect(
+      (response.body as { metrics?: { llmCalls: number; retryCount: number; retryOutcome: string } })
+        .metrics,
+    ).toMatchObject({
+      llmCalls: 1,
+      retryCount: 0,
+      retryOutcome: 'skipped_budget',
+    });
   });
 
   it.each([
@@ -359,6 +394,27 @@ describe('AppController (e2e)', () => {
           expect(property.nullable).toBe(true);
         }
       }
+    }
+
+    const metricsSchema = liveDocument.components?.schemas?.PlaylistMetricsDto;
+    expect(isSchemaObject(metricsSchema)).toBe(true);
+    if (isSchemaObject(metricsSchema)) {
+      const retryCountProperty = metricsSchema.properties?.retryCount;
+      expect(isSchemaObject(retryCountProperty)).toBe(true);
+      if (isSchemaObject(retryCountProperty)) {
+        expect(retryCountProperty.type).toBe('number');
+        expect(typeof retryCountProperty.description).toBe('string');
+        expect((retryCountProperty.description ?? '').length).toBeGreaterThan(0);
+      }
+
+      const retryOutcomeProperty = metricsSchema.properties?.retryOutcome;
+      expect(isSchemaObject(retryOutcomeProperty)).toBe(true);
+      if (isSchemaObject(retryOutcomeProperty)) {
+        expect(retryOutcomeProperty.type).toBe('string');
+        expect(retryOutcomeProperty.enum).toEqual([...RETRY_OUTCOMES]);
+        expect(retryOutcomeProperty.example).toBe('not_needed');
+      }
+      expect(metricsSchema.required).toContain('retryOutcome');
     }
 
     expect(exportedDocument).toEqual(liveDocument);

@@ -89,6 +89,7 @@ function createPlaylist(overrides: Partial<AssembledPlaylist> = {}): AssembledPl
     metrics: overrides.metrics ?? {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: tracks.length,
       fallbackUsedCount: 0,
       latencyMs: 120,
@@ -115,6 +116,7 @@ function createGraphState(overrides: Partial<PlaylistGraphStateType> = {}): Play
           metrics: {
             llmCalls: 1,
             retryCount: 0,
+            retryOutcome: overrides.retryOutcome ?? 'not_needed',
             resolvedCount: tracks.length,
             fallbackUsedCount: 0,
             latencyMs: 120,
@@ -139,6 +141,7 @@ function createGraphState(overrides: Partial<PlaylistGraphStateType> = {}): Play
     rejectedTracks: [],
     gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
     retryCount: 0,
+    retryOutcome: 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,

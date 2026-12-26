@@ -89,6 +89,7 @@ function createState(overrides: Partial<PlaylistGraphStateType> = {}): PlaylistG
       missingDurationSec: 0,
     },
     retryCount: 0,
+    retryOutcome: 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,
@@ -379,6 +380,7 @@ describe('assemble-response.node', () => {
           deezer: DEEZER_ATTRIBUTION,
         },
         retryCount: 1,
+        retryOutcome: 'succeeded',
         metrics: {
           llmCalls: 2,
           fallbackUsedCount: 1,
@@ -412,6 +414,7 @@ describe('assemble-response.node', () => {
       const expectedMetrics: PlaylistResponseMetrics = {
         llmCalls: 2,
         retryCount: 1,
+        retryOutcome: 'succeeded',
         resolvedCount: 6,
         fallbackUsedCount: 1,
         latencyMs: 320,
@@ -522,6 +525,31 @@ describe('assemble-response.node', () => {
       expect(finalPlaylist.trackCount).toBe(2);
       expect(finalPlaylist.totalDurationSec).toBe(400);
       expect(finalPlaylist.metrics.retryCount).toBe(1);
+    });
+
+    it('CA-4: propagates retryOutcome and retryCount accurately across all retry outcomes', () => {
+      const cases = [
+        { retryCount: 0, llmCalls: 1, retryOutcome: 'not_needed' as const },
+        { retryCount: 0, llmCalls: 1, retryOutcome: 'skipped_budget' as const },
+        { retryCount: 1, llmCalls: 2, retryOutcome: 'failed' as const },
+        { retryCount: 1, llmCalls: 2, retryOutcome: 'succeeded' as const },
+      ];
+
+      for (const { retryCount, llmCalls, retryOutcome } of cases) {
+        const state = createState({
+          retryCount,
+          retryOutcome,
+          metrics: {
+            llmCalls,
+            fallbackUsedCount: 0,
+            startedAtMs: 1_700_000_000_000,
+          },
+        });
+        const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_100 });
+        expect(finalPlaylist.metrics.llmCalls).toBe(llmCalls);
+        expect(finalPlaylist.metrics.retryCount).toBe(retryCount);
+        expect(finalPlaylist.metrics.retryOutcome).toBe(retryOutcome);
+      }
     });
 
     it('CA-4: throws DomainException INSUFFICIENT_TRACKS (422) with diagnostic details when validatedTracks is empty', () => {

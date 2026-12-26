@@ -522,6 +522,7 @@ describe('AgentModule & agent barrel', () => {
         metrics: {
           llmCalls: 1,
           retryCount: 0,
+          retryOutcome: 'not_needed',
           resolvedCount: 3,
           fallbackUsedCount: 1,
           latencyMs: 0,
@@ -817,6 +818,7 @@ describe('AgentModule & agent barrel', () => {
         metrics: {
           llmCalls: 1,
           retryCount: 0,
+          retryOutcome: 'not_needed',
           resolvedCount: 4,
           fallbackUsedCount: 1,
           latencyMs: 0,
@@ -1006,6 +1008,7 @@ describe('AgentModule & agent barrel', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 4,
           fallbackUsedCount: 1,
           latencyMs: 0,
@@ -1189,6 +1192,7 @@ describe('AgentModule & agent barrel', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 3,
           fallbackUsedCount: 0,
           latencyMs: 0,

@@ -35,6 +35,7 @@ import {
   PlaylistGraphState,
   type PlaylistGraphStateType,
   type PlaylistGraphUpdateType,
+  type RetryOutcome,
 } from './state';
 
 export const PLAYLIST_GRAPH_OPTIONS_TOKEN = Symbol('PLAYLIST_GRAPH_OPTIONS_TOKEN');
@@ -72,12 +73,15 @@ export interface CompiledPlaylistGraph {
 }
 
 export function routeAfterValidateAndFit(
-  state: Pick<PlaylistGraphStateType, 'gapReport' | 'retryCount'>,
+  state: Pick<PlaylistGraphStateType, 'gapReport' | 'retryCount'> & {
+    retryOutcome?: RetryOutcome;
+  },
 ): PostValidationRoute {
   if (
     state.gapReport !== null &&
     !state.gapReport.satisfied &&
-    state.retryCount < MAX_LLM_RETRIES
+    state.retryCount < MAX_LLM_RETRIES &&
+    (state.retryOutcome ?? 'not_needed') === 'not_needed'
   ) {
     return FILL_GAPS_NODE_NAME;
   }

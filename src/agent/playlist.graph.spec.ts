@@ -426,6 +426,7 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(0);
+      expect(finalState.retryOutcome).toBe('not_needed');
       expect(finalState.finalPlaylist).toEqual({
         title: planOutput.title,
         moodSummary: planOutput.moodSummary,
@@ -443,6 +444,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 1,
           retryCount: 0,
+          retryOutcome: 'not_needed',
           resolvedCount: 4,
           fallbackUsedCount: 1,
           latencyMs: 245,
@@ -575,6 +577,7 @@ describe('playlist.graph', () => {
       expect(finalState.gapReport?.reason).toBeUndefined();
       expect(finalState.pendingProposals).toEqual([]);
       expect(finalState.retryCount).toBe(0);
+      expect(finalState.retryOutcome).toBe('not_needed');
       expect(finalState.finalPlaylist).toEqual({
         title: 'Deep Discovery Drive',
         moodSummary: 'Underrated indie gems totalling around 15 minutes.',
@@ -596,6 +599,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 1,
           retryCount: 0,
+          retryOutcome: 'not_needed',
           resolvedCount: 6,
           fallbackUsedCount: 0,
           latencyMs: 0,
@@ -826,6 +830,32 @@ describe('playlist.graph', () => {
           retryCount: 1,
         }),
       ).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
+      expect(
+        routeAfterValidateAndFit({
+          gapReport: {
+            satisfied: false,
+            missingTracks: 1,
+            missingDurationSec: 0,
+            reason: 'insufficient_tracks',
+          },
+          retryCount: 0,
+          retryOutcome: 'not_needed',
+        }),
+      ).toBe(FILL_GAPS_NODE_NAME);
+      for (const retryOutcome of ['skipped_budget', 'failed', 'succeeded'] as const) {
+        expect(
+          routeAfterValidateAndFit({
+            gapReport: {
+              satisfied: false,
+              missingTracks: 1,
+              missingDurationSec: 0,
+              reason: 'insufficient_tracks',
+            },
+            retryCount: 0,
+            retryOutcome,
+          }),
+        ).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
+      }
     });
 
     it('CA-2, CA-3: recovers in 1 retry in count mode, discards duplicates, and accumulates attribution and metrics', async () => {
@@ -1013,6 +1043,7 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.attribution).toEqual({
         providers: ['deezer', 'itunes'],
         deezer: DEEZER_ATTRIBUTION,
@@ -1041,6 +1072,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 5,
           fallbackUsedCount: 1,
           latencyMs: 0,
@@ -1111,6 +1143,7 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.finalPlaylist).toMatchObject({
         title: 'Ten Minute Focus',
         trackCount: 2,
@@ -1118,6 +1151,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 2,
           fallbackUsedCount: 0,
           latencyMs: 0,
@@ -1185,6 +1219,7 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.finalPlaylist).toMatchObject({
         title: 'Five Minute Sprint',
         trackCount: 1,
@@ -1192,6 +1227,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 2,
           fallbackUsedCount: 0,
           latencyMs: 0,
@@ -1253,6 +1289,7 @@ describe('playlist.graph', () => {
         reason: 'insufficient_tracks',
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.finalPlaylist).toMatchObject({
         title: 'Incomplete Trio',
         trackCount: 2,
@@ -1260,6 +1297,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 2,
           fallbackUsedCount: 0,
           latencyMs: 0,
@@ -1321,7 +1359,11 @@ describe('playlist.graph', () => {
       expect(finalState.validatedTracks).toEqual([firstTrack, secondTrack]);
       expect(finalState.pendingProposals).toEqual([]);
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('failed');
       expect(finalState.finalPlaylist?.trackCount).toBe(2);
+      expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('failed');
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -2413,12 +2455,60 @@ describe('playlist.graph', () => {
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
       expect(finalState.validatedTracks).toEqual([firstTrack]);
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('failed');
       expect(finalState.metrics.llmCalls).toBe(2);
       expect(finalState.finalPlaylist?.tracks).toEqual([firstTrack]);
       expect(finalState.finalPlaylist?.trackCount).toBe(1);
       expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
       expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('failed');
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-4: skips fill_gaps when remaining budget is below minimum, stops loop cleanly, and keeps retryCount 0 and llmCalls 1', async () => {
+      const firstProposal = createProposal({ artist: 'Artist One', title: 'Track One' });
+      const firstTrack = createTrack({
+        isrc: 'SKIPBUDGET01',
+        deezerTrackId: '88',
+        artist: 'Artist One',
+        title: 'Track One',
+      });
+
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Budget Skipped Set',
+          moodSummary: 'Preserves pass 1 tracks when budget prevents retry.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [firstTrack] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+
+      const finalState = await runner.run('2 indie tracks', {
+        deadlineAtMs: FIXED_NOW_MS + 1_999,
+      });
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+      expect(finalState.validatedTracks).toEqual([firstTrack]);
+      expect(finalState.retryCount).toBe(0);
+      expect(finalState.retryOutcome).toBe('skipped_budget');
+      expect(finalState.metrics.llmCalls).toBe(1);
+      expect(finalState.finalPlaylist?.trackCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.retryCount).toBe(0);
+      expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('skipped_budget');
     });
 
     it('CA-3, CA-4: aborts slow catalog in resolve_catalog pass 2 at retryDeadlineAtMs, preserves pass 1 selection, and forwards options.now', async () => {
@@ -2504,11 +2594,13 @@ describe('playlist.graph', () => {
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
       expect(finalState.validatedTracks).toEqual([firstTrack]);
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.metrics.llmCalls).toBe(2);
       expect(finalState.finalPlaylist?.tracks).toEqual([firstTrack]);
       expect(finalState.finalPlaylist?.trackCount).toBe(1);
       expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
       expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('succeeded');
       expect(vi.getTimerCount()).toBe(0);
     });
   });

@@ -155,6 +155,7 @@ function createInitialState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: 'not_needed',
     metrics: {
       llmCalls: 0,
       fallbackUsedCount: 0,

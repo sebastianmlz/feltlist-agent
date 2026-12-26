@@ -29,9 +29,18 @@ export interface PlaylistGraphMetricsUpdate {
   startedAtMs?: number;
 }
 
+export const RETRY_OUTCOMES = [
+  'not_needed',
+  'succeeded',
+  'failed',
+  'skipped_budget',
+] as const;
+export type RetryOutcome = (typeof RETRY_OUTCOMES)[number];
+
 export interface PlaylistResponseMetrics {
   llmCalls: number;
   retryCount: number;
+  retryOutcome: RetryOutcome;
   resolvedCount: number;
   fallbackUsedCount: number;
   latencyMs: number;
@@ -180,6 +189,10 @@ export const PlaylistGraphState = Annotation.Root({
   retryCount: Annotation<number>({
     reducer: mergeRetryCount,
     default: () => 0,
+  }),
+  retryOutcome: Annotation<RetryOutcome>({
+    reducer: (_left, right) => right,
+    default: () => 'not_needed',
   }),
   metrics: Annotation<PlaylistGraphMetrics, PlaylistGraphMetricsUpdate>({
     reducer: mergePlaylistMetrics,

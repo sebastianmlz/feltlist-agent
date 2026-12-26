@@ -105,6 +105,7 @@ function buildFinalPlaylist(state: PlaylistGraphStateType): AssembledPlaylist {
     metrics: {
       llmCalls: state.metrics.llmCalls,
       retryCount: state.retryCount,
+      retryOutcome: state.retryOutcome,
       resolvedCount: state.resolvedTracks.length,
       fallbackUsedCount: state.metrics.fallbackUsedCount,
       latencyMs: 145,
@@ -379,6 +380,7 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
           pendingProposals: fill.proposedTracks,
           proposedTracks: fill.proposedTracks,
           retryCount: state.retryCount + 1,
+          retryOutcome: 'succeeded',
           metrics: { llmCallsDelta: 1 },
         };
       })
@@ -529,6 +531,7 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
       metrics: {
         llmCalls: 2,
         retryCount: 1,
+        retryOutcome: 'succeeded',
         resolvedCount: 3,
         fallbackUsedCount: 1,
         latencyMs: 145,

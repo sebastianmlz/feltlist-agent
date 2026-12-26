@@ -86,8 +86,13 @@ export function createFillGapsNode(
       : FILL_GAPS_DEFAULT_TEMPERATURE;
 
   return async (state, config) => {
-    const { gapReport, retryCount } = state;
-    if (retryCount >= MAX_LLM_RETRIES || !gapReport || gapReport.satisfied) {
+    const { gapReport, retryCount, retryOutcome } = state;
+    if (
+      retryCount >= MAX_LLM_RETRIES ||
+      retryOutcome !== 'not_needed' ||
+      !gapReport ||
+      gapReport.satisfied
+    ) {
       return { pendingProposals: [] };
     }
 
@@ -100,7 +105,7 @@ export function createFillGapsNode(
       if (deadlineAtMs - currentMs < minRemainingBudgetMs || retryRemainingMs <= 0) {
         signal?.throwIfAborted();
         logger.warn('Skipping retry due to limited remaining time. Keeping first-pass tracks.');
-        return { retryCount: retryCount + 1, pendingProposals: [] };
+        return { retryOutcome: 'skipped_budget', pendingProposals: [] };
       }
     }
     const prompt = buildFillGapsPrompt({ ...state, gapReport });
@@ -132,7 +137,7 @@ export function createFillGapsNode(
         );
         if (result.timedOut) {
           logger.warn('Retry timed out. Keeping first-pass tracks.');
-          return { ...attempt, pendingProposals: [] };
+          return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
         }
         output = result.value;
       }
@@ -142,10 +147,15 @@ export function createFillGapsNode(
         throw error;
       }
       logger.warn(`Retry failed (${reason}). Keeping tracks from the first pass.`);
-      return { ...attempt, pendingProposals: [] };
+      return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
     }
 
     const proposals = filterNewFillGapsProposals(output.proposedTracks, state);
-    return { ...attempt, pendingProposals: proposals, proposedTracks: [...proposals] };
+    return {
+      ...attempt,
+      retryOutcome: 'succeeded',
+      pendingProposals: proposals,
+      proposedTracks: [...proposals],
+    };
   };
 }
