@@ -29,7 +29,7 @@
     - **Tester:** añade unitarios en `playlists.service.spec.ts` (`options.signal` ya abortada, abortada en vuelo cancelando runner y rechazando con `AbortError` en lugar de `504`, limpieza de listener y timer en éxito/error/timeout), en `playlists.controller.spec.ts` (cierre prematuro `!writableEnded` abortando señal y limpiando listener, cierre normal `writableEnded: true` sin abortar, respuesta ya destruida y carrera al resolver; preservando metadata Swagger), y en `http-exception.filter.spec.ts` (retorno sin escrituras ni `Logger.error` cuando `res.destroyed || res.writableEnded || res.headersSent`).
     - **Implementador:** añade `GeneratePlaylistOptions` y soporte de `options?.signal` en `PlaylistsService.generate`, conecta detección de cierre prematuro de `res` (`@Res({ passthrough: true }) res?: Response`) con limpieza en `finally` en `PlaylistsController.generate`, y añade guarda temprana en `HttpExceptionFilter.catch` para evitar escrituras tardías sobre respuestas cerradas/destruidas.
 
-- [ ] **T4 — (#98, #99, #109) Escenarios E2E offline de presupuestos de tiempo y desconexión de cliente HTTP**
+- [x] **T4 — (#98, #99, #109) Escenarios E2E offline de presupuestos de tiempo y desconexión de cliente HTTP**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5, CA-6
   - `archivos:` `test/resilience.e2e-spec.ts`
   - `complejidad:` media
