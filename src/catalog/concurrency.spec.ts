@@ -97,6 +97,8 @@ describe('catalog.types', () => {
       itunesOptions?: ItunesSearchOptions;
       matchOptions?: TrackMatchOptions;
       allowExplicit?: boolean;
+      signal?: AbortSignal;
+      deadlineAtMs?: number;
     }>();
 
     const proposal: CatalogTrackProposal = {

@@ -479,9 +479,12 @@ describe('AgentModule & agent barrel', () => {
       expect(callOrder).toEqual(['llm', 'catalog']);
       expect(llm.generateStructured).toHaveBeenCalledTimes(1);
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
-      expect(catalog.resolveBatch).toHaveBeenCalledWith(expectedProposals, {
-        allowExplicit: false,
-      });
+      expect(catalog.resolveBatch).toHaveBeenCalledWith(
+        expectedProposals,
+        expect.objectContaining({
+          allowExplicit: false,
+        }),
+      );
 
       expect(finalState.prompt).toBe(prompt);
       expect(finalState.title).toBe(planOutput.title);
@@ -964,9 +967,13 @@ describe('AgentModule & agent barrel', () => {
       expect(callOrder).toEqual(['llm', 'catalog', 'llm', 'catalog']);
       expect(llm.generateStructured).toHaveBeenCalledTimes(2);
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
-      expect(catalog.resolveBatch).toHaveBeenNthCalledWith(2, [khruangbinProposal], {
-        allowExplicit: false,
-      });
+      expect(catalog.resolveBatch).toHaveBeenNthCalledWith(
+        2,
+        [khruangbinProposal],
+        expect.objectContaining({
+          allowExplicit: false,
+        }),
+      );
       expect(finalState.validatedTracks).toEqual([tameTrack, sodaTrack, khruangbinTrack]);
       expect(finalState.gapReport).toEqual({
         satisfied: true,

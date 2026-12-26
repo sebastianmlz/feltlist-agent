@@ -184,6 +184,8 @@ describe('fill-gaps.node', () => {
       expectTypeOf<FillGapsNodeOptions>().toEqualTypeOf<{
         temperature?: number;
         timeoutMs?: number;
+        now?: () => number;
+        minRemainingBudgetMs?: number;
       }>();
 
       expectTypeOf<FillGapsNodeFn>().toEqualTypeOf<
@@ -664,6 +666,86 @@ describe('fill-gaps.node', () => {
         expect(fake.generateStructured).toHaveBeenCalledTimes(1);
       }
       expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CA-2: deadline budget guard', () => {
+    it('CA-2: skips LLM retry when validatedTracks is non-empty and remaining budget is below 2000 ms', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [makeProposal()] } });
+      const fixedNow = 1_700_000_010_000;
+      const node = createFillGapsNode(fake.provider, {
+        now: () => fixedNow,
+      });
+
+      const update = await node(makeState({ retryCount: 0 }), {
+        configurable: { deadlineAtMs: fixedNow + 1_999 },
+      });
+
+      expect(fake.generateStructured).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(update).toEqual({
+        retryCount: 1,
+        pendingProposals: [],
+      });
+      expect('metrics' in update).toBe(false);
+    });
+
+    it('CA-2: honors custom minRemainingBudgetMs and executes LLM retry when remaining budget is sufficient', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const freshProposal = makeProposal({ artist: 'Beach House', title: 'Space Song' });
+      const fixedNow = 1_700_000_010_000;
+
+      const skippedFake = createFakeLlmProvider({
+        rawResponse: { proposedTracks: [freshProposal] },
+      });
+      const skippedNode = createFillGapsNode(skippedFake.provider, {
+        now: () => fixedNow,
+        minRemainingBudgetMs: 3_000,
+      });
+
+      const skippedUpdate = await skippedNode(makeState(), {
+        configurable: { deadlineAtMs: fixedNow + 2_500 },
+      });
+
+      expect(skippedFake.generateStructured).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(skippedUpdate).toEqual({ retryCount: 1, pendingProposals: [] });
+
+      const allowedFake = createFakeLlmProvider({
+        rawResponse: { proposedTracks: [freshProposal] },
+      });
+      const allowedNode = createFillGapsNode(allowedFake.provider, {
+        now: () => fixedNow,
+        minRemainingBudgetMs: 3_000,
+      });
+
+      const allowedUpdate = await allowedNode(makeState(), {
+        configurable: { deadlineAtMs: fixedNow + 3_000 },
+      });
+
+      expect(allowedFake.generateStructured).toHaveBeenCalledTimes(1);
+      expect(allowedUpdate.pendingProposals).toEqual([freshProposal]);
+      expect(allowedUpdate.retryCount).toBe(1);
+      expect(allowedUpdate.metrics).toEqual({ llmCallsDelta: 1 });
+    });
+
+    it('CA-2: still calls LLM when validatedTracks is empty even if remaining budget is below 2000 ms', async () => {
+      const freshProposal = makeProposal({ artist: 'Phoenix', title: '1901' });
+      const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [freshProposal] } });
+      const fixedNow = 1_700_000_010_000;
+      const node = createFillGapsNode(fake.provider, {
+        now: () => fixedNow,
+      });
+
+      const update = await node(makeState({ validatedTracks: [], resolvedTracks: [] }), {
+        configurable: { deadlineAtMs: fixedNow + 500 },
+      });
+
+      expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+      expect(update.pendingProposals).toEqual([freshProposal]);
+      expect(update.retryCount).toBe(1);
+      expect(update.metrics).toEqual({ llmCallsDelta: 1 });
     });
   });
 });
