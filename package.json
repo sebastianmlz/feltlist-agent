@@ -17,6 +17,7 @@
     "test:hooks": "node --test .agents/hooks/reglas.test.mjs",
     "eval:playlists": "nest build && node dist/evals/eval-playlists.cli.js",
     "eval:compare": "nest build && node dist/evals/eval-compare.cli.js",
+    "smoke:catalog": "nest build && node dist/catalog/smoke-catalog.cli.js",
     "openapi:export": "nest build && node dist/openapi-export.js"
   },
   "dependencies": {
