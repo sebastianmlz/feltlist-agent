@@ -180,6 +180,56 @@
           "prompt"
         ]
       },
+      "PlaylistFulfillmentDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "example": "complete"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "insufficient_tracks",
+              "insufficient_duration",
+              "duration_exceeds_target",
+              "duration_outside_tolerance"
+            ],
+            "example": null
+          },
+          "missingTracks": {
+            "type": "number",
+            "example": 0
+          },
+          "missingDurationSec": {
+            "type": "number",
+            "example": 0
+          },
+          "durationDeltaSec": {
+            "type": "number",
+            "nullable": true,
+            "example": null
+          },
+          "durationWithinTolerance": {
+            "type": "boolean",
+            "nullable": true,
+            "example": null
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "missingTracks",
+          "missingDurationSec",
+          "durationDeltaSec",
+          "durationWithinTolerance"
+        ]
+      },
       "PlaylistConstraintsAppliedDto": {
         "type": "object",
         "properties": {
@@ -434,6 +484,9 @@
           "trackCount": {
             "type": "number"
           },
+          "fulfillment": {
+            "$ref": "#/components/schemas/PlaylistFulfillmentDto"
+          },
           "constraintsApplied": {
             "$ref": "#/components/schemas/PlaylistConstraintsAppliedDto"
           },
@@ -456,6 +509,7 @@
           "coverCollageUrls",
           "totalDurationSec",
           "trackCount",
+          "fulfillment",
           "constraintsApplied",
           "attribution",
           "metrics",

@@ -9,7 +9,13 @@ import {
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
 import type { ParsedConstraints } from '../schemas';
-import type { AssembledPlaylist, PlaylistGraphStateType, PlaylistResponseMetrics } from '../state';
+import type {
+  AssembledPlaylist,
+  PlaylistFulfillment,
+  PlaylistGapReport,
+  PlaylistGraphStateType,
+  PlaylistResponseMetrics,
+} from '../state';
 import {
   ASSEMBLE_RESPONSE_NODE_NAME,
   MAX_COVER_COLLAGE_URLS,
@@ -18,6 +24,7 @@ import {
   createAssembleResponseNode,
   extractCoverCollageUrls,
   resolveFinalAttribution,
+  resolvePlaylistFulfillment,
   type AssembleResponseNodeFn,
   type AssembleResponseNodeOptions,
   type AssembleResponseResult,
@@ -153,6 +160,13 @@ describe('assemble-response.node', () => {
       >();
       expectTypeOf(computeLatencyMs).toEqualTypeOf<
         (startedAtMs: number, nowMs: number) => number
+      >();
+      expectTypeOf(resolvePlaylistFulfillment).toEqualTypeOf<
+        (
+          gapReport: PlaylistGapReport | null,
+          constraints: ParsedConstraints | null,
+          totalDurationSec: number,
+        ) => PlaylistFulfillment
       >();
       expectTypeOf(assembleResponse).toEqualTypeOf<
         (
@@ -329,6 +343,248 @@ describe('assemble-response.node', () => {
     });
   });
 
+  describe('resolvePlaylistFulfillment', () => {
+    it('CA-1: returns complete fulfillment with null duration fields when no targetDurationSec was requested', () => {
+      const gapSatisfied: PlaylistGapReport = {
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      };
+
+      expect(resolvePlaylistFulfillment(gapSatisfied, createConstraints(), 900)).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      });
+      expect(
+        resolvePlaylistFulfillment(
+          null,
+          { allowExplicit: true, popularityBalance: 'balanced', moodTags: ['chill'] },
+          1200,
+        ),
+      ).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      });
+      expect(resolvePlaylistFulfillment(null, null, 600)).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      });
+    });
+
+    it('CA-1: populates durationDeltaSec and durationWithinTolerance when targetDurationSec is satisfied within ±5%', () => {
+      const constraints = createConstraints({
+        targetTrackCount: undefined,
+        targetDurationSec: 600,
+      });
+      const gapSatisfied: PlaylistGapReport = {
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      };
+
+      expect(resolvePlaylistFulfillment(gapSatisfied, constraints, 600)).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 0,
+        durationWithinTolerance: true,
+      });
+      expect(resolvePlaylistFulfillment(gapSatisfied, constraints, 570)).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: -30,
+        durationWithinTolerance: true,
+      });
+      expect(resolvePlaylistFulfillment(gapSatisfied, constraints, 630)).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 30,
+        durationWithinTolerance: true,
+      });
+    });
+
+    it('CA-1: maps partial gap reports for insufficient_tracks, insufficient_duration, and duration_exceeds_target', () => {
+      expect(
+        resolvePlaylistFulfillment(
+          {
+            satisfied: false,
+            missingTracks: 2,
+            missingDurationSec: 0,
+            reason: 'insufficient_tracks',
+          },
+          createConstraints({ targetTrackCount: 5 }),
+          600,
+        ),
+      ).toEqual({
+        status: 'partial',
+        reason: 'insufficient_tracks',
+        missingTracks: 2,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      });
+
+      expect(
+        resolvePlaylistFulfillment(
+          {
+            satisfied: false,
+            missingTracks: 0,
+            missingDurationSec: 180,
+            reason: 'insufficient_duration',
+          },
+          createConstraints({ targetTrackCount: undefined, targetDurationSec: 600 }),
+          420,
+        ),
+      ).toEqual({
+        status: 'partial',
+        reason: 'insufficient_duration',
+        missingTracks: 0,
+        missingDurationSec: 180,
+        durationDeltaSec: -180,
+        durationWithinTolerance: false,
+      });
+
+      expect(
+        resolvePlaylistFulfillment(
+          {
+            satisfied: false,
+            missingTracks: 0,
+            missingDurationSec: 0,
+            reason: 'duration_exceeds_target',
+          },
+          createConstraints({ targetTrackCount: undefined, targetDurationSec: 300 }),
+          400,
+        ),
+      ).toEqual({
+        status: 'partial',
+        reason: 'duration_exceeds_target',
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 100,
+        durationWithinTolerance: false,
+      });
+    });
+
+    it('CA-1: falls back deterministically when gapReport.reason is missing or unrecognized', () => {
+      expect(
+        resolvePlaylistFulfillment(
+          { satisfied: false, missingTracks: 1, missingDurationSec: 0, reason: 'unexpected' },
+          createConstraints({ targetTrackCount: 3 }),
+          400,
+        ).reason,
+      ).toBe('insufficient_tracks');
+
+      expect(
+        resolvePlaylistFulfillment(
+          { satisfied: false, missingTracks: 0, missingDurationSec: 120 },
+          createConstraints({ targetTrackCount: undefined, targetDurationSec: 600 }),
+          480,
+        ).reason,
+      ).toBe('insufficient_duration');
+
+      expect(
+        resolvePlaylistFulfillment(
+          { satisfied: false, missingTracks: 0, missingDurationSec: 0 },
+          createConstraints({ targetTrackCount: undefined, targetDurationSec: 300 }),
+          380,
+        ).reason,
+      ).toBe('duration_exceeds_target');
+    });
+
+    it('CA-2: handles combined mode (targetTrackCount + targetDurationSec) across missing tracks, in-tolerance, and out-of-tolerance duration', () => {
+      const combined = createConstraints({
+        targetTrackCount: 3,
+        targetDurationSec: 600,
+      });
+
+      // Missing tracks
+      expect(
+        resolvePlaylistFulfillment(
+          {
+            satisfied: false,
+            missingTracks: 1,
+            missingDurationSec: 0,
+            reason: 'insufficient_tracks',
+          },
+          combined,
+          420,
+        ),
+      ).toEqual({
+        status: 'partial',
+        reason: 'insufficient_tracks',
+        missingTracks: 1,
+        missingDurationSec: 180,
+        durationDeltaSec: -180,
+        durationWithinTolerance: false,
+      });
+
+      // Exact count and duration within ±5%
+      expect(
+        resolvePlaylistFulfillment(
+          { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
+          combined,
+          615,
+        ),
+      ).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 15,
+        durationWithinTolerance: true,
+      });
+
+      // Exact count and duration BELOW -5%
+      expect(
+        resolvePlaylistFulfillment(
+          { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
+          combined,
+          500,
+        ),
+      ).toEqual({
+        status: 'partial',
+        reason: 'duration_outside_tolerance',
+        missingTracks: 0,
+        missingDurationSec: 100,
+        durationDeltaSec: -100,
+        durationWithinTolerance: false,
+      });
+
+      // Exact count and duration ABOVE +5%
+      expect(
+        resolvePlaylistFulfillment(
+          { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
+          combined,
+          720,
+        ),
+      ).toEqual({
+        status: 'partial',
+        reason: 'duration_outside_tolerance',
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 120,
+        durationWithinTolerance: false,
+      });
+    });
+  });
+
   describe('assembleResponse and createAssembleResponseNode', () => {
     it('CA-1: assembles collage, exact duration, trackCount, and preserves tracks without preview', () => {
       const trackA = createTrack({
@@ -400,6 +656,14 @@ describe('assemble-response.node', () => {
       ]);
       expect(playlist.trackCount).toBe(5);
       expect(playlist.totalDurationSec).toBe(200 + 185 + 210 + 155 + 250);
+      expect(playlist.fulfillment).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      });
       expect(playlist.tracks).toHaveLength(5);
       expect(playlist.tracks[1]).toEqual(trackB);
       expect(playlist.tracks[1]?.previewUrl).toBeNull();
@@ -524,7 +788,55 @@ describe('assemble-response.node', () => {
       const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_250 });
       expect(finalPlaylist.trackCount).toBe(2);
       expect(finalPlaylist.totalDurationSec).toBe(400);
+      expect(finalPlaylist.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'insufficient_tracks',
+        missingTracks: 1,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      });
       expect(finalPlaylist.metrics.retryCount).toBe(1);
+    });
+
+    it('CA-2: assembleResponse exposes duration_outside_tolerance in combined mode when trackCount is met', () => {
+      const tracks = [
+        createTrack({ deezerTrackId: '1', durationSec: 180 }),
+        createTrack({ deezerTrackId: '2', durationSec: 170 }),
+      ];
+      const belowState = createState({
+        constraints: createConstraints({ targetTrackCount: 2, targetDurationSec: 600 }),
+        validatedTracks: tracks,
+        resolvedTracks: tracks,
+        gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
+      });
+      expect(assembleResponse(belowState, { now: () => 1_700_000_000_100 }).finalPlaylist.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'duration_outside_tolerance',
+        missingTracks: 0,
+        missingDurationSec: 250,
+        durationDeltaSec: -250,
+        durationWithinTolerance: false,
+      });
+
+      const aboveTracks = [
+        createTrack({ deezerTrackId: '1', durationSec: 360 }),
+        createTrack({ deezerTrackId: '2', durationSec: 360 }),
+      ];
+      const aboveState = createState({
+        constraints: createConstraints({ targetTrackCount: 2, targetDurationSec: 600 }),
+        validatedTracks: aboveTracks,
+        resolvedTracks: aboveTracks,
+        gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
+      });
+      expect(assembleResponse(aboveState, { now: () => 1_700_000_000_100 }).finalPlaylist.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'duration_outside_tolerance',
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 120,
+        durationWithinTolerance: false,
+      });
     });
 
     it('CA-4: propagates retryOutcome and retryCount accurately across all retry outcomes', () => {

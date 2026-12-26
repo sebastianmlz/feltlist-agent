@@ -6,7 +6,7 @@
 | --- | --- | --- | :-: | --- | --- |
 | T1 | #106 | Codex `gpt-6.3-astra` (medium) | 0 | ninguno | Tester `gemini-helium` (high), Evaluador `gemini-4-neon` (medium). `pnpm openapi:export` ejecutado. |
 | T2 | #110 | Antigravity `gemini-4-neon` (medium) | 0 | Codex `gpt-6.3-astra` (medium) sin cuota → `gemini-4-neon` (medium); Tester → `gemini-4-neon` (medium) | Tester `gemini-helium` (high) + `gemini-4-neon` (medium) para 8 fixtures existentes con `retryOutcome`, Evaluador `gemini-4-neon` (medium). `pnpm openapi:export` ejecutado. |
-| T3 | #102 | | 0 | ninguno | |
+| T3 | #102 | Antigravity `gemini-4-neon` (medium) | 0 | Codex en límite de uso → `gemini-4-neon` (medium) | Tester `gemini-helium` (high) actualizó 11 archivos (incluyendo fixtures con `fulfillment`), Evaluador `gemini-4-neon` (medium). `pnpm openapi:export` ejecutado. |
 | T4 | #116, #117 | | 0 | ninguno | |
 
 ## Auditorías
@@ -22,5 +22,5 @@
 | --- | --- | :-: |
 | T1 | ninguna | — |
 | T2 | ninguna | — |
-| T3 | | — |
+| T3 | ninguna | — |
 | T4 | | — |

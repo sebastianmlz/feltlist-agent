@@ -85,6 +85,14 @@ function createPlaylist(overrides: Partial<AssembledPlaylist> = {}): AssembledPl
     totalDurationSec:
       overrides.totalDurationSec ?? tracks.reduce((sum, track) => sum + track.durationSec, 0),
     trackCount: overrides.trackCount ?? tracks.length,
+    fulfillment: overrides.fulfillment ?? {
+      status: 'complete',
+      reason: null,
+      missingTracks: 0,
+      missingDurationSec: 0,
+      durationDeltaSec: null,
+      durationWithinTolerance: null,
+    },
     constraintsApplied: overrides.constraintsApplied ?? createConstraints(),
     attribution: overrides.attribution ?? {
       providers: ['deezer'],

@@ -513,6 +513,14 @@ describe('AgentModule & agent barrel', () => {
         coverCollageUrls: [DEEZER_COVER_URL],
         totalDurationSec: 679,
         trackCount: 2,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: planOutput.constraints,
         attribution: {
           providers: ['deezer', 'itunes'],
@@ -804,6 +812,14 @@ describe('AgentModule & agent barrel', () => {
           0,
         ),
         trackCount: 2,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: {
           targetTrackCount: 2,
           allowExplicit: false,
@@ -994,6 +1010,14 @@ describe('AgentModule & agent barrel', () => {
         coverCollageUrls: [DEEZER_COVER_URL],
         totalDurationSec: 1011,
         trackCount: 3,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: {
           targetTrackCount: 3,
           allowExplicit: false,
@@ -1179,6 +1203,14 @@ describe('AgentModule & agent barrel', () => {
         coverCollageUrls: [DEEZER_COVER_URL],
         totalDurationSec: 554,
         trackCount: 2,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: {
           targetTrackCount: 2,
           allowExplicit: false,

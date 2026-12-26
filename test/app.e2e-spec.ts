@@ -11,6 +11,8 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  FULFILLMENT_REASONS,
+  PLAYLIST_FULFILLMENT_STATUSES,
   PlaylistGraphRunner,
   RETRY_OUTCOMES,
   type AssembledPlaylist,
@@ -32,6 +34,14 @@ function createAssembledPlaylist(): AssembledPlaylist {
     ],
     totalDurationSec: 390,
     trackCount: 2,
+    fulfillment: {
+      status: 'partial',
+      reason: 'insufficient_duration',
+      missingTracks: 0,
+      missingDurationSec: 1410,
+      durationDeltaSec: -1410,
+      durationWithinTolerance: false,
+    },
     constraintsApplied: {
       targetDurationSec: 1800,
       allowExplicit: false,
@@ -230,6 +240,79 @@ describe('AppController (e2e)', () => {
     });
   });
 
+  it('CA-1 & CA-2: POST /playlists/generate exposes fulfillment for complete, partial, and combined duration_outside_tolerance responses', async () => {
+    const base = createAssembledPlaylist();
+    const cases: Array<{ label: string; playlist: AssembledPlaylist }> = [
+      {
+        label: 'complete',
+        playlist: {
+          ...base,
+          totalDurationSec: 1800,
+          fulfillment: {
+            status: 'complete',
+            reason: null,
+            missingTracks: 0,
+            missingDurationSec: 0,
+            durationDeltaSec: 0,
+            durationWithinTolerance: true,
+          },
+        },
+      },
+      {
+        label: 'partial insufficient_tracks',
+        playlist: {
+          ...base,
+          constraintsApplied: {
+            targetTrackCount: 3,
+            allowExplicit: false,
+            popularityBalance: 'balanced',
+            moodTags: ['lofi'],
+          },
+          fulfillment: {
+            status: 'partial',
+            reason: 'insufficient_tracks',
+            missingTracks: 1,
+            missingDurationSec: 0,
+            durationDeltaSec: null,
+            durationWithinTolerance: null,
+          },
+        },
+      },
+      {
+        label: 'combined duration_outside_tolerance',
+        playlist: {
+          ...base,
+          constraintsApplied: {
+            targetTrackCount: 2,
+            targetDurationSec: 600,
+            allowExplicit: false,
+            popularityBalance: 'balanced',
+            moodTags: ['lofi'],
+          },
+          totalDurationSec: 390,
+          fulfillment: {
+            status: 'partial',
+            reason: 'duration_outside_tolerance',
+            missingTracks: 0,
+            missingDurationSec: 210,
+            durationDeltaSec: -210,
+            durationWithinTolerance: false,
+          },
+        },
+      },
+    ];
+
+    for (const { playlist } of cases) {
+      runMock.mockResolvedValueOnce(createGraphState('chill lofi for studying', playlist));
+      const response = await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .send({ prompt: 'chill lofi for studying' })
+        .expect(200);
+
+      expect((response.body as { fulfillment?: unknown }).fulfillment).toEqual(playlist.fulfillment);
+    }
+  });
+
   it.each([
     { label: 'empty body', payload: {} },
     { label: 'empty prompt', payload: { prompt: '' } },
@@ -415,6 +498,43 @@ describe('AppController (e2e)', () => {
         expect(retryOutcomeProperty.example).toBe('not_needed');
       }
       expect(metricsSchema.required).toContain('retryOutcome');
+    }
+
+    const responseSchema = liveDocument.components?.schemas?.GeneratePlaylistResponseDto;
+    expect(isSchemaObject(responseSchema)).toBe(true);
+    if (isSchemaObject(responseSchema)) {
+      expect(responseSchema.properties?.fulfillment).toEqual({
+        $ref: '#/components/schemas/PlaylistFulfillmentDto',
+      });
+      expect(responseSchema.required).toContain('fulfillment');
+    }
+
+    const fulfillmentSchema = liveDocument.components?.schemas?.PlaylistFulfillmentDto;
+    expect(isSchemaObject(fulfillmentSchema)).toBe(true);
+    if (isSchemaObject(fulfillmentSchema)) {
+      const statusProperty = fulfillmentSchema.properties?.status;
+      expect(isSchemaObject(statusProperty)).toBe(true);
+      if (isSchemaObject(statusProperty)) {
+        expect(statusProperty.enum).toEqual([...PLAYLIST_FULFILLMENT_STATUSES]);
+      }
+
+      const reasonProperty = fulfillmentSchema.properties?.reason;
+      expect(isSchemaObject(reasonProperty)).toBe(true);
+      if (isSchemaObject(reasonProperty)) {
+        expect(reasonProperty.nullable).toBe(true);
+        expect(reasonProperty.enum).toEqual([...FULFILLMENT_REASONS]);
+      }
+
+      for (const requiredField of [
+        'status',
+        'reason',
+        'missingTracks',
+        'missingDurationSec',
+        'durationDeltaSec',
+        'durationWithinTolerance',
+      ]) {
+        expect(fulfillmentSchema.required).toContain(requiredField);
+      }
     }
 
     expect(exportedDocument).toEqual(liveDocument);

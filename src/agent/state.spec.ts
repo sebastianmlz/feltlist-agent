@@ -9,6 +9,8 @@ import {
 } from '@/catalog';
 import type { ParsedConstraints, ProposedTrack } from './schemas';
 import {
+  FULFILLMENT_REASONS,
+  PLAYLIST_FULFILLMENT_STATUSES,
   PlaylistGraphState,
   RETRY_OUTCOMES,
   mergeCatalogAttribution,
@@ -20,6 +22,9 @@ import {
 } from './state';
 import type {
   AssembledPlaylist,
+  FulfillmentReason,
+  PlaylistFulfillment,
+  PlaylistFulfillmentStatus,
   PlaylistGapReport,
   PlaylistGraphMetrics,
   PlaylistGraphMetricsUpdate,
@@ -565,6 +570,22 @@ describe('PlaylistGraphState', () => {
     }>();
 
     expect(RETRY_OUTCOMES).toEqual(['not_needed', 'succeeded', 'failed', 'skipped_budget']);
+    expect(PLAYLIST_FULFILLMENT_STATUSES).toEqual(['complete', 'partial']);
+    expect(FULFILLMENT_REASONS).toEqual([
+      'insufficient_tracks',
+      'insufficient_duration',
+      'duration_exceeds_target',
+      'duration_outside_tolerance',
+    ]);
+    expectTypeOf<PlaylistFulfillment>().toEqualTypeOf<{
+      status: PlaylistFulfillmentStatus;
+      reason: FulfillmentReason | null;
+      missingTracks: number;
+      missingDurationSec: number;
+      durationDeltaSec: number | null;
+      durationWithinTolerance: boolean | null;
+    }>();
+    expectTypeOf<AssembledPlaylist['fulfillment']>().toEqualTypeOf<PlaylistFulfillment>();
 
     const update: PlaylistGraphUpdateType = {
       metrics: { llmCallsDelta: 1, fallbackUsedDelta: 1, startedAtMs: 1_700_000_000_000 },
@@ -681,6 +702,14 @@ describe('PlaylistGraphState', () => {
       coverCollageUrls: [track1.coverUrl!, track2.coverUrl!],
       totalDurationSec: track1.durationSec + track2.durationSec,
       trackCount: 2,
+      fulfillment: {
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: track1.durationSec + track2.durationSec - 2400,
+        durationWithinTolerance: false,
+      },
       constraintsApplied: constraints2,
       attribution: {
         providers: ['deezer', 'itunes'],

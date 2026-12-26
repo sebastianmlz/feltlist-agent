@@ -81,6 +81,14 @@ function createPlaylist(overrides: Partial<AssembledPlaylist> = {}): AssembledPl
     coverCollageUrls: tracks.slice(0, 4).flatMap((t) => (t.coverUrl ? [t.coverUrl] : [])),
     totalDurationSec,
     trackCount,
+    fulfillment: overrides.fulfillment ?? {
+      status: 'complete',
+      reason: null,
+      missingTracks: 0,
+      missingDurationSec: 0,
+      durationDeltaSec: null,
+      durationWithinTolerance: null,
+    },
     constraintsApplied: overrides.constraintsApplied ?? createConstraints(),
     attribution: overrides.attribution ?? {
       providers: ['deezer'],

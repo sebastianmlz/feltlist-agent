@@ -1,9 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  FULFILLMENT_REASONS,
+  PLAYLIST_FULFILLMENT_STATUSES,
   POPULARITY_BALANCES,
   RETRY_OUTCOMES,
   type AssembledPlaylist,
+  type FulfillmentReason,
   type ParsedConstraints,
+  type PlaylistFulfillment,
+  type PlaylistFulfillmentStatus,
   type PlaylistResponseMetrics,
   type PopularityBalance,
   type RetryOutcome,
@@ -145,6 +150,26 @@ export class PlaylistMetricsDto implements PlaylistResponseMetrics {
   latencyMs!: number;
 }
 
+export class PlaylistFulfillmentDto implements PlaylistFulfillment {
+  @ApiProperty({ enum: PLAYLIST_FULFILLMENT_STATUSES, example: 'complete' })
+  status!: PlaylistFulfillmentStatus;
+
+  @ApiProperty({ type: String, nullable: true, enum: FULFILLMENT_REASONS, example: null })
+  reason!: FulfillmentReason | null;
+
+  @ApiProperty({ type: Number, example: 0 })
+  missingTracks!: number;
+
+  @ApiProperty({ type: Number, example: 0 })
+  missingDurationSec!: number;
+
+  @ApiProperty({ type: Number, nullable: true, example: null })
+  durationDeltaSec!: number | null;
+
+  @ApiProperty({ type: Boolean, nullable: true, example: null })
+  durationWithinTolerance!: boolean | null;
+}
+
 export class GeneratePlaylistResponseDto implements AssembledPlaylist {
   @ApiProperty()
   title!: string;
@@ -160,6 +185,9 @@ export class GeneratePlaylistResponseDto implements AssembledPlaylist {
 
   @ApiProperty()
   trackCount!: number;
+
+  @ApiProperty({ type: () => PlaylistFulfillmentDto })
+  fulfillment!: PlaylistFulfillmentDto;
 
   @ApiProperty({ type: () => PlaylistConstraintsAppliedDto })
   constraintsApplied!: PlaylistConstraintsAppliedDto;

@@ -21,6 +21,14 @@ function createAssembledPlaylist(): AssembledPlaylist {
     ],
     totalDurationSec: 420,
     trackCount: 2,
+    fulfillment: {
+      status: 'partial',
+      reason: 'insufficient_duration',
+      missingTracks: 0,
+      missingDurationSec: 1380,
+      durationDeltaSec: -1380,
+      durationWithinTolerance: false,
+    },
     constraintsApplied: {
       targetDurationSec: 1800,
       allowExplicit: false,

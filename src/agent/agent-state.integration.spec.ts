@@ -100,6 +100,14 @@ function buildFinalPlaylist(state: PlaylistGraphStateType): AssembledPlaylist {
     coverCollageUrls,
     totalDurationSec,
     trackCount: state.validatedTracks.length,
+    fulfillment: {
+      status: 'complete',
+      reason: null,
+      missingTracks: 0,
+      missingDurationSec: 0,
+      durationDeltaSec: null,
+      durationWithinTolerance: null,
+    },
     constraintsApplied: state.constraints!,
     attribution: state.attribution,
     metrics: {
@@ -517,6 +525,14 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
       coverCollageUrls: [daftPunkItunes.coverUrl!, tameImpalaDeezer.coverUrl!],
       totalDurationSec: daftPunkItunes.durationSec + tameImpalaDeezer.durationSec,
       trackCount: 2,
+      fulfillment: {
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      },
       constraintsApplied: {
         targetTrackCount: 2,
         allowExplicit: false,

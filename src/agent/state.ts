@@ -37,6 +37,26 @@ export const RETRY_OUTCOMES = [
 ] as const;
 export type RetryOutcome = (typeof RETRY_OUTCOMES)[number];
 
+export const PLAYLIST_FULFILLMENT_STATUSES = ['complete', 'partial'] as const;
+export type PlaylistFulfillmentStatus = (typeof PLAYLIST_FULFILLMENT_STATUSES)[number];
+
+export const FULFILLMENT_REASONS = [
+  'insufficient_tracks',
+  'insufficient_duration',
+  'duration_exceeds_target',
+  'duration_outside_tolerance',
+] as const;
+export type FulfillmentReason = (typeof FULFILLMENT_REASONS)[number];
+
+export interface PlaylistFulfillment {
+  status: PlaylistFulfillmentStatus;
+  reason: FulfillmentReason | null;
+  missingTracks: number;
+  missingDurationSec: number;
+  durationDeltaSec: number | null;
+  durationWithinTolerance: boolean | null;
+}
+
 export interface PlaylistResponseMetrics {
   llmCalls: number;
   retryCount: number;
@@ -52,6 +72,7 @@ export interface AssembledPlaylist {
   coverCollageUrls: string[];
   totalDurationSec: number;
   trackCount: number;
+  fulfillment: PlaylistFulfillment;
   constraintsApplied: ParsedConstraints;
   attribution: CatalogAttribution;
   metrics: PlaylistResponseMetrics;

@@ -29,6 +29,14 @@ function createPlaylistResponse(): GeneratePlaylistResponseDto {
     coverCollageUrls: ['https://e-cdns-images.dzcdn.net/images/cover/10/250x250.jpg'],
     totalDurationSec: 240,
     trackCount: 1,
+    fulfillment: {
+      status: 'complete',
+      reason: null,
+      missingTracks: 0,
+      missingDurationSec: 0,
+      durationDeltaSec: null,
+      durationWithinTolerance: null,
+    },
     constraintsApplied: {
       allowExplicit: false,
       popularityBalance: 'discovery',
