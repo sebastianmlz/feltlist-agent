@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { EventEmitter } from 'node:events';
 import { HttpStatus, RequestMethod } from '@nestjs/common';
 import {
   HTTP_CODE_METADATA,
@@ -8,6 +9,7 @@ import {
 } from '@nestjs/common/constants';
 import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
 import { Test } from '@nestjs/testing';
+import type { Response } from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { DomainException, ERROR_CODES, ErrorEnvelopeDto } from '@/common';
@@ -181,5 +183,142 @@ describe('PlaylistsController', () => {
     expect(ERROR_CODES).toContain('REQUEST_TIMEOUT');
     expect(responses?.['504']?.type).toBe(ErrorEnvelopeDto);
     expect(responses?.['504']?.description).toBe('Request or upstream timed out');
+  });
+
+  describe('client disconnect handling (CA-5)', () => {
+    interface MockResponse extends EventEmitter {
+      destroyed: boolean;
+      writableEnded: boolean;
+    }
+
+    function createMockResponse(
+      overrides: Partial<{ destroyed: boolean; writableEnded: boolean }> = {},
+    ): MockResponse {
+      const res = new EventEmitter() as MockResponse;
+      res.destroyed = overrides.destroyed ?? false;
+      res.writableEnded = overrides.writableEnded ?? false;
+      return res;
+    }
+
+    function createDeferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it('CA-5: aborts signal passed to service and removes close listener when response closes prematurely (!writableEnded)', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'songs for a rainy evening' };
+      const response = createPlaylistResponse();
+      const res = createMockResponse({ destroyed: false, writableEnded: false });
+      const deferred = createDeferred<GeneratePlaylistResponseDto>();
+      let capturedSignal: AbortSignal | undefined;
+
+      generateMock.mockImplementation((_dto, options) => {
+        capturedSignal = options?.signal;
+        options?.signal?.addEventListener(
+          'abort',
+          () => deferred.reject(new DOMException('Client disconnected', 'AbortError')),
+          { once: true },
+        );
+        return deferred.promise;
+      });
+
+      const pending = controller
+        .generate(dto, res as unknown as Response)
+        .catch((err: unknown) => err);
+      await Promise.resolve();
+      res.emit('close');
+      // Unblock the deferred if T3 is not yet implemented so the test fails fast.
+      deferred.resolve(response);
+      const outcome = await pending;
+
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(outcome).toMatchObject({ name: 'AbortError' });
+      expect(res.listenerCount('close')).toBe(0);
+    });
+
+    it('CA-5: does not abort signal and removes close listener on normal close (writableEnded: true)', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'sunny afternoon acoustic' };
+      const response = createPlaylistResponse();
+      const res = createMockResponse({ destroyed: false, writableEnded: false });
+      let capturedSignal: AbortSignal | undefined;
+
+      generateMock.mockImplementation((_dto, options) => {
+        capturedSignal = options?.signal;
+        res.writableEnded = true;
+        res.emit('close');
+        return Promise.resolve(response);
+      });
+
+      const result = await controller.generate(dto, res as unknown as Response);
+
+      expect(result).toBe(response);
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(false);
+      expect(res.listenerCount('close')).toBe(0);
+    });
+
+    it('CA-5: passes an already-aborted signal without attaching a close listener when response is already destroyed', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'already closed connection' };
+      const res = createMockResponse({ destroyed: true, writableEnded: false });
+      const onSpy = vi.spyOn(res, 'on');
+      let capturedSignal: AbortSignal | undefined;
+
+      generateMock.mockImplementation((_dto, options) => {
+        capturedSignal = options?.signal;
+        return Promise.reject(new DOMException('Client disconnected', 'AbortError'));
+      });
+
+      const outcome = await controller
+        .generate(dto, res as unknown as Response)
+        .catch((err: unknown) => err);
+
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(onSpy).not.toHaveBeenCalled();
+      expect(res.listenerCount('close')).toBe(0);
+      expect(outcome).toMatchObject({ name: 'AbortError' });
+    });
+
+    it('CA-5: rejects with AbortError and removes close listener if client disconnects right as service resolves', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'race on response resolution' };
+      const response = createPlaylistResponse();
+      const res = createMockResponse({ destroyed: false, writableEnded: false });
+      let capturedSignal: AbortSignal | undefined;
+
+      generateMock.mockImplementation((_dto, options) => {
+        capturedSignal = options?.signal;
+        res.emit('close');
+        return Promise.resolve(response);
+      });
+
+      const outcome = await controller
+        .generate(dto, res as unknown as Response)
+        .catch((err: unknown) => err);
+
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(outcome).toMatchObject({ name: 'AbortError' });
+      expect(res.listenerCount('close')).toBe(0);
+    });
+
+    it('CA-5: removes close listener when service rejects with a DomainException', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'failing generation' };
+      const res = createMockResponse({ destroyed: false, writableEnded: false });
+      const error = new DomainException(
+        'INSUFFICIENT_TRACKS',
+        'No valid tracks found',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+      generateMock.mockRejectedValue(error);
+
+      await expect(controller.generate(dto, res as unknown as Response)).rejects.toBe(error);
+      expect(res.listenerCount('close')).toBe(0);
+    });
   });
 });

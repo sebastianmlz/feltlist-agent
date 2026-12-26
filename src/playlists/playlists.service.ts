@@ -5,6 +5,14 @@ import { AppConfigService } from '@/config';
 import type { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
 import type { GeneratePlaylistResponseDto } from './dto/generate-playlist-response.dto';
 
+export interface GeneratePlaylistOptions {
+  signal?: AbortSignal;
+}
+
+function clientDisconnected(): DOMException {
+  return new DOMException('Client disconnected', 'AbortError');
+}
+
 @Injectable()
 export class PlaylistsService {
   constructor(
@@ -12,13 +20,27 @@ export class PlaylistsService {
     @Inject(AppConfigService) private readonly config: AppConfigService,
   ) {}
 
-  async generate(dto: GeneratePlaylistRequestDto): Promise<GeneratePlaylistResponseDto> {
+  async generate(
+    dto: GeneratePlaylistRequestDto,
+    options?: GeneratePlaylistOptions,
+  ): Promise<GeneratePlaylistResponseDto> {
+    const signal = options?.signal;
+    if (signal?.aborted) throw clientDisconnected();
+
     const controller = new AbortController();
     const { requestTimeoutMs } = this.config;
     const deadlineAtMs = Date.now() + requestTimeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
+    let timedOut = false;
+    let onExternalAbort!: () => void;
+    const cancellation = new Promise<never>((_, reject) => {
+      onExternalAbort = () => {
+        reject(clientDisconnected());
+        controller.abort();
+      };
+      signal?.addEventListener('abort', onExternalAbort, { once: true });
       timer = setTimeout(() => {
+        timedOut = true;
         // Rechazar primero para que el error de cancelación del grafo no gane la carrera.
         reject(
           new DomainException(
@@ -33,7 +55,7 @@ export class PlaylistsService {
     try {
       const { finalPlaylist } = await Promise.race([
         this.graphRunner.run(dto.prompt, { signal: controller.signal, deadlineAtMs }),
-        timeout,
+        cancellation,
       ]);
       if (finalPlaylist === null) {
         throw new DomainException(
@@ -44,8 +66,12 @@ export class PlaylistsService {
       }
 
       return finalPlaylist;
+    } catch (error) {
+      if (signal?.aborted && !timedOut) throw clientDisconnected();
+      throw error;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 }

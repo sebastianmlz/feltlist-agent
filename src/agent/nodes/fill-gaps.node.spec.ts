@@ -29,6 +29,7 @@ import {
   filterNewFillGapsProposals,
 } from './fill-gaps.node';
 import type { FillGapsNodeFn, FillGapsNodeOptions } from './fill-gaps.node';
+import { runWithRetryBudget } from './retry-budget';
 
 const DEFAULT_CONSTRAINTS: ParsedConstraints = {
   targetTrackCount: 3,
@@ -131,6 +132,7 @@ interface FakeLlmProviderHarness {
 function createFakeLlmProvider(options: {
   rawResponse?: unknown;
   error?: Error;
+  implementation?: (request: LlmStructuredRequest<unknown>) => Promise<unknown>;
 }): FakeLlmProviderHarness {
   const requests: LlmStructuredRequest<unknown>[] = [];
   const generateStructured = vi.fn<(request: LlmStructuredRequest<unknown>) => void>((request) => {
@@ -140,6 +142,9 @@ function createFakeLlmProvider(options: {
   const provider: LlmProvider = {
     generateStructured<T>(request: LlmStructuredRequest<T>): Promise<T> {
       generateStructured(request);
+      if (options.implementation !== undefined) {
+        return options.implementation(request) as Promise<T>;
+      }
       if (options.error !== undefined) {
         return Promise.reject(options.error);
       }
@@ -174,6 +179,7 @@ describe('fill-gaps.node', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -186,6 +192,7 @@ describe('fill-gaps.node', () => {
         timeoutMs?: number;
         now?: () => number;
         minRemainingBudgetMs?: number;
+        retryReserveMs?: number;
       }>();
 
       expectTypeOf<FillGapsNodeFn>().toEqualTypeOf<
@@ -746,6 +753,262 @@ describe('fill-gaps.node', () => {
       expect(update.pendingProposals).toEqual([freshProposal]);
       expect(update.retryCount).toBe(1);
       expect(update.metrics).toEqual({ llmCallsDelta: 1 });
+    });
+  });
+
+  describe('CA-3 & CA-4: bounded retry budget', () => {
+    it('CA-3: caps timeoutMs to 1100 ms when 2100 ms remain and passes a local AbortSignal with validatedTracks', async () => {
+      const fixedNow = 1_700_000_010_000;
+      const freshProposal = makeProposal({ artist: 'Beach House', title: 'Space Song' });
+      const controller = new AbortController();
+
+      // Sin options.timeoutMs explícito: debe acotarse al presupuesto de reintento (2100 - 1000 = 1100 ms).
+      const defaultTimeoutFake = createFakeLlmProvider({
+        rawResponse: { proposedTracks: [freshProposal] },
+      });
+      const defaultTimeoutNode = createFillGapsNode(defaultTimeoutFake.provider, {
+        now: () => fixedNow,
+      });
+
+      await defaultTimeoutNode(makeState(), {
+        signal: controller.signal,
+        configurable: { deadlineAtMs: fixedNow + 2_100 },
+      });
+
+      const defaultReq = defaultTimeoutFake.requests[0];
+      expect(defaultReq?.timeoutMs).toBe(1_100);
+      expect(defaultReq?.signal).toBeInstanceOf(AbortSignal);
+      expect(defaultReq?.signal).not.toBe(controller.signal);
+      expect(defaultReq?.signal?.aborted).toBe(false);
+
+      // Con options.timeoutMs mayor (8000 ms): debe acotarse a 1100 ms.
+      const largeTimeoutFake = createFakeLlmProvider({
+        rawResponse: { proposedTracks: [freshProposal] },
+      });
+      const largeTimeoutNode = createFillGapsNode(largeTimeoutFake.provider, {
+        now: () => fixedNow,
+        timeoutMs: 8_000,
+      });
+
+      await largeTimeoutNode(makeState(), {
+        configurable: { deadlineAtMs: fixedNow + 2_100 },
+      });
+
+      expect(largeTimeoutFake.requests[0]?.timeoutMs).toBe(1_100);
+
+      // Con options.timeoutMs menor (500 ms): debe respetar el menor valor.
+      const smallTimeoutFake = createFakeLlmProvider({
+        rawResponse: { proposedTracks: [freshProposal] },
+      });
+      const smallTimeoutNode = createFillGapsNode(smallTimeoutFake.provider, {
+        now: () => fixedNow,
+        timeoutMs: 500,
+      });
+
+      await smallTimeoutNode(makeState(), {
+        configurable: { deadlineAtMs: fixedNow + 2_100 },
+      });
+
+      expect(smallTimeoutFake.requests[0]?.timeoutMs).toBe(500);
+
+      // Con retryReserveMs personalizado (500 ms): 2100 - 500 = 1600 ms.
+      const customReserveFake = createFakeLlmProvider({
+        rawResponse: { proposedTracks: [freshProposal] },
+      });
+      const customReserveNode = createFillGapsNode(customReserveFake.provider, {
+        now: () => fixedNow,
+        timeoutMs: 8_000,
+        retryReserveMs: 500,
+      });
+
+      await customReserveNode(makeState(), {
+        configurable: { deadlineAtMs: fixedNow + 2_100 },
+      });
+
+      expect(customReserveFake.requests[0]?.timeoutMs).toBe(1_600);
+    });
+
+    it('CA-3: skips retry with zero LLM calls when retryRemainingMs <= 0 even if remainingMs meets minRemainingBudgetMs', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fixedNow = 1_700_000_010_000;
+      const fake = createFakeLlmProvider({ rawResponse: { proposedTracks: [makeProposal()] } });
+      const node = createFillGapsNode(fake.provider, {
+        now: () => fixedNow,
+        minRemainingBudgetMs: 1_000,
+        retryReserveMs: 1_000,
+      });
+
+      const update = await node(makeState(), {
+        configurable: { deadlineAtMs: fixedNow + 1_000 },
+      });
+
+      expect(fake.generateStructured).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(update).toEqual({
+        retryCount: 1,
+        pendingProposals: [],
+      });
+    });
+
+    it('CA-4: aborts local signal, degrades gracefully, and clears timers when Gemini hangs past retryRemainingMs', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_010_000;
+      vi.setSystemTime(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const controller = new AbortController();
+      let capturedSignal: AbortSignal | undefined;
+
+      const fake = createFakeLlmProvider({
+        implementation: (request) => {
+          capturedSignal = request.signal;
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+            if (request.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            request.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        },
+      });
+      const node = createFillGapsNode(fake.provider, {
+        now: () => fixedNow,
+        timeoutMs: 8_000,
+      });
+
+      const pending = node(makeState(), {
+        signal: controller.signal,
+        configurable: { deadlineAtMs: fixedNow + 2_100 },
+      });
+
+      await vi.advanceTimersByTimeAsync(1_099);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(capturedSignal?.aborted).toBe(true);
+
+      const update = await pending;
+      expect(controller.signal.aborted).toBe(false);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(update).toEqual({
+        retryCount: 1,
+        pendingProposals: [],
+        metrics: { llmCallsDelta: 1 },
+      });
+    });
+
+    it('CA-4: propagates abort error without degrading when config.signal aborts before the local retry budget expires', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_010_000;
+      vi.setSystemTime(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const controller = new AbortController();
+      let capturedSignal: AbortSignal | undefined;
+
+      const fake = createFakeLlmProvider({
+        implementation: (request) => {
+          capturedSignal = request.signal;
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+            if (request.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            request.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        },
+      });
+      const node = createFillGapsNode(fake.provider, {
+        now: () => fixedNow,
+        timeoutMs: 8_000,
+      });
+
+      const pending = captureRejection(
+        node(makeState(), {
+          signal: controller.signal,
+          configurable: { deadlineAtMs: fixedNow + 2_100 },
+        }),
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort();
+
+      const caught = await pending;
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).name).toBe('AbortError');
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-3: keeps full deadline budget without reserve clipping when validatedTracks is empty', async () => {
+      const fixedNow = 1_700_000_010_000;
+      const freshProposal = makeProposal({ artist: 'Phoenix', title: '1901' });
+      const controller = new AbortController();
+
+      const fake = createFakeLlmProvider({
+        rawResponse: { proposedTracks: [freshProposal] },
+      });
+      const node = createFillGapsNode(fake.provider, {
+        now: () => fixedNow,
+        timeoutMs: 8_000,
+      });
+
+      await node(makeState({ validatedTracks: [], resolvedTracks: [] }), {
+        signal: controller.signal,
+        configurable: { deadlineAtMs: fixedNow + 2_100 },
+      });
+
+      const request = fake.requests[0];
+      expect(request?.timeoutMs).toBe(8_000);
+      expect(request?.signal).toBe(controller.signal);
+    });
+
+    it('CA-4: neutralizes late rejection without unhandledRejection when a provider ignores signal after local retry timeout', async () => {
+      vi.useFakeTimers();
+      const externalController = new AbortController();
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandledRejection);
+
+      let capturedSignal: AbortSignal | undefined;
+      let rejectLate!: (reason: unknown) => void;
+      const lateWork = new Promise<string>((_resolve, reject) => {
+        rejectLate = reject;
+      });
+
+      try {
+        const pending = runWithRetryBudget(
+          (signal) => {
+            capturedSignal = signal;
+            // Simula un proveedor que ignora la señal de aborto y rechaza tarde.
+            return lateWork;
+          },
+          1_100,
+          externalController.signal,
+        );
+
+        await vi.advanceTimersByTimeAsync(1_100);
+        const result = await pending;
+
+        expect(result).toEqual({ timedOut: true });
+        expect(capturedSignal?.aborted).toBe(true);
+        expect(externalController.signal.aborted).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+
+        vi.useRealTimers();
+        rejectLate(new Error('late provider failure after timeout'));
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 20);
+        });
+
+        expect(unhandledRejections).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection);
+      }
     });
   });
 });

@@ -1,10 +1,12 @@
-import { Global, type INestApplication, Module } from '@nestjs/common';
+import { request as httpRequest } from 'node:http';
+import { Global, type INestApplication, Logger, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { describe, expect, it, vi } from 'vitest';
 import {
   LLM_PROVIDER_TOKEN,
+  type FillGapsOutput,
   type LlmProvider,
   type LlmStructuredRequest,
   type PlanAndProposeOutput,
@@ -83,6 +85,52 @@ function createPlanOutput(
     },
     proposedTracks,
   };
+}
+
+function createItunesRawTrack(
+  track: Pick<TrackFixture, 'id' | 'artist' | 'title'>,
+  previewUrl: string,
+) {
+  return {
+    wrapperType: 'track',
+    kind: 'song',
+    trackId: track.id + 10_000,
+    trackName: track.title,
+    artistName: track.artist,
+    collectionName: `${track.title} Album`,
+    trackTimeMillis: 200_000,
+    trackExplicitness: 'notExplicit',
+    previewUrl,
+    artworkUrl100: `https://is1-ssl.mzstatic.com/image/thumb/Music/${track.id}/100x100bb.jpg`,
+    trackViewUrl: `https://music.apple.com/us/album/${track.id}`,
+  };
+}
+
+function createFillGapsOutput(
+  tracks: readonly Pick<TrackFixture, 'artist' | 'title'>[],
+): FillGapsOutput {
+  return {
+    proposedTracks: tracks.map(({ artist, title }) => ({
+      artist,
+      title,
+      reason: `Fills gap with matching vibe (${title}).`,
+    })),
+  };
+}
+
+function waitForAbort(signal: AbortSignal, timeoutMs = 3_000): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      reject(new Error(`Signal was not aborted within ${timeoutMs}ms`));
+    }, timeoutMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function hangUntilAborted(signal?: AbortSignal): Promise<never> {
@@ -466,6 +514,411 @@ describe('Resilience & Timeouts (e2e)', () => {
       expect(inFlight).toBe(0);
       expect(itunesFetch).not.toHaveBeenCalled();
     } finally {
+      await app.close();
+    }
+  }, 10_000);
+
+  it('CA-1/CA-2: reserves assembly budget and omits second slow iTunes fallback under CATALOG_CONCURRENCY=1, returning 200 OK', async () => {
+    const tracks: TrackFixture[] = [
+      {
+        id: 401,
+        artist: 'Amber Drift',
+        title: 'First Light',
+        preview: null,
+        cover: 'https://e-cdns-images.dzcdn.net/images/cover/401/250x250.jpg',
+      },
+      {
+        id: 402,
+        artist: 'Quiet Harbor',
+        title: 'Second Wave',
+        preview: null,
+        cover: 'https://e-cdns-images.dzcdn.net/images/cover/402/250x250.jpg',
+      },
+    ];
+
+    const deezerFetch = vi.fn<FetchLike>((input) => {
+      const url = new URL(String(input));
+      const query = url.searchParams.get('q') ?? '';
+      const match = tracks.find((track) => query === `${track.artist} ${track.title}`);
+      return Promise.resolve(
+        createJsonResponse({ data: match ? [createDeezerRawTrack(match)] : [] }),
+      );
+    });
+
+    const itunesPreviewUrl = 'https://audio-ssl.itunes.apple.com/itunes-assets/401.m4a';
+    const itunesFetch = vi.fn<FetchLike>(async (input, init) => {
+      await delayWithAbort(1_150, init?.signal ?? undefined);
+      const url = new URL(String(input));
+      const term = url.searchParams.get('term') ?? '';
+      const match = tracks.find((track) => term.includes(track.title));
+      return createJsonResponse({
+        results: match ? [createItunesRawTrack(match, itunesPreviewUrl)] : [],
+      });
+    });
+
+    const llmProvider: LlmProvider = {
+      generateStructured: vi.fn(() => Promise.resolve(createPlanOutput(tracks, 2) as never)),
+    };
+
+    const app = await createResilienceApp({
+      envOverrides: {
+        CATALOG_CONCURRENCY: '1',
+        REQUEST_TIMEOUT_MS: '2500',
+        HTTP_TIMEOUT_MS: '2000',
+      },
+      llmProvider,
+      deezerFetch,
+      itunesFetch,
+    });
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set(REQUEST_ID_HEADER, 'trace-itunes-budget')
+        .send({ prompt: 'two calm acoustic tracks for reading' })
+        .expect(200);
+
+      expect(response.headers[REQUEST_ID_HEADER]).toBe('trace-itunes-budget');
+
+      const body = response.body as {
+        trackCount: number;
+        tracks: {
+          deezerTrackId: string;
+          previewUrl: string | null;
+          previewSource: string;
+        }[];
+        attribution: { providers: string[] };
+        metrics: { fallbackUsedCount: number };
+      };
+
+      expect(body.trackCount).toBe(2);
+      expect(body.tracks.map((track) => track.deezerTrackId)).toEqual(['401', '402']);
+      expect(body.tracks[0]).toMatchObject({
+        deezerTrackId: '401',
+        previewUrl: itunesPreviewUrl,
+        previewSource: 'itunes',
+      });
+      expect(body.tracks[1]).toMatchObject({
+        deezerTrackId: '402',
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      expect(body.attribution.providers).toEqual(['deezer', 'itunes']);
+      expect(body.metrics.fallbackUsedCount).toBe(1);
+      expect(itunesFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  }, 10_000);
+
+  it('CA-3/CA-4: aborts slow Gemini fill_gaps within retry budget and returns 200 OK with first-pass tracks', async () => {
+    const pass1Tracks: TrackFixture[] = [
+      {
+        id: 501,
+        artist: 'Nordic Loom',
+        title: 'Glass Corridor',
+        preview: 'https://cdns-preview.dzcdn.net/stream/501.mp3',
+        cover: 'https://e-cdns-images.dzcdn.net/images/cover/501/250x250.jpg',
+      },
+      {
+        id: 502,
+        artist: 'Cedar Haze',
+        title: 'Evening Walk',
+        preview: 'https://cdns-preview.dzcdn.net/stream/502.mp3',
+        cover: 'https://e-cdns-images.dzcdn.net/images/cover/502/250x250.jpg',
+      },
+      {
+        id: 503,
+        artist: 'Missing Artist',
+        title: 'Unresolved Track',
+        preview: null,
+        cover: null,
+      },
+    ];
+
+    const deezerFetch = vi.fn<FetchLike>((input) => {
+      const url = new URL(String(input));
+      const query = url.searchParams.get('q') ?? '';
+      if (query.includes('Unresolved Track')) {
+        return Promise.resolve(createJsonResponse({ data: [] }));
+      }
+      const match = pass1Tracks.find((track) => query === `${track.artist} ${track.title}`);
+      return Promise.resolve(
+        createJsonResponse({ data: match ? [createDeezerRawTrack(match)] : [] }),
+      );
+    });
+    const itunesFetch = vi.fn<FetchLike>();
+
+    let fillGapsSignal: AbortSignal | undefined;
+    let fillGapsTimeoutMs: number | undefined;
+    let llmCallCount = 0;
+    const llmProvider: LlmProvider = {
+      generateStructured: vi.fn((req: LlmStructuredRequest<unknown>) => {
+        llmCallCount += 1;
+        if (llmCallCount === 1) {
+          return Promise.resolve(createPlanOutput(pass1Tracks, 3) as never);
+        }
+        fillGapsSignal = req.signal;
+        fillGapsTimeoutMs = req.timeoutMs;
+        return hangUntilAborted(req.signal);
+      }),
+    };
+
+    const app = await createResilienceApp({
+      envOverrides: {
+        REQUEST_TIMEOUT_MS: '2600',
+        HTTP_TIMEOUT_MS: '5000',
+      },
+      llmProvider,
+      deezerFetch,
+      itunesFetch,
+    });
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set(REQUEST_ID_HEADER, 'trace-retry-slow-llm')
+        .send({ prompt: 'three mellow instrumental tracks for coding' })
+        .expect(200);
+
+      expect(response.headers[REQUEST_ID_HEADER]).toBe('trace-retry-slow-llm');
+
+      const body = response.body as {
+        trackCount: number;
+        tracks: { deezerTrackId: string }[];
+        metrics: { llmCalls: number; retryCount: number };
+      };
+
+      expect(body.trackCount).toBe(2);
+      expect(body.tracks.map((track) => track.deezerTrackId)).toEqual(['501', '502']);
+      expect(body.metrics.llmCalls).toBe(2);
+      expect(body.metrics.retryCount).toBe(1);
+      expect(fillGapsSignal).toBeDefined();
+      expect(fillGapsSignal?.aborted).toBe(true);
+      expect(fillGapsTimeoutMs).toBeDefined();
+      expect(fillGapsTimeoutMs).toBeLessThan(2_600);
+      expect(itunesFetch).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  }, 10_000);
+
+  it('CA-3/CA-4: aborts slow pass-2 Deezer catalog searches within retry budget and returns 200 OK with first-pass tracks', async () => {
+    const pass1Tracks: TrackFixture[] = [
+      {
+        id: 601,
+        artist: 'Nordic Loom',
+        title: 'Still Water',
+        preview: 'https://cdns-preview.dzcdn.net/stream/601.mp3',
+        cover: 'https://e-cdns-images.dzcdn.net/images/cover/601/250x250.jpg',
+      },
+      {
+        id: 602,
+        artist: 'Cedar Haze',
+        title: 'Quiet Pine',
+        preview: 'https://cdns-preview.dzcdn.net/stream/602.mp3',
+        cover: 'https://e-cdns-images.dzcdn.net/images/cover/602/250x250.jpg',
+      },
+      {
+        id: 603,
+        artist: 'Missing Artist',
+        title: 'Unresolved Pass One',
+        preview: null,
+        cover: null,
+      },
+    ];
+    const pass2Tracks: Pick<TrackFixture, 'artist' | 'title'>[] = [
+      { artist: 'Slow Catalog A', title: 'Retry Hang One' },
+      { artist: 'Slow Catalog B', title: 'Retry Hang Two' },
+    ];
+
+    const retryDeezerSignals: AbortSignal[] = [];
+    const deezerFetch = vi.fn<FetchLike>((input, init) => {
+      const url = new URL(String(input));
+      const query = url.searchParams.get('q') ?? '';
+      if (query.includes('Retry Hang')) {
+        if (init?.signal) retryDeezerSignals.push(init.signal);
+        return hangUntilAborted(init?.signal ?? undefined);
+      }
+      if (query.includes('Unresolved Pass One')) {
+        return Promise.resolve(createJsonResponse({ data: [] }));
+      }
+      const match = pass1Tracks.find((track) => query === `${track.artist} ${track.title}`);
+      return Promise.resolve(
+        createJsonResponse({ data: match ? [createDeezerRawTrack(match)] : [] }),
+      );
+    });
+    const itunesFetch = vi.fn<FetchLike>();
+
+    let llmCallCount = 0;
+    const llmProvider: LlmProvider = {
+      generateStructured: vi.fn(() => {
+        llmCallCount += 1;
+        if (llmCallCount === 1) {
+          return Promise.resolve(createPlanOutput(pass1Tracks, 3) as never);
+        }
+        return Promise.resolve(createFillGapsOutput(pass2Tracks) as never);
+      }),
+    };
+
+    const app = await createResilienceApp({
+      envOverrides: {
+        REQUEST_TIMEOUT_MS: '2600',
+        HTTP_TIMEOUT_MS: '5000',
+        CATALOG_CONCURRENCY: '2',
+      },
+      llmProvider,
+      deezerFetch,
+      itunesFetch,
+    });
+
+    try {
+      const response = await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set(REQUEST_ID_HEADER, 'trace-retry-slow-catalog')
+        .send({ prompt: 'three quiet focus tracks for studying' })
+        .expect(200);
+
+      expect(response.headers[REQUEST_ID_HEADER]).toBe('trace-retry-slow-catalog');
+
+      const body = response.body as {
+        trackCount: number;
+        tracks: { deezerTrackId: string }[];
+        metrics: { llmCalls: number; retryCount: number };
+      };
+
+      expect(body.trackCount).toBe(2);
+      expect(body.tracks.map((track) => track.deezerTrackId)).toEqual(['601', '602']);
+      expect(body.metrics.llmCalls).toBe(2);
+      expect(body.metrics.retryCount).toBe(1);
+      expect(retryDeezerSignals.length).toBeGreaterThan(0);
+      expect(retryDeezerSignals.every((signal) => signal.aborted)).toBe(true);
+      expect(itunesFetch).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  }, 10_000);
+
+  it('CA-5/CA-6: aborts in-flight Deezer work, releases semaphore permit, and avoids retries or 500 logs when HTTP client disconnects', async () => {
+    const disconnectedTracks: TrackFixture[] = [
+      {
+        id: 701,
+        artist: 'Hanging Artist',
+        title: 'Disconnect Track One',
+        preview: 'https://cdns-preview.dzcdn.net/stream/701.mp3',
+        cover: 'https://e-cdns-images.dzcdn.net/images/cover/701/250x250.jpg',
+      },
+      {
+        id: 702,
+        artist: 'Hanging Artist',
+        title: 'Disconnect Track Two',
+        preview: 'https://cdns-preview.dzcdn.net/stream/702.mp3',
+        cover: 'https://e-cdns-images.dzcdn.net/images/cover/702/250x250.jpg',
+      },
+    ];
+    const followUpTrack: TrackFixture = {
+      id: 703,
+      artist: 'Fresh Artist',
+      title: 'Recovered Track',
+      preview: 'https://cdns-preview.dzcdn.net/stream/703.mp3',
+      cover: 'https://e-cdns-images.dzcdn.net/images/cover/703/250x250.jpg',
+    };
+
+    let notifyFirstDeezerStarted: (() => void) | undefined;
+    const firstDeezerStarted = new Promise<void>((resolve) => {
+      notifyFirstDeezerStarted = resolve;
+    });
+    let firstDeezerSignal: AbortSignal | undefined;
+
+    const deezerFetch = vi.fn<FetchLike>((input, init) => {
+      const url = new URL(String(input));
+      const query = url.searchParams.get('q') ?? '';
+      if (query.includes('Disconnect Track')) {
+        firstDeezerSignal = init?.signal ?? undefined;
+        notifyFirstDeezerStarted?.();
+        return hangUntilAborted(init?.signal ?? undefined);
+      }
+      if (query === `${followUpTrack.artist} ${followUpTrack.title}`) {
+        return Promise.resolve(createJsonResponse({ data: [createDeezerRawTrack(followUpTrack)] }));
+      }
+      return Promise.resolve(createJsonResponse({ data: [] }));
+    });
+    const itunesFetch = vi.fn<FetchLike>();
+
+    let llmCallCount = 0;
+    const llmProvider: LlmProvider = {
+      generateStructured: vi.fn(() => {
+        llmCallCount += 1;
+        if (llmCallCount === 1) {
+          return Promise.resolve(createPlanOutput(disconnectedTracks, 2) as never);
+        }
+        return Promise.resolve(createPlanOutput([followUpTrack], 1) as never);
+      }),
+    };
+
+    const loggerErrorSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    const app = await createResilienceApp({
+      envOverrides: {
+        CATALOG_CONCURRENCY: '1',
+        REQUEST_TIMEOUT_MS: '10000',
+        HTTP_TIMEOUT_MS: '5000',
+      },
+      llmProvider,
+      deezerFetch,
+      itunesFetch,
+    });
+
+    try {
+      await app.listen(0, '127.0.0.1');
+      const baseUrl = new URL(await app.getUrl());
+      const payload = JSON.stringify({ prompt: 'ambient music before disconnect' });
+
+      const clientReq = httpRequest({
+        hostname: baseUrl.hostname,
+        port: Number(baseUrl.port),
+        path: '/playlists/generate',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(payload),
+          [REQUEST_ID_HEADER]: 'trace-client-disconnect',
+        },
+      });
+      clientReq.on('error', () => undefined);
+      clientReq.end(payload);
+
+      await firstDeezerStarted;
+      expect(firstDeezerSignal).toBeDefined();
+      expect(firstDeezerSignal?.aborted).toBe(false);
+
+      clientReq.destroy();
+      await waitForAbort(firstDeezerSignal!);
+
+      expect(firstDeezerSignal?.aborted).toBe(true);
+      expect(llmCallCount).toBe(1);
+      expect(itunesFetch).not.toHaveBeenCalled();
+
+      const followUp = await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .set(REQUEST_ID_HEADER, 'trace-after-disconnect')
+        .send({ prompt: 'one calm track after disconnect' })
+        .expect(200);
+
+      expect(followUp.headers[REQUEST_ID_HEADER]).toBe('trace-after-disconnect');
+
+      const body = followUp.body as {
+        trackCount: number;
+        tracks: { deezerTrackId: string }[];
+      };
+
+      expect(body.trackCount).toBe(1);
+      expect(body.tracks.map((track) => track.deezerTrackId)).toEqual(['703']);
+      expect(llmCallCount).toBe(2);
+      expect(itunesFetch).not.toHaveBeenCalled();
+      expect(loggerErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      loggerErrorSpy.mockRestore();
       await app.close();
     }
   }, 10_000);

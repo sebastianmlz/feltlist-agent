@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, HttpStatus, Inject, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Inject, Post, Res } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiGatewayTimeoutResponse,
@@ -9,6 +9,7 @@ import {
   ApiTooManyRequestsResponse,
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { ErrorEnvelopeDto } from '@/common';
 import { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
 import { GeneratePlaylistResponseDto } from './dto/generate-playlist-response.dto';
@@ -34,7 +35,25 @@ export class PlaylistsController {
     type: ErrorEnvelopeDto,
     description: 'Request or upstream timed out',
   })
-  generate(@Body() dto: GeneratePlaylistRequestDto): Promise<GeneratePlaylistResponseDto> {
-    return this.playlistsService.generate(dto);
+  async generate(
+    @Body() dto: GeneratePlaylistRequestDto,
+    @Res({ passthrough: true }) res?: Response,
+  ): Promise<GeneratePlaylistResponseDto> {
+    if (!res) return this.playlistsService.generate(dto);
+
+    const disconnect = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) disconnect.abort();
+    };
+    if (res.destroyed) onClose();
+    else res.on('close', onClose);
+
+    try {
+      const playlist = await this.playlistsService.generate(dto, { signal: disconnect.signal });
+      if (disconnect.signal.aborted) throw new DOMException('Client disconnected', 'AbortError');
+      return playlist;
+    } finally {
+      res.off('close', onClose);
+    }
   }
 }
