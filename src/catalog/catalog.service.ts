@@ -1,5 +1,6 @@
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { DomainException } from '@/common/errors';
+import { formatStructuredLog } from '@/common/structured-log';
 import { AppConfigService } from '@/config';
 import {
   CATALOG_ITUNES_RESERVE_MS,
@@ -173,7 +174,7 @@ export class CatalogService {
     } catch (error) {
       throwIfAborted(signal);
       if (!budget?.signal.aborted) throw error;
-      this.logger.warn('Stopping iTunes fallback due to limited remaining time.');
+      this.logDegradation('itunes', 'BUDGET_EXHAUSTED');
     } finally {
       budget?.dispose();
     }
@@ -196,26 +197,31 @@ export class CatalogService {
       };
     }
     let candidates: DeezerTrack[];
+    const searchStartedAt = Date.now();
     try {
       candidates = await this.deezerClient.searchTracks(query, deezerOptions);
     } catch (error) {
       throwIfAborted(options.signal);
       if (!(error instanceof DeezerClientError)) throw error;
-      this.logger.warn(
-        `Deezer search failed for ${artist} - ${title} (${error.reason}): ${error.message}`,
-      );
+      this.logDegradation('deezer', error.reason, {
+        ...(error.statusCode !== undefined ? { status: error.statusCode } : {}),
+        durationMs: Date.now() - searchStartedAt,
+      });
       return { proposal, reason: 'deezer_error' };
     }
     if (!candidates.length) return { proposal, reason: 'not_found' };
     let match: TrackMatchResult<DeezerTrack> | null = null;
+    const matchStartedAt = Date.now();
     try {
       match = selectBestTrackMatch(
         query,
         filterRequestedVersion(query, candidates),
         options.matchOptions,
       );
-    } catch (error) {
-      this.logger.warn(`Track matching failed for ${artist} - ${title}: ${String(error)}`);
+    } catch {
+      this.logDegradation('deezer', 'MATCH_ERROR', {
+        durationMs: Date.now() - matchStartedAt,
+      });
     }
     if (!match) return { proposal, reason: 'no_match' };
 
@@ -233,8 +239,24 @@ export class CatalogService {
 
   private hasItunesBudget(remainingMs: number): boolean {
     if (remainingMs >= CATALOG_MIN_ITUNES_BUDGET_MS) return true;
-    this.logger.warn('Skipping iTunes fallback due to limited remaining time.');
+    this.logDegradation('itunes', 'BUDGET_EXHAUSTED');
     return false;
+  }
+
+  private logDegradation(
+    provider: 'deezer' | 'itunes',
+    code: string,
+    extra?: { status?: number; durationMs?: number },
+  ): void {
+    this.logger.warn(
+      formatStructuredLog({
+        event: 'provider_degradation',
+        stage: 'resolve_catalog',
+        provider,
+        code,
+        ...extra,
+      }),
+    );
   }
 
   private async completeTrack(
@@ -256,6 +278,7 @@ export class CatalogService {
     }
     const { artist, title, previewUrl, coverUrl } = track;
     let fallback: ItunesFallbackResult | null;
+    const fallbackStartedAt = Date.now();
     try {
       const search = this.itunesClient.findFallback(
         { artist, title, previewUrl, coverUrl },
@@ -263,10 +286,12 @@ export class CatalogService {
       );
       fallback = budget ? await Promise.race([search, budget.aborted]) : await search;
       if (budget?.signal.aborted) return false;
-    } catch (error) {
+    } catch {
       throwIfAborted(options.signal);
       if (budget?.signal.aborted) return false;
-      this.logger.warn(`iTunes fallback failed for ${artist} - ${title}: ${String(error)}`);
+      this.logDegradation('itunes', 'FALLBACK_ERROR', {
+        durationMs: Date.now() - fallbackStartedAt,
+      });
       return false;
     }
     if (!fallback || (options.allowExplicit === false && fallback.explicit === true)) return false;

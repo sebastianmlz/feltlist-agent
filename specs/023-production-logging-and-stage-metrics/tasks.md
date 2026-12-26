@@ -13,7 +13,7 @@
     - **Tester:** crea `structured-log.spec.ts` y `request-id.middleware.spec.ts`, y actualiza `http-exception.filter.spec.ts` para verificar: (a) `stripQueryFromUrl` elimina query strings y fragmentos; (b) `runWithRequestContext` / `getRequestId` propagan `requestId` en ejecuciones asíncronas; (c) `formatStructuredLog` conserva solo campos permitidos; (d) `RequestIdMiddleware` registra `path` sin query junto con `requestId`, `method`, `status` y `durationMs`; (e) `HttpExceptionFilter` omite `exception.message` y `stack` cuando `isProduction === true` manteniendo `requestId`, `code`, `status`, `path` limpio y `errorName`.
     - **Implementador:** implementa `src/common/request-context.ts` (`AsyncLocalStorage`) y `src/common/structured-log.ts`, actualiza `RequestIdMiddleware` y `HttpExceptionFilter` para usar el logger estructurado allowlist, y re-exporta los símbolos desde `src/common/index.ts`.
 
-- [ ] **T2 — (#115) Sanitizar logs de catálogo y nodos del pipeline con campos permitidos y correlación por `requestId`**
+- [x] **T2 — (#115) Sanitizar logs de catálogo y nodos del pipeline con campos permitidos y correlación por `requestId`**
   - `cubre:` CA-1, CA-2
   - `archivos:` `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`, `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`, `src/agent/nodes/resolve-catalog.node.ts`, `src/agent/nodes/resolve-catalog.node.spec.ts`, `src/agent/nodes/fill-gaps.node.ts`, `src/agent/nodes/fill-gaps.node.spec.ts`
   - `complejidad:` media

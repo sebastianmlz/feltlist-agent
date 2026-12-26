@@ -637,7 +637,18 @@ describe('resolve_catalog barrel exports and StateGraph offline integration', ()
       expect(globalFetchSpy).not.toHaveBeenCalled();
       expect(deezerFetch).toHaveBeenCalledTimes(4);
       expect(itunesFetch).not.toHaveBeenCalled();
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Keeping 2 resolved tracks'));
+      const warnPayloads = (warnSpy.mock.calls as unknown[][])
+        .map((call) => call[0])
+        .filter((arg): arg is string => typeof arg === 'string')
+        .map((raw) => JSON.parse(raw) as Record<string, unknown>);
+      expect(warnPayloads).toContainEqual(
+        expect.objectContaining({
+          event: 'stage_degradation',
+          stage: 'resolve_catalog',
+          provider: 'deezer',
+          code: 'CATALOG_UNAVAILABLE',
+        }),
+      );
 
       expect(finalState.retryCount).toBe(1);
       expect(finalState.pendingProposals).toEqual([]);

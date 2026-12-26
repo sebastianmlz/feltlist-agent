@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { formatStructuredLog } from '@/common/structured-log';
 import { AppConfigService } from '@/config';
 import { createRequestTimeout } from './concurrency';
 import type { FetchLike } from './deezer.types';
@@ -127,13 +128,13 @@ export class ItunesClient {
   private reserveRequest(): boolean {
     const now = this.nowFn();
     if (now < this.cooldownUntil) {
-      this.logger.warn('iTunes cooldown active');
+      this.logDegradation('COOLDOWN_ACTIVE');
       return false;
     }
 
     this.timestamps = this.timestamps.filter((timestamp) => timestamp > now - this.windowMs);
     if (this.timestamps.length >= this.maxRequestsPerWindow) {
-      this.logger.warn('iTunes request limit reached');
+      this.logDegradation('RATE_LIMITED');
       return false;
     }
 
@@ -142,9 +143,22 @@ export class ItunesClient {
     return true;
   }
 
+  private logDegradation(code: string, extra?: { status?: number; durationMs?: number }): void {
+    this.logger.warn(
+      formatStructuredLog({
+        event: 'provider_degradation',
+        stage: 'resolve_catalog',
+        provider: 'itunes',
+        code,
+        ...extra,
+      }),
+    );
+  }
+
   private async search(term: string, options: ItunesSearchOptions): Promise<ItunesTrack[] | null> {
     const delay = positiveOrDefault(options.timeoutMs, this.config.httpTimeoutMs);
     const { signal, dispose } = createRequestTimeout(delay, options.signal);
+    const startedAt = this.nowFn();
     try {
       const url = new URL(`${this.baseUrl.replace(/\/+$/, '')}/search`);
       url.search = new URLSearchParams({
@@ -168,19 +182,24 @@ export class ItunesClient {
           );
           this.cooldownUntil = Math.max(this.cooldownUntil, now + cooldown);
         }
-        this.logger.warn(`iTunes returned HTTP ${response.status}`);
+        this.logDegradation(response.status === 429 ? 'RATE_LIMITED' : 'HTTP_ERROR', {
+          status: response.status,
+          durationMs: this.nowFn() - startedAt,
+        });
         return null;
       }
 
       const payload: unknown = await response.json();
       signal.throwIfAborted();
       const tracks = parseItunesSearchResponse(payload);
-      if (tracks === null) this.logger.warn('Invalid iTunes search response');
+      if (tracks === null) {
+        this.logDegradation('INVALID_RESPONSE', { durationMs: this.nowFn() - startedAt });
+      }
       return tracks;
-    } catch (error) {
-      const reason = signal.aborted ? 'iTunes search timed out' : 'iTunes search failed';
-      const detail = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`${reason}: ${detail}`);
+    } catch {
+      this.logDegradation(signal.aborted ? 'TIMEOUT' : 'NETWORK_ERROR', {
+        durationMs: this.nowFn() - startedAt,
+      });
       return null;
     } finally {
       dispose();

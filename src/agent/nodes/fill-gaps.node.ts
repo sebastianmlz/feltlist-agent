@@ -2,6 +2,7 @@ import type { LangGraphRunnableConfig } from '@langchain/langgraph';
 import { Logger } from '@nestjs/common';
 import { buildTrackFallbackKey } from '@/catalog';
 import { DomainException } from '@/common/errors';
+import { formatStructuredLog } from '@/common/structured-log';
 import type { LlmProvider } from '../llm.types';
 import {
   FILL_GAPS_DEFAULT_TEMPERATURE,
@@ -36,7 +37,7 @@ export type FillGapsNodeFn = (
 ) => Promise<PlaylistGraphUpdateType>;
 
 function getRecoverableErrorReason(error: unknown): string | null {
-  if (error instanceof AgentSchemaError) return error.name;
+  if (error instanceof AgentSchemaError) return 'INVALID_OUTPUT';
   if (
     error instanceof DomainException &&
     (error.code === 'LLM_QUOTA_EXCEEDED' || error.code === 'LLM_UNAVAILABLE')
@@ -80,6 +81,17 @@ export function createFillGapsNode(
   const logger = new Logger(FILL_GAPS_NODE_NAME);
   const { temperature, timeoutMs } = options;
   const { now = Date.now, minRemainingBudgetMs = FILL_GAPS_MIN_REMAINING_BUDGET_MS } = options;
+  const logDegradation = (code: string, durationMs?: number): void => {
+    logger.warn(
+      formatStructuredLog({
+        event: 'stage_degradation',
+        stage: FILL_GAPS_NODE_NAME,
+        provider: 'gemini',
+        code,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      }),
+    );
+  };
   const resolvedTemperature =
     typeof temperature === 'number' && Number.isFinite(temperature)
       ? Math.min(2, Math.max(0, temperature))
@@ -104,13 +116,14 @@ export function createFillGapsNode(
       retryRemainingMs = computeRetryDeadline(deadlineAtMs, options.retryReserveMs) - currentMs;
       if (deadlineAtMs - currentMs < minRemainingBudgetMs || retryRemainingMs <= 0) {
         signal?.throwIfAborted();
-        logger.warn('Skipping retry due to limited remaining time. Keeping first-pass tracks.');
+        logDegradation('SKIPPED_BUDGET');
         return { retryOutcome: 'skipped_budget', pendingProposals: [] };
       }
     }
     const prompt = buildFillGapsPrompt({ ...state, gapReport });
     const attempt = { retryCount: retryCount + 1, metrics: { llmCallsDelta: 1 } };
     let output: FillGapsOutput;
+    const startedAt = now();
     try {
       const request = {
         ...prompt,
@@ -136,7 +149,7 @@ export function createFillGapsNode(
           signal,
         );
         if (result.timedOut) {
-          logger.warn('Retry timed out. Keeping first-pass tracks.');
+          logDegradation('TIMEOUT', now() - startedAt);
           return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
         }
         output = result.value;
@@ -146,7 +159,7 @@ export function createFillGapsNode(
       if (signal?.aborted || state.validatedTracks.length === 0 || reason === null) {
         throw error;
       }
-      logger.warn(`Retry failed (${reason}). Keeping tracks from the first pass.`);
+      logDegradation(reason, now() - startedAt);
       return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
     }
 

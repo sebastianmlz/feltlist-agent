@@ -8,6 +8,7 @@ import type {
 } from '@/catalog';
 import { Logger } from '@nestjs/common';
 import { DomainException } from '@/common/errors';
+import { formatStructuredLog } from '@/common/structured-log';
 import { mergeProposedTracks } from '../state';
 import type { ProposedTrack } from '../schemas';
 import type { PlaylistGraphStateType, PlaylistGraphUpdateType } from '../state';
@@ -81,6 +82,17 @@ export function createResolveCatalogNode(
 ): ResolveCatalogNodeFn {
   const logger = new Logger(RESOLVE_CATALOG_NODE_NAME);
   const now = options?.now ?? Date.now;
+  const logDegradation = (code: string, durationMs: number): void => {
+    logger.warn(
+      formatStructuredLog({
+        event: 'stage_degradation',
+        stage: RESOLVE_CATALOG_NODE_NAME,
+        provider: 'deezer',
+        code,
+        durationMs,
+      }),
+    );
+  };
 
   return async (state, config) => {
     const proposals = selectProposalsToResolve(state);
@@ -95,6 +107,7 @@ export function createResolveCatalogNode(
     };
 
     let result: CatalogResolutionResult;
+    const startedAt = now();
     try {
       if (state.retryCount > 0 && state.validatedTracks.length > 0 && deadlineAtMs !== undefined) {
         const retryDeadlineAtMs = computeRetryDeadline(deadlineAtMs, options?.retryReserveMs);
@@ -109,7 +122,7 @@ export function createResolveCatalogNode(
           batchOptions.signal,
         );
         if (retry.timedOut) {
-          logger.warn('Catalog retry budget exhausted. Keeping first-pass tracks.');
+          logDegradation('RETRY_BUDGET_EXHAUSTED', now() - startedAt);
           return { pendingProposals: [] };
         }
         result = retry.value;
@@ -126,9 +139,7 @@ export function createResolveCatalogNode(
         throw error;
       }
 
-      logger.warn(
-        `Catalog unavailable for ${proposals.length} proposals. Keeping ${state.resolvedTracks.length} resolved tracks.`,
-      );
+      logDegradation('CATALOG_UNAVAILABLE', now() - startedAt);
       return {
         pendingProposals: [],
         unresolvedProposals: proposals.map((proposal) => ({

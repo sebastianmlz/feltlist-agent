@@ -1,6 +1,7 @@
 import { HttpStatus, Logger } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DomainException } from '@/common/errors';
+import { runWithRequestContext } from '@/common/request-context';
 import { AppConfigService, parseEnv } from '@/config';
 import { CatalogService } from './catalog.service';
 import {
@@ -1374,7 +1375,16 @@ describe('CatalogService', () => {
 
       expect(findFallback).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toContain('Broken Match');
+      const rawWarn = String(warnSpy.mock.calls[0]?.[0] ?? '');
+      const parsedWarn = JSON.parse(rawWarn) as Record<string, unknown>;
+      expect(parsedWarn).toMatchObject({
+        event: 'provider_degradation',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'MATCH_ERROR',
+      });
+      expect(rawWarn).not.toContain('Broken Match');
+      expect(rawWarn).not.toContain('Corrupt Candidate');
       expect(result.tracks).toHaveLength(1);
       expect(result.tracks[0]?.deezerTrackId).toBe('901');
       expect(result.unresolved).toEqual([{ proposal: proposals[1], reason: 'no_match' }]);
@@ -1503,12 +1513,32 @@ describe('CatalogService', () => {
         'not_found',
       ]);
       const loggedMessages = warnSpy.mock.calls.map((call) => String(call[0] ?? ''));
-      expect(
-        loggedMessages.some((msg) => msg.includes('TIMEOUT') && msg.includes('Timeout Artist')),
-      ).toBe(true);
-      expect(
-        loggedMessages.some((msg) => msg.includes('RATE_LIMITED') && msg.includes('Quota Artist')),
-      ).toBe(true);
+      const parsedLogs = loggedMessages.map((msg) => JSON.parse(msg) as Record<string, unknown>);
+      expect(parsedLogs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            event: 'provider_degradation',
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            code: 'TIMEOUT',
+          }),
+          expect.objectContaining({
+            event: 'provider_degradation',
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            code: 'RATE_LIMITED',
+            status: 429,
+          }),
+        ]),
+      );
+      for (const msg of loggedMessages) {
+        expect(msg).not.toContain('Timeout Artist');
+        expect(msg).not.toContain('Quota Artist');
+        expect(msg).not.toContain('Track A');
+        expect(msg).not.toContain('Track B');
+        expect(msg).not.toContain('Deezer request timed out');
+        expect(msg).not.toContain('Deezer quota exceeded');
+      }
     });
 
     it('CA-2: trims surrounding whitespace from Deezer previewUrl and coverUrl and skips iTunes when both are present', async () => {
@@ -2707,7 +2737,16 @@ describe('CatalogService', () => {
 
       expect(findFallback).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toMatch(/itunes/i);
+      const parsedBudgetWarn = JSON.parse(String(warnSpy.mock.calls[0]?.[0] ?? '')) as Record<
+        string,
+        unknown
+      >;
+      expect(parsedBudgetWarn).toEqual({
+        event: 'provider_degradation',
+        stage: 'resolve_catalog',
+        provider: 'itunes',
+        code: 'BUDGET_EXHAUSTED',
+      });
       expect(result.stats).toEqual({
         proposedCount: 2,
         resolvedCount: 2,
@@ -3019,6 +3058,177 @@ describe('CatalogService', () => {
         { artist: 'Daft Punk', title: 'Discovery' },
         { limit: 3, timeoutMs: 3000 },
       );
+    });
+  });
+
+  describe('CA-1 & CA-2: structured logging and requestId correlation', () => {
+    const ALLOWED_LOG_KEYS = new Set([
+      'event',
+      'requestId',
+      'stage',
+      'provider',
+      'code',
+      'status',
+      'durationMs',
+    ]);
+
+    function parseWarnEntry(call: unknown[] | undefined): {
+      raw: string;
+      parsed: Record<string, unknown>;
+    } {
+      const firstArg = call?.[0];
+      expect(typeof firstArg).toBe('string');
+      const raw = typeof firstArg === 'string' ? firstArg : '';
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      for (const key of Object.keys(parsed)) {
+        expect(ALLOWED_LOG_KEYS.has(key)).toBe(true);
+      }
+      if ('durationMs' in parsed) {
+        expect(typeof parsed.durationMs).toBe('number');
+        expect(Number.isInteger(parsed.durationMs)).toBe(true);
+        expect(parsed.durationMs as number).toBeGreaterThanOrEqual(0);
+      }
+      return { raw, parsed };
+    }
+
+    it('CA-1: emits allowlisted JSON with requestId and omits artist, title, and upstream messages on Deezer API_ERROR', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service } = createService({
+        searchTracks: () =>
+          Promise.reject(
+            new DeezerClientError('API_ERROR', 'DEEZER_UPSTREAM_MARKER_API', { statusCode: 502 }),
+          ),
+      });
+
+      await expect(
+        runWithRequestContext({ requestId: 'req-catalog-deezer-115' }, () =>
+          service.resolveBatch([{ artist: 'ARTIST_MARKER_115', title: 'TITLE_MARKER_115' }]),
+        ),
+      ).rejects.toBeInstanceOf(DomainException);
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(parsed).toMatchObject({
+        event: 'provider_degradation',
+        requestId: 'req-catalog-deezer-115',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'API_ERROR',
+        status: 502,
+      });
+      expect(parsed.durationMs).toEqual(expect.any(Number));
+      expect(raw).not.toContain('ARTIST_MARKER_115');
+      expect(raw).not.toContain('TITLE_MARKER_115');
+      expect(raw).not.toContain('DEEZER_UPSTREAM_MARKER_API');
+    });
+
+    it('CA-1: emits allowlisted JSON with requestId on matcher errors without leaking artist, title, or thrown message', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const malformedCandidate = createDeezerTrack({
+        artist: undefined as unknown as string,
+        title: 'TITLE_MARKER_MATCH_115',
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([malformedCandidate]),
+      });
+
+      await runWithRequestContext({ requestId: 'req-catalog-match-115' }, () =>
+        service.resolveBatch([{ artist: 'ARTIST_MARKER_MATCH_115', title: 'TITLE_MARKER_MATCH_115' }]),
+      );
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(parsed).toMatchObject({
+        event: 'provider_degradation',
+        requestId: 'req-catalog-match-115',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'MATCH_ERROR',
+      });
+      expect(parsed.durationMs).toEqual(expect.any(Number));
+      expect(raw).not.toContain('ARTIST_MARKER_MATCH_115');
+      expect(raw).not.toContain('TITLE_MARKER_MATCH_115');
+    });
+
+    it('CA-1: emits allowlisted JSON with requestId for iTunes BUDGET_EXHAUSTED and FALLBACK_ERROR without leaking markers', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+      const missingPreviewTrack = createDeezerTrack({
+        artist: 'ARTIST_MARKER_ITUNES_115',
+        title: 'TITLE_MARKER_ITUNES_115',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const budgetService = createService({
+        searchTracks: () => Promise.resolve([missingPreviewTrack]),
+      });
+      await runWithRequestContext({ requestId: 'req-catalog-budget-115' }, () =>
+        budgetService.service.resolveBatch(
+          [{ artist: 'ARTIST_MARKER_ITUNES_115', title: 'TITLE_MARKER_ITUNES_115' }],
+          { deadlineAtMs: fixedNow + 100 },
+        ),
+      );
+
+      const fallbackErrorService = createService({
+        searchTracks: () => Promise.resolve([missingPreviewTrack]),
+        findFallback: () => Promise.reject(new Error('ITUNES_UPSTREAM_MARKER_115')),
+      });
+      await runWithRequestContext({ requestId: 'req-catalog-fallback-115' }, () =>
+        fallbackErrorService.service.resolveBatch([
+          { artist: 'ARTIST_MARKER_ITUNES_115', title: 'TITLE_MARKER_ITUNES_115' },
+        ]),
+      );
+
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      const budgetEntry = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect(budgetEntry.parsed).toEqual({
+        event: 'provider_degradation',
+        requestId: 'req-catalog-budget-115',
+        stage: 'resolve_catalog',
+        provider: 'itunes',
+        code: 'BUDGET_EXHAUSTED',
+      });
+      expect(budgetEntry.raw).not.toContain('ARTIST_MARKER_ITUNES_115');
+      expect(budgetEntry.raw).not.toContain('TITLE_MARKER_ITUNES_115');
+
+      const fallbackEntry = parseWarnEntry(warnSpy.mock.calls[1]);
+      expect(fallbackEntry.parsed).toMatchObject({
+        event: 'provider_degradation',
+        requestId: 'req-catalog-fallback-115',
+        stage: 'resolve_catalog',
+        provider: 'itunes',
+        code: 'FALLBACK_ERROR',
+      });
+      expect(fallbackEntry.parsed.durationMs).toEqual(expect.any(Number));
+      expect(fallbackEntry.raw).not.toContain('ARTIST_MARKER_ITUNES_115');
+      expect(fallbackEntry.raw).not.toContain('TITLE_MARKER_ITUNES_115');
+      expect(fallbackEntry.raw).not.toContain('ITUNES_UPSTREAM_MARKER_115');
+    });
+
+    it('CA-2: omits requestId cleanly when CatalogService logs outside a request context', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { service } = createService({
+        searchTracks: () =>
+          Promise.reject(new DeezerClientError('TIMEOUT', 'DEEZER_TIMEOUT_OUTSIDE_CONTEXT')),
+      });
+
+      await expect(
+        service.resolveBatch([{ artist: 'Standalone Artist', title: 'Standalone Track' }]),
+      ).rejects.toBeInstanceOf(DomainException);
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const { raw, parsed } = parseWarnEntry(warnSpy.mock.calls[0]);
+      expect('requestId' in parsed).toBe(false);
+      expect(parsed).toMatchObject({
+        event: 'provider_degradation',
+        stage: 'resolve_catalog',
+        provider: 'deezer',
+        code: 'TIMEOUT',
+      });
+      expect(raw).not.toContain('DEEZER_TIMEOUT_OUTSIDE_CONTEXT');
     });
   });
 });
