@@ -633,6 +633,45 @@ describe('evaluateNoDuplicates', () => {
     expect(evaluateNoDuplicates({ tracks })).toMatchObject({ score: 1, passed: true });
   });
 
+  it('CA-4: checks artist and title even when only one track has an ISRC', () => {
+    const tracks = [
+      createTrack(1, { artist: 'Artist A', title: 'Track A' }),
+      createTrack(2, { artist: 'artist a', title: 'Track A (Remastered 2023)', isrc: null }),
+    ];
+
+    expect(evaluateNoDuplicates({ tracks })).toEqual({
+      score: 0.5,
+      passed: false,
+      details: '1/2 unique. Duplicate groups (Deezer IDs) [100001, 100002]',
+    });
+  });
+
+  it('CA-4: reports each group after a later track connects two earlier identities', () => {
+    const tracks = [
+      createTrack(1, { isrc: 'zz-tst 25-00001' }),
+      createTrack(2, { artist: 'Artist B', title: 'Track B', isrc: null }),
+      createTrack(3, { isrc: 'ZZTST2500003' }),
+      createTrack(4, { artist: 'Artist B', title: 'Track B', isrc: 'ZZTST2500001' }),
+      createTrack(5, { isrc: 'ZZ TST-25-00003' }),
+    ];
+
+    expect(evaluateNoDuplicates({ tracks })).toEqual({
+      score: 0.4,
+      passed: false,
+      details:
+        '2/5 unique. Duplicate groups (Deezer IDs) [100001, 100002, 100004], [100003, 100005]',
+    });
+  });
+
+  it('CA-4: keeps distinct variants and preserves the success details', () => {
+    const tracks = [
+      createTrack(1, { artist: 'Artist A', title: 'Track A', isrc: null }),
+      createTrack(2, { artist: 'Artist A', title: 'Track A (Live)', isrc: null }),
+    ];
+
+    expect(evaluateNoDuplicates({ tracks })).toEqual({ score: 1, passed: true, details: '2/2' });
+  });
+
   it('CA-4: detects duplicates by case-insensitive trimmed ISRC', () => {
     const tracks = [
       createTrack(1, { isrc: 'gbduw1300024' }),

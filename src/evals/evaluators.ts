@@ -1,10 +1,7 @@
 import { DEFAULT_MAX_TRACKS, DEFAULT_MIN_TRACKS, DURATION_TOLERANCE_RATIO } from '@/agent/schemas';
 import type { AssembledPlaylist, PlaylistGraphStateType } from '@/agent/state';
-import {
-  buildTrackFallbackKey,
-  normalizeArtist,
-  splitArtistMembers,
-} from '@/catalog/track-normalizer';
+import { groupTracksByIdentity } from '@/catalog/track-matcher';
+import { normalizeArtist, splitArtistMembers } from '@/catalog/track-normalizer';
 import {
   EVALUATOR_NAMES,
   type CaseEvaluatorScores,
@@ -91,15 +88,15 @@ export function evaluateNoDuplicates(
   playlist: Pick<AssembledPlaylist, 'tracks'> | null,
 ): EvaluatorScore {
   if (!playlist?.tracks.length) return { score: 0, passed: false, details: '0 tracks' };
-  const keys = new Set(
-    playlist.tracks.map(
-      (track) =>
-        track.isrc?.trim().toUpperCase() ||
-        buildTrackFallbackKey(track.artist, track.title) ||
-        track.deezerTrackId,
-    ),
-  );
-  return ratio(keys.size, playlist.tracks.length, 1);
+  const groups = groupTracksByIdentity(playlist.tracks);
+  const result = ratio(groups.length, playlist.tracks.length, 1);
+  if (result.passed) return result;
+
+  const duplicates = groups
+    .filter((group) => group.length > 1)
+    .map((group) => `[${group.map((track) => track.deezerTrackId).join(', ')}]`);
+  result.details += ` unique. Duplicate groups (Deezer IDs) ${duplicates.join(', ')}`;
+  return result;
 }
 
 export function evaluatePreviewCoverage(
