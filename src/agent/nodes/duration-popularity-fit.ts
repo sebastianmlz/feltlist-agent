@@ -97,27 +97,184 @@ export function orderTrackIndicesByPopularity(
   return order;
 }
 
-interface Candidate {
-  total: number;
-  score: number;
-  mask: bigint;
-}
+export const COMBINED_DP_WORK_BUDGET = 4_000_000;
+const SINGLE_ROW_MAX_BUCKETS = 72_000;
 
 function inRange(total: number, bounds: DurationBounds): boolean {
   return total >= bounds.minDurationSec && total <= bounds.maxDurationSec;
 }
 
-function betterFit(a: Candidate, b: Candidate, bounds: DurationBounds): boolean {
-  const valid = inRange(a.total, bounds);
-  if (valid !== inRange(b.total, bounds)) return valid;
+function computeDpStep(trackCount: number, maxDurationSec: number, count?: number): number {
+  const singleRowStep = Math.max(1, Math.ceil(maxDurationSec / SINGLE_ROW_MAX_BUCKETS));
+  if (!count) return singleRowStep;
+  const exactWork = trackCount * count * (maxDurationSec + 1);
+  const combinedStep =
+    exactWork <= COMBINED_DP_WORK_BUDGET ? 1 : Math.ceil(exactWork / COMBINED_DP_WORK_BUDGET);
+  return Math.max(singleRowStep, combinedStep);
+}
+
+function hasAnyBit(masks: Uint32Array, offset: number, wordCount: number): boolean {
+  for (let w = 0; w < wordCount; w++) {
+    if ((masks[offset + w] ?? 0) !== 0) return true;
+  }
+  return false;
+}
+
+function writeMaskWithBit(
+  dest: Uint32Array,
+  destOffset: number,
+  src: Uint32Array,
+  srcOffset: number,
+  wordCount: number,
+  extraWord: number,
+  extraBit: number,
+): void {
+  for (let w = 0; w < wordCount; w++) {
+    dest[destOffset + w] = src[srcOffset + w] ?? 0;
+  }
+  if (extraWord >= 0) {
+    dest[destOffset + extraWord] = ((dest[destOffset + extraWord] ?? 0) | extraBit) >>> 0;
+  }
+}
+
+function isMaskLexicographicallySmaller(
+  masks: Uint32Array,
+  candOffset: number,
+  extraWord: number,
+  extraBit: number,
+  bestMask: Uint32Array,
+  wordCount: number,
+): boolean {
+  for (let w = 0; w < wordCount; w++) {
+    let candWord = masks[candOffset + w] ?? 0;
+    if (w === extraWord) {
+      candWord = (candWord | extraBit) >>> 0;
+    }
+    const bestWord = bestMask[w] ?? 0;
+    if (candWord === bestWord) continue;
+    const diff = (candWord ^ bestWord) >>> 0;
+    const lowestDiffBit = (diff & -diff) >>> 0;
+    return (candWord & lowestDiffBit) !== 0;
+  }
+  return false;
+}
+
+function isBetterCandidate(
+  candTotal: number,
+  candScore: number,
+  masks: Uint32Array,
+  candOffset: number,
+  extraWord: number,
+  extraBit: number,
+  bestTotal: number,
+  bestScore: number,
+  bestMask: Uint32Array,
+  wordCount: number,
+  bounds: DurationBounds,
+): boolean {
+  const candValid = inRange(candTotal, bounds);
+  const bestValid = inRange(bestTotal, bounds);
+  if (candValid !== bestValid) return candValid;
   // Comparamos promedios ponderados sin redondear las preferencias individuales.
-  if (valid) {
-    const preference = a.score * b.total - b.score * a.total;
+  if (candValid) {
+    const preference = candScore * bestTotal - bestScore * candTotal;
     if (preference !== 0) return preference > 0;
   }
   const difference =
-    Math.abs(a.total - bounds.targetDurationSec) - Math.abs(b.total - bounds.targetDurationSec);
-  return difference < 0 || (difference === 0 && a.total < b.total);
+    Math.abs(candTotal - bounds.targetDurationSec) - Math.abs(bestTotal - bounds.targetDurationSec);
+  if (difference !== 0) return difference < 0;
+  if (candTotal !== bestTotal) return candTotal < bestTotal;
+  if (!candValid && candScore !== bestScore) return candScore > bestScore;
+  return isMaskLexicographicallySmaller(
+    masks,
+    candOffset,
+    extraWord,
+    extraBit,
+    bestMask,
+    wordCount,
+  );
+}
+
+interface BestCandidate {
+  hasBest: boolean;
+  total: number;
+  score: number;
+  mask: Uint32Array;
+}
+
+function tryUpdateBest(
+  best: BestCandidate,
+  candTotal: number,
+  candScore: number,
+  masks: Uint32Array,
+  candOffset: number,
+  extraWord: number,
+  extraBit: number,
+  wordCount: number,
+  bounds: DurationBounds,
+): void {
+  if (
+    best.hasBest &&
+    !isBetterCandidate(
+      candTotal,
+      candScore,
+      masks,
+      candOffset,
+      extraWord,
+      extraBit,
+      best.total,
+      best.score,
+      best.mask,
+      wordCount,
+      bounds,
+    )
+  ) {
+    return;
+  }
+  best.hasBest = true;
+  best.total = candTotal;
+  best.score = candScore;
+  writeMaskWithBit(best.mask, 0, masks, candOffset, wordCount, extraWord, extraBit);
+}
+
+function selectExtremeCombinedSubset(
+  tracks: readonly ResolvedCatalogTrack[],
+  durations: readonly number[],
+  weights: readonly number[],
+  bounds: DurationBounds,
+  count: number,
+): ResolvedCatalogTrack[] | undefined {
+  const sortByDuration = (direction: 1 | -1): number[] =>
+    tracks
+      .map((_, index) => index)
+      .sort(
+        (a, b) =>
+          direction * ((durations[a] ?? 0) - (durations[b] ?? 0)) ||
+          ((durations[a] ?? 0) > 0 ? (weights[b] ?? 1) - (weights[a] ?? 1) : 0) ||
+          a - b,
+      );
+
+  const sumFirst = (ordered: readonly number[]): number => {
+    let total = 0;
+    for (let i = 0; i < count; i++) {
+      total += durations[ordered[i] ?? 0] ?? 0;
+    }
+    return total;
+  };
+
+  const ascending = sortByDuration(1);
+  if (sumFirst(ascending) > bounds.maxDurationSec) {
+    const selected = new Set(ascending.slice(0, count));
+    return tracks.filter((_, index) => selected.has(index));
+  }
+
+  const descending = sortByDuration(-1);
+  if (sumFirst(descending) < bounds.minDurationSec) {
+    const selected = new Set(descending.slice(0, count));
+    return tracks.filter((_, index) => selected.has(index));
+  }
+
+  return undefined;
 }
 
 function chooseSubset(
@@ -127,54 +284,184 @@ function chooseSubset(
   balance: PopularityBalance,
   count?: number,
 ): ResolvedCatalogTrack[] {
+  const trackCount = tracks.length;
   const weights = tracks.map(() => 1);
   if (!equalRanks(tracks)) {
     orderTrackIndicesByPopularity(tracks, balance).forEach((index, position) => {
-      weights[index] = tracks.length - position;
+      weights[index] = trackCount - position;
     });
   }
-  // Fuera del esquema, agrupamos segundos para limitar la memoria incluso con objetivos enormes.
-  const step = Math.max(1, Math.ceil(bounds.maxDurationSec / 72000));
-  const overflow = Math.ceil(bounds.maxDurationSec / step) + 1;
-  const rows: (Candidate | undefined)[][] = [[{ total: 0, score: 0, mask: 0n }]];
-  while (rows.length <= (count ?? 0)) rows.push([]);
 
-  // DP 0/1. En orden inverso, incluir el índice actual gana los empates lexicográficos.
-  // Sin cantidad fija basta una fila. Con cantidad fija, cada fila representa un tamaño.
-  for (let i = tracks.length - 1; i >= 0; i--) {
+  if (count !== undefined) {
+    const extreme = selectExtremeCombinedSubset(tracks, durations, weights, bounds, count);
+    if (extreme) return extreme;
+  }
+
+  // Acotamos granularidad en modo combinado 2D para proteger el presupuesto de event loop.
+  const step = computeDpStep(trackCount, bounds.maxDurationSec, count);
+  const maxBucket = Math.ceil(bounds.maxDurationSec / step);
+  const overflow = maxBucket + 1;
+  const stride = overflow + 1;
+  const rowCount = count ?? 1;
+  const wordCount = Math.ceil(trackCount / 32);
+
+  const totals = new Int32Array(rowCount * stride).fill(-1);
+  const scores = new Float64Array(rowCount * stride);
+  const masks = new Uint32Array(rowCount * stride * wordCount);
+
+  totals[0] = 0;
+  const rowMin = new Int32Array(rowCount).fill(maxBucket + 1);
+  const rowMax = new Int32Array(rowCount).fill(-1);
+  rowMin[0] = 0;
+  rowMax[0] = 0;
+
+  const best: BestCandidate = {
+    hasBest: false,
+    total: 0,
+    score: 0,
+    mask: new Uint32Array(wordCount),
+  };
+
+  // DP 0/1 en buffers planos. En orden inverso, incluir el índice actual gana empates lexicográficos.
+  for (let i = trackCount - 1; i >= 0; i--) {
     const duration = durations[i] ?? 0;
     if (!count && duration === 0) continue;
-    const score = duration * (weights[i] ?? 1);
-    const bit = 1n << BigInt(i);
+    const trackScore = duration * (weights[i] ?? 1);
+    const wordIndex = i >>> 5;
+    const bitMask = (1 << (i & 31)) >>> 0;
+
     const minCount = count ? Math.max(1, count - i) : 0;
-    for (let k = Math.min(count ?? 0, tracks.length - i); k >= minCount; k--) {
-      const source = rows[count ? k - 1 : 0];
-      const destination = rows[k];
-      if (!source || !destination) continue;
-      for (let s = source.length - 1; s >= 0; s--) {
-        const prior = source[s];
-        if (!prior) continue;
-        const total = prior.total + duration;
+    const maxCount = Math.min(count ?? 0, trackCount - i);
+
+    for (let k = maxCount; k >= minCount; k--) {
+      const srcRow = count ? k - 1 : 0;
+      const srcBase = srcRow * stride;
+      const srcOverflowCell = srcBase + overflow;
+      const minS = rowMin[srcRow] ?? maxBucket + 1;
+      const maxS = rowMax[srcRow] ?? -1;
+      const hasOverflow = (totals[srcOverflowCell] ?? -1) >= 0;
+      if (maxS < minS && !hasOverflow) continue;
+
+      if (count !== undefined && k === count) {
+        if (hasOverflow) {
+          tryUpdateBest(
+            best,
+            (totals[srcOverflowCell] ?? 0) + duration,
+            (scores[srcOverflowCell] ?? 0) + trackScore,
+            masks,
+            srcOverflowCell * wordCount,
+            wordIndex,
+            bitMask,
+            wordCount,
+            bounds,
+          );
+        }
+        for (let s = maxS; s >= minS; s--) {
+          const srcCell = srcBase + s;
+          const priorTotal = totals[srcCell] ?? -1;
+          if (priorTotal < 0) continue;
+          tryUpdateBest(
+            best,
+            priorTotal + duration,
+            (scores[srcCell] ?? 0) + trackScore,
+            masks,
+            srcCell * wordCount,
+            wordIndex,
+            bitMask,
+            wordCount,
+            bounds,
+          );
+        }
+        continue;
+      }
+
+      const destBase = k * stride;
+      let destMin = rowMin[k] ?? maxBucket + 1;
+      let destMax = rowMax[k] ?? -1;
+
+      if (hasOverflow) {
+        const total = (totals[srcOverflowCell] ?? 0) + duration;
+        const nextScore = (scores[srcOverflowCell] ?? 0) + trackScore;
+        const destCell = destBase + overflow;
+        const curTotal = totals[destCell] ?? -1;
+        if (
+          curTotal < 0 ||
+          total < curTotal ||
+          (total === curTotal && nextScore >= (scores[destCell] ?? 0))
+        ) {
+          totals[destCell] = total;
+          scores[destCell] = nextScore;
+          writeMaskWithBit(
+            masks,
+            destCell * wordCount,
+            masks,
+            srcOverflowCell * wordCount,
+            wordCount,
+            wordIndex,
+            bitMask,
+          );
+        }
+      }
+
+      for (let s = maxS; s >= minS; s--) {
+        const srcCell = srcBase + s;
+        const priorTotal = totals[srcCell] ?? -1;
+        if (priorTotal < 0) continue;
+        const total = priorTotal + duration;
+        const nextScore = (scores[srcCell] ?? 0) + trackScore;
         // Superado el límite solo importa el menor exceso por tamaño: nada puede restar tiempo.
         const bucket = total > bounds.maxDurationSec ? overflow : Math.ceil(total / step);
-        const current = destination[bucket];
-        const nextScore = prior.score + score;
+        const destCell = destBase + bucket;
+        const curTotal = totals[destCell] ?? -1;
         if (
-          current &&
-          (current.total < total || (current.total === total && current.score > nextScore))
+          curTotal >= 0 &&
+          (curTotal < total || (curTotal === total && (scores[destCell] ?? 0) > nextScore))
         ) {
           continue;
         }
-        destination[bucket] = { total, score: nextScore, mask: prior.mask | bit };
+        totals[destCell] = total;
+        scores[destCell] = nextScore;
+        writeMaskWithBit(
+          masks,
+          destCell * wordCount,
+          masks,
+          srcCell * wordCount,
+          wordCount,
+          wordIndex,
+          bitMask,
+        );
+        if (bucket <= maxBucket) {
+          if (bucket < destMin) destMin = bucket;
+          if (bucket > destMax) destMax = bucket;
+        }
       }
+
+      rowMin[k] = destMin;
+      rowMax[k] = destMax;
     }
   }
-  let best: Candidate | undefined;
-  for (const candidate of rows[count ?? 0] ?? []) {
-    if (candidate?.mask && (!best || betterFit(candidate, best, bounds))) best = candidate;
+
+  if (!count) {
+    const minS = rowMin[0] ?? maxBucket + 1;
+    const maxS = rowMax[0] ?? -1;
+    const considerCell = (cell: number): void => {
+      const total = totals[cell] ?? -1;
+      if (total < 0) return;
+      const maskOffset = cell * wordCount;
+      if (!hasAnyBit(masks, maskOffset, wordCount)) return;
+      tryUpdateBest(best, total, scores[cell] ?? 0, masks, maskOffset, -1, 0, wordCount, bounds);
+    };
+    for (let s = minS; s <= maxS; s++) {
+      considerCell(s);
+    }
+    considerCell(overflow);
   }
-  const mask = best?.mask ?? 0n;
-  return tracks.filter((_, index) => (mask & (1n << BigInt(index))) !== 0n);
+
+  if (!best.hasBest) return [];
+  return tracks.filter((_, index) => {
+    const word = best.mask[index >>> 5] ?? 0;
+    return (word & ((1 << (index & 31)) >>> 0)) !== 0;
+  });
 }
 
 export function fitTracksToDurationAndPopularity(

@@ -13,7 +13,7 @@
     - **Tester:** crea `src/agent/nodes/duration-popularity-fit.bench.spec.ts` cubriendo: (a) determinismo de `createSeededTrackPool` con duraciones y ranks variados; (b) cobertura de `FIT_BENCHMARK_SCENARIOS` para casos típicos y máximos (hasta `150` pistas, `50` pistas objetivo y `14_400 s`); (c) `computePercentile`; (d) ejecución offline de `runFitBenchmark` (con `globalThis.fetch` bloqueado) validando latencia (`minMs`, `p50Ms`, `p95Ms`, `maxMs`), memoria (`heapUsedDeltaBytes`, `peakHeapUsedBytes`, `rssDeltaBytes`, `peakRssBytes`), demora de timer concurrente (`concurrentTimerDelayP95Ms`, `concurrentTimerDelayMaxMs`) y evaluación `withinBudget`; (e) `parseFitBenchCliArgs` (flags válidos e inválidos) y `formatFitBenchmarkReport`.
     - **Implementador:** implementa `src/agent/nodes/duration-popularity-fit.bench.ts` (PRNG Mulberry32 determinista, escenarios típicos y máximos, `DEFAULT_EVENT_LOOP_DELAY_BUDGET_MS = 50`, `COMBINED_FIT_CI_EVENT_LOOP_GUARD_MS = 200`, `runFitBenchmark`, `measureConcurrentHealthDelay` y `formatFitBenchmarkReport`), crea `src/agent/nodes/duration-popularity-fit.bench.cli.ts` y añade el script `"bench:fit": "nest build && node dist/agent/nodes/duration-popularity-fit.bench.cli.js"` en `package.json`. Antes de cerrar T1, ejecuta el benchmark sobre la implementación actual para registrar la línea base real (p95, memoria y demora del event loop) en el entorno.
 
-- [ ] **T2 — (#105) Oráculo exhaustivo y optimización síncrona acotada de `chooseSubset`**
+- [x] **T2 — (#105) Oráculo exhaustivo y optimización síncrona acotada de `chooseSubset`**
   - `cubre:` CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/agent/nodes/duration-popularity-fit.ts`, `src/agent/nodes/duration-popularity-fit.oracle.spec.ts`
   - `complejidad:` alta
