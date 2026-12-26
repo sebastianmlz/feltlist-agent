@@ -3,6 +3,7 @@ import { HttpStatus } from '@nestjs/common';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { DomainException } from '@/common/errors';
+import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import type { LlmProvider, LlmStructuredRequest } from '../llm.types';
 import {
   MAX_USER_PROMPT_LENGTH,
@@ -241,6 +242,7 @@ describe('plan-and-propose.node', () => {
         temperature?: number;
         timeoutMs?: number;
         now?: () => number;
+        metrics?: PipelineMetricsRecorder;
       }>();
 
       expectTypeOf<PlanAndProposeNodeFn>().toEqualTypeOf<

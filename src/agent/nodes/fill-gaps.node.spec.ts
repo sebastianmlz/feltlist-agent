@@ -7,6 +7,7 @@ import {
   type UnresolvedCatalogProposal,
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
+import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import { runWithRequestContext } from '@/common/request-context';
 import type { LlmProvider, LlmStructuredRequest } from '../llm.types';
 import {
@@ -195,6 +196,7 @@ describe('fill-gaps.node', () => {
         now?: () => number;
         minRemainingBudgetMs?: number;
         retryReserveMs?: number;
+        metrics?: PipelineMetricsRecorder;
       }>();
 
       expectTypeOf<FillGapsNodeFn>().toEqualTypeOf<

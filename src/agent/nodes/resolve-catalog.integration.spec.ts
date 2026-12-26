@@ -1,6 +1,7 @@
 import { END, START, StateGraph, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { Global, HttpStatus, Logger, Module } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
+import type { PipelineMetricsRecorder } from '@/common';
 import {
   afterEach,
   beforeEach,
@@ -227,6 +228,7 @@ describe('resolve_catalog barrel exports and StateGraph offline integration', ()
         resolveOptions?: Omit<CatalogResolveOptions, 'allowExplicit'>;
         now?: () => number;
         retryReserveMs?: number;
+        metrics?: PipelineMetricsRecorder;
       }>();
       expectTypeOf<ResolveCatalogNodeFn>().toEqualTypeOf<
         (

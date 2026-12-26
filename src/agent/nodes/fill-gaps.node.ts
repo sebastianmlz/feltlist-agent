@@ -1,3 +1,9 @@
+import {
+  type PipelineMetricsRecorder,
+  type StageOutcome,
+  recordProviderResult,
+} from '@/common/pipeline-metrics';
+import { geminiFailureReason } from './plan-and-propose.node';
 import type { LangGraphRunnableConfig } from '@langchain/langgraph';
 import { Logger } from '@nestjs/common';
 import { buildTrackFallbackKey } from '@/catalog';
@@ -26,6 +32,7 @@ export const FILL_GAPS_MIN_REMAINING_BUDGET_MS = 2_000;
 export interface FillGapsNodeOptions {
   temperature?: number;
   timeoutMs?: number;
+  metrics?: PipelineMetricsRecorder;
   now?: () => number;
   minRemainingBudgetMs?: number;
   retryReserveMs?: number;
@@ -79,7 +86,7 @@ export function createFillGapsNode(
   options: FillGapsNodeOptions = {},
 ): FillGapsNodeFn {
   const logger = new Logger(FILL_GAPS_NODE_NAME);
-  const { temperature, timeoutMs } = options;
+  const { temperature, timeoutMs, metrics } = options;
   const { now = Date.now, minRemainingBudgetMs = FILL_GAPS_MIN_REMAINING_BUDGET_MS } = options;
   const logDegradation = (code: string, durationMs?: number): void => {
     logger.warn(
@@ -98,77 +105,120 @@ export function createFillGapsNode(
       : FILL_GAPS_DEFAULT_TEMPERATURE;
 
   return async (state, config) => {
-    const { gapReport, retryCount, retryOutcome } = state;
-    if (
-      retryCount >= MAX_LLM_RETRIES ||
-      retryOutcome !== 'not_needed' ||
-      !gapReport ||
-      gapReport.satisfied
-    ) {
-      return { pendingProposals: [] };
-    }
-
-    const signal = config?.signal;
-    const deadlineAtMs = resolveFiniteDeadline(config?.configurable?.deadlineAtMs);
-    let retryRemainingMs: number | undefined;
-    if (state.validatedTracks.length > 0 && deadlineAtMs !== undefined) {
-      const currentMs = now();
-      retryRemainingMs = computeRetryDeadline(deadlineAtMs, options.retryReserveMs) - currentMs;
-      if (deadlineAtMs - currentMs < minRemainingBudgetMs || retryRemainingMs <= 0) {
-        signal?.throwIfAborted();
-        logDegradation('SKIPPED_BUDGET');
-        return { retryOutcome: 'skipped_budget', pendingProposals: [] };
-      }
-    }
-    const prompt = buildFillGapsPrompt({ ...state, gapReport });
-    const attempt = { retryCount: retryCount + 1, metrics: { llmCallsDelta: 1 } };
-    let output: FillGapsOutput;
-    const startedAt = now();
+    const stageStartedAt = metrics ? now() : 0;
+    let outcome: StageOutcome = 'error';
     try {
-      const request = {
-        ...prompt,
-        schema: fillGapsOutputSchema,
-        schemaName: FILL_GAPS_SCHEMA_NAME,
-        parse: parseFillGapsOutput,
-        temperature: resolvedTemperature,
-        ...(timeoutMs !== undefined && { timeoutMs }),
-        ...(signal !== undefined && { signal }),
-      };
-      if (retryRemainingMs === undefined) {
-        output = await llmProvider.generateStructured<FillGapsOutput>(request);
-      } else {
-        const retryTimeoutMs = Math.min(timeoutMs ?? retryRemainingMs, retryRemainingMs);
-        const result = await runWithRetryBudget(
-          (retrySignal) =>
-            llmProvider.generateStructured<FillGapsOutput>({
-              ...request,
-              timeoutMs: retryTimeoutMs,
-              signal: retrySignal,
-            }),
-          retryRemainingMs,
-          signal,
-        );
-        if (result.timedOut) {
-          logDegradation('TIMEOUT', now() - startedAt);
-          return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
-        }
-        output = result.value;
+      const { gapReport, retryCount, retryOutcome } = state;
+      if (
+        retryCount >= MAX_LLM_RETRIES ||
+        retryOutcome !== 'not_needed' ||
+        !gapReport ||
+        gapReport.satisfied
+      ) {
+        outcome = 'skipped';
+        return { pendingProposals: [] };
       }
-    } catch (error) {
-      const reason = getRecoverableErrorReason(error);
-      if (signal?.aborted || state.validatedTracks.length === 0 || reason === null) {
-        throw error;
-      }
-      logDegradation(reason, now() - startedAt);
-      return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
-    }
 
-    const proposals = filterNewFillGapsProposals(output.proposedTracks, state);
-    return {
-      ...attempt,
-      retryOutcome: 'succeeded',
-      pendingProposals: proposals,
-      proposedTracks: [...proposals],
-    };
+      const signal = config?.signal;
+      const deadlineAtMs = resolveFiniteDeadline(config?.configurable?.deadlineAtMs);
+      let retryRemainingMs: number | undefined;
+      if (state.validatedTracks.length > 0 && deadlineAtMs !== undefined) {
+        const currentMs = now();
+        retryRemainingMs = computeRetryDeadline(deadlineAtMs, options.retryReserveMs) - currentMs;
+        if (deadlineAtMs - currentMs < minRemainingBudgetMs || retryRemainingMs <= 0) {
+          signal?.throwIfAborted();
+          outcome = 'skipped';
+          metrics?.recordDegradation({
+            stage: FILL_GAPS_NODE_NAME,
+            provider: 'gemini',
+            reason: 'budget_exhausted',
+          });
+          logDegradation('SKIPPED_BUDGET');
+          return { retryOutcome: 'skipped_budget', pendingProposals: [] };
+        }
+      }
+      const prompt = buildFillGapsPrompt({ ...state, gapReport });
+      const attempt = { retryCount: retryCount + 1, metrics: { llmCallsDelta: 1 } };
+      let output: FillGapsOutput;
+      const startedAt = now();
+      try {
+        const request = {
+          ...prompt,
+          schema: fillGapsOutputSchema,
+          schemaName: FILL_GAPS_SCHEMA_NAME,
+          parse: parseFillGapsOutput,
+          temperature: resolvedTemperature,
+          ...(timeoutMs !== undefined && { timeoutMs }),
+          ...(signal !== undefined && { signal }),
+        };
+        if (retryRemainingMs === undefined) {
+          output = await llmProvider.generateStructured<FillGapsOutput>(request);
+        } else {
+          const retryTimeoutMs = Math.min(timeoutMs ?? retryRemainingMs, retryRemainingMs);
+          const result = await runWithRetryBudget(
+            (retrySignal) =>
+              llmProvider.generateStructured<FillGapsOutput>({
+                ...request,
+                timeoutMs: retryTimeoutMs,
+                signal: retrySignal,
+              }),
+            retryRemainingMs,
+            signal,
+          );
+          if (result.timedOut) {
+            outcome = 'degraded';
+            const durationMs = now() - startedAt;
+            recordProviderResult(metrics, {
+              stage: FILL_GAPS_NODE_NAME,
+              provider: 'gemini',
+              outcome: 'error',
+              reason: 'timeout',
+              durationMs,
+            });
+            logDegradation('TIMEOUT', durationMs);
+            return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
+          }
+          output = result.value;
+        }
+      } catch (error) {
+        const durationMs = now() - startedAt;
+        recordProviderResult(metrics, {
+          stage: FILL_GAPS_NODE_NAME,
+          provider: 'gemini',
+          outcome: 'error',
+          reason: geminiFailureReason(error),
+          durationMs,
+        });
+        const reason = getRecoverableErrorReason(error);
+        if (signal?.aborted || state.validatedTracks.length === 0 || reason === null) {
+          throw error;
+        }
+        outcome = 'degraded';
+        logDegradation(reason, durationMs);
+        return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
+      }
+
+      if (metrics)
+        recordProviderResult(metrics, {
+          stage: FILL_GAPS_NODE_NAME,
+          provider: 'gemini',
+          outcome: 'success',
+          durationMs: now() - startedAt,
+        });
+      const proposals = filterNewFillGapsProposals(output.proposedTracks, state);
+      outcome = 'success';
+      return {
+        ...attempt,
+        retryOutcome: 'succeeded',
+        pendingProposals: proposals,
+        proposedTracks: [...proposals],
+      };
+    } finally {
+      metrics?.recordStage({
+        stage: FILL_GAPS_NODE_NAME,
+        outcome,
+        durationMs: now() - stageStartedAt,
+      });
+    }
   };
 }

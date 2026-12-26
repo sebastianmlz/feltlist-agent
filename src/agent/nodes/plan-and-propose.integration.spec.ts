@@ -11,7 +11,7 @@ import {
   type MockInstance,
   vi,
 } from 'vitest';
-import { DomainException } from '@/common';
+import { DomainException, type PipelineMetricsRecorder } from '@/common';
 import { APP_ENV_TOKEN, AppConfigModule, parseEnv } from '@/config';
 import * as agentBarrel from '../index';
 import type {
@@ -235,6 +235,7 @@ describe('plan_and_propose barrel exports and StateGraph offline integration', (
         temperature?: number;
         timeoutMs?: number;
         now?: () => number;
+        metrics?: PipelineMetricsRecorder;
       }>();
       expectTypeOf<PlanAndProposeNodeFn>().toEqualTypeOf<
         (

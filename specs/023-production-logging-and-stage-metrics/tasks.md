@@ -29,7 +29,7 @@
     - **Tester:** crea `src/common/pipeline-metrics.spec.ts` (agregación de tiempos/contadores, `snapshot()`, `reset()`, guardia de enums cerrados en runtime) y amplía `catalog.service.spec.ts` e `itunes.client.spec.ts` verificando registro de duración, intentos y degradaciones (`rate_limited`, `timeout`, `not_found`, `no_match`, `budget_exhausted`, `cooldown_active`, `explicit_filtered`) para `deezer` e `itunes` sin etiquetas de alta cardinalidad.
     - **Implementador:** implementa `PipelineMetricsRegistry`, `PIPELINE_METRICS_TOKEN` y `@Global() ObservabilityModule` (registrado en `AppModule`), e instrumenta `CatalogService` e `ItunesClient` con inyección `@Optional() @Inject(PIPELINE_METRICS_TOKEN)` sin modificar DTOs HTTP ni `openapi/openapi.json`.
 
-- [ ] **T4 — (#118, #115) Instrumentación de etapas del pipeline (`gemini` + 5 nodos) y suite E2E offline de observabilidad**
+- [x] **T4 — (#118, #115) Instrumentación de etapas del pipeline (`gemini` + 5 nodos) y suite E2E offline de observabilidad**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5
   - `archivos:` `src/agent/nodes/plan-and-propose.node.ts`, `src/agent/nodes/resolve-catalog.node.ts`, `src/agent/nodes/validate-and-fit.node.ts`, `src/agent/nodes/fill-gaps.node.ts`, `src/agent/nodes/assemble-response.node.ts`, `src/agent/playlist.graph.ts`, `src/agent/playlist.graph.spec.ts`, `test/observability.e2e-spec.ts`
   - `complejidad:` media

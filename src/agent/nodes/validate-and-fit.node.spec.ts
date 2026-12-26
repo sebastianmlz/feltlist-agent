@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { ResolvedCatalogTrack } from '@/catalog';
+import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import {
   DEFAULT_MAX_TRACKS,
   DEFAULT_MIN_TRACKS,
@@ -266,6 +267,8 @@ describe('validate-and-fit.node', () => {
 
       expectTypeOf<ValidateAndFitNodeOptions>().toEqualTypeOf<{
         selectTracks?: TrackSelectorFn;
+        now?: () => number;
+        metrics?: PipelineMetricsRecorder;
       }>();
 
       expectTypeOf<ValidateAndFitResult>().toEqualTypeOf<{

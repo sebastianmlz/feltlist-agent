@@ -8,6 +8,7 @@ import {
   type UnresolvedCatalogProposal,
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
+import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import type { ParsedConstraints } from '../schemas';
 import type {
   AssembledPlaylist,
@@ -135,7 +136,10 @@ describe('assemble-response.node', () => {
       expect(ASSEMBLE_RESPONSE_NODE_NAME).toBe('assemble_response');
       expect(MAX_COVER_COLLAGE_URLS).toBe(4);
 
-      expectTypeOf<AssembleResponseNodeOptions>().toEqualTypeOf<{ now?: () => number }>();
+      expectTypeOf<AssembleResponseNodeOptions>().toEqualTypeOf<{
+        now?: () => number;
+        metrics?: PipelineMetricsRecorder;
+      }>();
       expectTypeOf<InsufficientTracksDetails>().toEqualTypeOf<{
         reason: string;
         resolvedCount: number;

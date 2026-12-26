@@ -1,3 +1,4 @@
+import { type PipelineMetricsRecorder, type StageOutcome } from '@/common/pipeline-metrics';
 import type { LangGraphRunnableConfig } from '@langchain/langgraph';
 import { buildTrackFallbackKey } from '@/catalog';
 import type {
@@ -32,6 +33,7 @@ export interface CatalogResolver {
 export interface ResolveCatalogNodeOptions {
   /** Opciones base opcionales reenviadas a CatalogService.resolveBatch; `allowExplicit` siempre se deriva de `state.constraints`. */
   resolveOptions?: Omit<CatalogResolveOptions, 'allowExplicit'>;
+  metrics?: PipelineMetricsRecorder;
   now?: () => number;
   retryReserveMs?: number;
 }
@@ -81,7 +83,7 @@ export function createResolveCatalogNode(
   options?: ResolveCatalogNodeOptions,
 ): ResolveCatalogNodeFn {
   const logger = new Logger(RESOLVE_CATALOG_NODE_NAME);
-  const now = options?.now ?? Date.now;
+  const { now = Date.now, metrics } = options ?? {};
   const logDegradation = (code: string, durationMs: number): void => {
     logger.warn(
       formatStructuredLog({
@@ -95,75 +97,105 @@ export function createResolveCatalogNode(
   };
 
   return async (state, config) => {
-    const proposals = selectProposalsToResolve(state);
-    if (proposals.length === 0) return { pendingProposals: [] };
-
-    const deadlineAtMs = resolveFiniteDeadline(config?.configurable?.deadlineAtMs);
-    const batchOptions: CatalogResolveOptions = {
-      ...options?.resolveOptions,
-      ...(config?.signal && { signal: config.signal }),
-      ...(deadlineAtMs !== undefined && { deadlineAtMs }),
-      ...(state.constraints !== null && { allowExplicit: state.constraints.allowExplicit }),
-    };
-
-    let result: CatalogResolutionResult;
-    const startedAt = now();
+    const stageStartedAt = metrics ? now() : 0;
+    let outcome: StageOutcome = 'error';
     try {
-      if (state.retryCount > 0 && state.validatedTracks.length > 0 && deadlineAtMs !== undefined) {
-        const retryDeadlineAtMs = computeRetryDeadline(deadlineAtMs, options?.retryReserveMs);
-        const retry = await runWithRetryBudget(
-          (signal) =>
-            catalogResolver.resolveBatch(proposals, {
-              ...batchOptions,
-              signal,
-              deadlineAtMs: retryDeadlineAtMs,
-            }),
-          retryDeadlineAtMs - now(),
-          batchOptions.signal,
-        );
-        if (retry.timedOut) {
-          logDegradation('RETRY_BUDGET_EXHAUSTED', now() - startedAt);
-          return { pendingProposals: [] };
-        }
-        result = retry.value;
-      } else {
-        result = await catalogResolver.resolveBatch(proposals, batchOptions);
-      }
-    } catch (error) {
-      if (
-        batchOptions.signal?.aborted ||
-        state.resolvedTracks.length === 0 ||
-        !(error instanceof DomainException) ||
-        error.code !== 'CATALOG_UNAVAILABLE'
-      ) {
-        throw error;
+      const proposals = selectProposalsToResolve(state);
+      if (proposals.length === 0) {
+        outcome = 'skipped';
+        return { pendingProposals: [] };
       }
 
-      logDegradation('CATALOG_UNAVAILABLE', now() - startedAt);
+      const deadlineAtMs = resolveFiniteDeadline(config?.configurable?.deadlineAtMs);
+      const batchOptions: CatalogResolveOptions = {
+        ...options?.resolveOptions,
+        ...(config?.signal && { signal: config.signal }),
+        ...(deadlineAtMs !== undefined && { deadlineAtMs }),
+        ...(state.constraints !== null && { allowExplicit: state.constraints.allowExplicit }),
+      };
+
+      let result: CatalogResolutionResult;
+      const startedAt = now();
+      try {
+        if (
+          state.retryCount > 0 &&
+          state.validatedTracks.length > 0 &&
+          deadlineAtMs !== undefined
+        ) {
+          const retryDeadlineAtMs = computeRetryDeadline(deadlineAtMs, options?.retryReserveMs);
+          const retry = await runWithRetryBudget(
+            (signal) =>
+              catalogResolver.resolveBatch(proposals, {
+                ...batchOptions,
+                signal,
+                deadlineAtMs: retryDeadlineAtMs,
+              }),
+            retryDeadlineAtMs - now(),
+            batchOptions.signal,
+          );
+          if (retry.timedOut) {
+            outcome = 'degraded';
+            metrics?.recordDegradation({
+              stage: RESOLVE_CATALOG_NODE_NAME,
+              provider: 'deezer',
+              reason: 'budget_exhausted',
+            });
+            logDegradation('RETRY_BUDGET_EXHAUSTED', now() - startedAt);
+            return { pendingProposals: [] };
+          }
+          result = retry.value;
+        } else {
+          result = await catalogResolver.resolveBatch(proposals, batchOptions);
+        }
+      } catch (error) {
+        if (
+          batchOptions.signal?.aborted ||
+          state.resolvedTracks.length === 0 ||
+          !(error instanceof DomainException) ||
+          error.code !== 'CATALOG_UNAVAILABLE'
+        ) {
+          throw error;
+        }
+
+        outcome = 'degraded';
+        metrics?.recordDegradation({
+          stage: RESOLVE_CATALOG_NODE_NAME,
+          provider: 'deezer',
+          reason: 'unavailable',
+        });
+        logDegradation('CATALOG_UNAVAILABLE', now() - startedAt);
+        return {
+          pendingProposals: [],
+          unresolvedProposals: proposals.map((proposal) => ({
+            proposal,
+            reason:
+              proposal.artist.trim() && proposal.title.trim() ? 'deezer_error' : 'invalid_proposal',
+          })),
+        };
+      }
+
+      let reasons: Map<string, string> | undefined;
+      const resolvedTracks = result.tracks.map((track) => {
+        if (track.reason?.trim()) return track;
+        reasons ??= new Map(proposals.map((proposal) => [proposalKey(proposal), proposal.reason]));
+        const reason = reasons.get(proposalKey(track));
+        return reason?.trim() ? { ...track, reason } : track;
+      });
+
+      outcome = 'success';
       return {
         pendingProposals: [],
-        unresolvedProposals: proposals.map((proposal) => ({
-          proposal,
-          reason:
-            proposal.artist.trim() && proposal.title.trim() ? 'deezer_error' : 'invalid_proposal',
-        })),
+        resolvedTracks,
+        unresolvedProposals: result.unresolved,
+        attribution: result.attribution,
+        metrics: { fallbackUsedDelta: result.stats.fallbackUsedCount },
       };
+    } finally {
+      metrics?.recordStage({
+        stage: RESOLVE_CATALOG_NODE_NAME,
+        outcome,
+        durationMs: now() - stageStartedAt,
+      });
     }
-
-    let reasons: Map<string, string> | undefined;
-    const resolvedTracks = result.tracks.map((track) => {
-      if (track.reason?.trim()) return track;
-      reasons ??= new Map(proposals.map((proposal) => [proposalKey(proposal), proposal.reason]));
-      const reason = reasons.get(proposalKey(track));
-      return reason?.trim() ? { ...track, reason } : track;
-    });
-
-    return {
-      pendingProposals: [],
-      resolvedTracks,
-      unresolvedProposals: result.unresolved,
-      attribution: result.attribution,
-      metrics: { fallbackUsedDelta: result.stats.fallbackUsedCount },
-    };
   };
 }

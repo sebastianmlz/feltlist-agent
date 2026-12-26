@@ -12,6 +12,7 @@ import {
   type UnresolvedCatalogProposal,
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
+import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import { runWithRequestContext } from '@/common/request-context';
 import type { ParsedConstraints, ProposedTrack } from '../schemas';
 import {
@@ -183,6 +184,7 @@ describe('resolve-catalog.node', () => {
         resolveOptions?: Omit<CatalogResolveOptions, 'allowExplicit'>;
         now?: () => number;
         retryReserveMs?: number;
+        metrics?: PipelineMetricsRecorder;
       }>();
 
       expectTypeOf<ResolveCatalogNodeFn>().toEqualTypeOf<
