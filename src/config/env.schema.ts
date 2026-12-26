@@ -58,6 +58,9 @@ const envSchema = z
     CATALOG_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(5),
     RATE_LIMIT_TTL_MS: z.coerce.number().int().min(1000).default(60000),
     RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
+    MAX_CONCURRENT_GENERATIONS: z.coerce.number().int().min(1).max(50).default(3),
+    GEMINI_BUDGET_WINDOW_MS: z.coerce.number().int().min(1000).default(60000),
+    GEMINI_BUDGET_MAX_CALLS: z.coerce.number().int().min(1).default(5),
     TRUST_PROXY_HOPS: z.preprocess(
       (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
       z.coerce.number().int().min(0).max(10).optional(),

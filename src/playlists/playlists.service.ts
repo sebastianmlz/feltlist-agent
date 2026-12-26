@@ -1,9 +1,10 @@
-import { HttpStatus, Inject, Injectable } from '@nestjs/common';
-import { PlaylistGraphRunner } from '@/agent';
+import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
+import { GeminiBudgetService, PlaylistGraphRunner, type GeminiBudgetConsumer } from '@/agent';
 import { DomainException } from '@/common';
 import { AppConfigService } from '@/config';
 import type { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
 import type { GeneratePlaylistResponseDto } from './dto/generate-playlist-response.dto';
+import { GenerationLimiterService } from './generation-limiter.service';
 
 export interface GeneratePlaylistOptions {
   signal?: AbortSignal;
@@ -18,6 +19,11 @@ export class PlaylistsService {
   constructor(
     @Inject(PlaylistGraphRunner) private readonly graphRunner: PlaylistGraphRunner,
     @Inject(AppConfigService) private readonly config: AppConfigService,
+    @Inject(GenerationLimiterService)
+    private readonly generationLimiter: GenerationLimiterService,
+    @Optional()
+    @Inject(GeminiBudgetService)
+    private readonly geminiBudget?: GeminiBudgetConsumer,
   ) {}
 
   async generate(
@@ -27,6 +33,37 @@ export class PlaylistsService {
     const signal = options?.signal;
     if (signal?.aborted) throw clientDisconnected();
 
+    const release = this.generationLimiter.tryAcquire();
+    if (!release) {
+      throw new DomainException(
+        'CAPACITY_EXCEEDED',
+        'Too many concurrent playlist generations in progress',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    try {
+      const budgetCheck = this.geminiBudget?.checkAvailability();
+      if (budgetCheck && !budgetCheck.available) {
+        throw new DomainException(
+          'LLM_QUOTA_EXCEEDED',
+          'Shared Gemini call budget exceeded',
+          HttpStatus.TOO_MANY_REQUESTS,
+          undefined,
+          budgetCheck.retryAfterSec,
+        );
+      }
+
+      return await this.runWithTimeoutAndCancellation(dto.prompt, signal);
+    } finally {
+      release();
+    }
+  }
+
+  private async runWithTimeoutAndCancellation(
+    prompt: string,
+    signal?: AbortSignal,
+  ): Promise<GeneratePlaylistResponseDto> {
     const controller = new AbortController();
     const { requestTimeoutMs } = this.config;
     const deadlineAtMs = Date.now() + requestTimeoutMs;
@@ -54,7 +91,7 @@ export class PlaylistsService {
     });
     try {
       const { finalPlaylist } = await Promise.race([
-        this.graphRunner.run(dto.prompt, { signal: controller.signal, deadlineAtMs }),
+        this.graphRunner.run(prompt, { signal: controller.signal, deadlineAtMs }),
         cancellation,
       ]);
       if (finalPlaylist === null) {

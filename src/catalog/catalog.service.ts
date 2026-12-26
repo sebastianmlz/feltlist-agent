@@ -34,6 +34,7 @@ import type { TrackMatchResult } from './track-matcher.types';
 
 const deezerReasons: Record<DeezerClientErrorReason, DegradationReason> = {
   RATE_LIMITED: 'rate_limited',
+  COOLDOWN_ACTIVE: 'cooldown_active',
   TIMEOUT: 'timeout',
   HTTP_ERROR: 'http_error',
   API_ERROR: 'http_error',
@@ -225,6 +226,11 @@ export class CatalogService {
     } catch (error) {
       throwIfAborted(options.signal);
       if (!(error instanceof DeezerClientError)) throw error;
+      if (error.reason === 'COOLDOWN_ACTIVE') {
+        this.metrics?.recordDegradation({ ...dimensions, reason: 'cooldown_active' });
+        this.logDegradation('deezer', 'COOLDOWN_ACTIVE');
+        return { proposal, reason: 'deezer_error' };
+      }
       const durationMs = Date.now() - searchStartedAt;
       recordProviderResult(this.metrics, {
         ...dimensions,

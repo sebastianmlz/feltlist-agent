@@ -79,6 +79,18 @@ export class AppConfigService implements OnModuleInit {
     return this.env.RATE_LIMIT_MAX;
   }
 
+  get maxConcurrentGenerations(): number {
+    return this.env.MAX_CONCURRENT_GENERATIONS;
+  }
+
+  get geminiBudgetWindowMs(): number {
+    return this.env.GEMINI_BUDGET_WINDOW_MS;
+  }
+
+  get geminiBudgetMaxCalls(): number {
+    return this.env.GEMINI_BUDGET_MAX_CALLS;
+  }
+
   get trustProxyHops(): number {
     return this.env.TRUST_PROXY_HOPS;
   }

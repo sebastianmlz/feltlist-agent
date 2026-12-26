@@ -5,6 +5,7 @@ export const ERROR_CODES = [
   'LLM_QUOTA_EXCEEDED',
   'LLM_UNAVAILABLE',
   'CATALOG_UNAVAILABLE',
+  'CAPACITY_EXCEEDED',
   'INSUFFICIENT_TRACKS',
   'RATE_LIMITED',
   'REQUEST_TIMEOUT',
@@ -26,15 +27,18 @@ export interface ErrorEnvelope {
 export class DomainException extends HttpException {
   readonly code: ErrorCode;
   readonly details?: unknown;
+  readonly retryAfterSec?: number;
 
   constructor(
     code: ErrorCode,
     message: string,
     status: HttpStatus = HttpStatus.INTERNAL_SERVER_ERROR,
     details?: unknown,
+    retryAfterSec?: number,
   ) {
     super(message, status);
     this.code = code;
     this.details = details;
+    this.retryAfterSec = retryAfterSec;
   }
 }

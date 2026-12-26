@@ -15,6 +15,7 @@ import { DomainException, type PipelineMetricsRecorder } from '@/common';
 import { APP_ENV_TOKEN, AppConfigModule, parseEnv } from '@/config';
 import * as agentBarrel from '../index';
 import type {
+  GeminiBudgetConsumer,
   PlanAndProposeNodeFn,
   PlanAndProposeNodeOptions,
   PlanAndProposePrompt,
@@ -236,6 +237,7 @@ describe('plan_and_propose barrel exports and StateGraph offline integration', (
         timeoutMs?: number;
         now?: () => number;
         metrics?: PipelineMetricsRecorder;
+        geminiBudget?: GeminiBudgetConsumer;
       }>();
       expectTypeOf<PlanAndProposeNodeFn>().toEqualTypeOf<
         (

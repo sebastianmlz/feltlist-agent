@@ -31,6 +31,9 @@ describe('parseEnv', () => {
       CATALOG_CONCURRENCY: 5,
       RATE_LIMIT_TTL_MS: 60000,
       RATE_LIMIT_MAX: 10,
+      MAX_CONCURRENT_GENERATIONS: 3,
+      GEMINI_BUDGET_WINDOW_MS: 60000,
+      GEMINI_BUDGET_MAX_CALLS: 5,
       TRUST_PROXY_HOPS: 0,
       LANGSMITH_TRACING: false,
       LANGSMITH_API_KEY: '',
@@ -63,6 +66,9 @@ describe('parseEnv', () => {
       CATALOG_CONCURRENCY: 8,
       RATE_LIMIT_TTL_MS: 30000,
       RATE_LIMIT_MAX: 25,
+      MAX_CONCURRENT_GENERATIONS: 3,
+      GEMINI_BUDGET_WINDOW_MS: 60000,
+      GEMINI_BUDGET_MAX_CALLS: 5,
       TRUST_PROXY_HOPS: 1,
       LANGSMITH_TRACING: false,
       LANGSMITH_API_KEY: '',
@@ -236,6 +242,60 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ REQUEST_TIMEOUT_MS: '1500.5' })).toThrow(/REQUEST_TIMEOUT_MS/);
     expect(() => parseEnv({ REQUEST_TIMEOUT_MS: 'abc' })).toThrow(/REQUEST_TIMEOUT_MS/);
   });
+
+  it('CA-1: defaults MAX_CONCURRENT_GENERATIONS, GEMINI_BUDGET_WINDOW_MS and GEMINI_BUDGET_MAX_CALLS when omitted', () => {
+    const env = parseEnv({});
+
+    expect(env.MAX_CONCURRENT_GENERATIONS).toBe(3);
+    expect(env.GEMINI_BUDGET_WINDOW_MS).toBe(60000);
+    expect(env.GEMINI_BUDGET_MAX_CALLS).toBe(5);
+  });
+
+  it('CA-1: parses valid MAX_CONCURRENT_GENERATIONS boundaries (1, 10, 50)', () => {
+    expect(parseEnv({ MAX_CONCURRENT_GENERATIONS: '1' }).MAX_CONCURRENT_GENERATIONS).toBe(1);
+    expect(parseEnv({ MAX_CONCURRENT_GENERATIONS: '10' }).MAX_CONCURRENT_GENERATIONS).toBe(10);
+    expect(parseEnv({ MAX_CONCURRENT_GENERATIONS: '50' }).MAX_CONCURRENT_GENERATIONS).toBe(50);
+  });
+
+  it('CA-1: rejects invalid or out-of-range MAX_CONCURRENT_GENERATIONS values', () => {
+    expect(() => parseEnv({ MAX_CONCURRENT_GENERATIONS: '0' })).toThrow(
+      /MAX_CONCURRENT_GENERATIONS/,
+    );
+    expect(() => parseEnv({ MAX_CONCURRENT_GENERATIONS: '51' })).toThrow(
+      /MAX_CONCURRENT_GENERATIONS/,
+    );
+    expect(() => parseEnv({ MAX_CONCURRENT_GENERATIONS: '-1' })).toThrow(
+      /MAX_CONCURRENT_GENERATIONS/,
+    );
+    expect(() => parseEnv({ MAX_CONCURRENT_GENERATIONS: '1.5' })).toThrow(
+      /MAX_CONCURRENT_GENERATIONS/,
+    );
+    expect(() => parseEnv({ MAX_CONCURRENT_GENERATIONS: 'abc' })).toThrow(
+      /MAX_CONCURRENT_GENERATIONS/,
+    );
+  });
+
+  it('CA-1: parses valid GEMINI_BUDGET_WINDOW_MS and GEMINI_BUDGET_MAX_CALLS values', () => {
+    expect(parseEnv({ GEMINI_BUDGET_WINDOW_MS: '1000' }).GEMINI_BUDGET_WINDOW_MS).toBe(1000);
+    expect(parseEnv({ GEMINI_BUDGET_WINDOW_MS: '120000' }).GEMINI_BUDGET_WINDOW_MS).toBe(120000);
+    expect(parseEnv({ GEMINI_BUDGET_MAX_CALLS: '1' }).GEMINI_BUDGET_MAX_CALLS).toBe(1);
+    expect(parseEnv({ GEMINI_BUDGET_MAX_CALLS: '25' }).GEMINI_BUDGET_MAX_CALLS).toBe(25);
+  });
+
+  it('CA-1: rejects invalid or out-of-range GEMINI_BUDGET_WINDOW_MS and GEMINI_BUDGET_MAX_CALLS values', () => {
+    expect(() => parseEnv({ GEMINI_BUDGET_WINDOW_MS: '999' })).toThrow(/GEMINI_BUDGET_WINDOW_MS/);
+    expect(() => parseEnv({ GEMINI_BUDGET_WINDOW_MS: '0' })).toThrow(/GEMINI_BUDGET_WINDOW_MS/);
+    expect(() => parseEnv({ GEMINI_BUDGET_WINDOW_MS: '-1000' })).toThrow(/GEMINI_BUDGET_WINDOW_MS/);
+    expect(() => parseEnv({ GEMINI_BUDGET_WINDOW_MS: '1500.5' })).toThrow(
+      /GEMINI_BUDGET_WINDOW_MS/,
+    );
+    expect(() => parseEnv({ GEMINI_BUDGET_WINDOW_MS: 'abc' })).toThrow(/GEMINI_BUDGET_WINDOW_MS/);
+
+    expect(() => parseEnv({ GEMINI_BUDGET_MAX_CALLS: '0' })).toThrow(/GEMINI_BUDGET_MAX_CALLS/);
+    expect(() => parseEnv({ GEMINI_BUDGET_MAX_CALLS: '-2' })).toThrow(/GEMINI_BUDGET_MAX_CALLS/);
+    expect(() => parseEnv({ GEMINI_BUDGET_MAX_CALLS: '2.5' })).toThrow(/GEMINI_BUDGET_MAX_CALLS/);
+    expect(() => parseEnv({ GEMINI_BUDGET_MAX_CALLS: 'abc' })).toThrow(/GEMINI_BUDGET_MAX_CALLS/);
+  });
 });
 
 describe('AppConfigService', () => {
@@ -274,6 +334,24 @@ describe('AppConfigService', () => {
     expect(new AppConfigService(parseEnv({ REQUEST_TIMEOUT_MS: '15000' })).requestTimeoutMs).toBe(
       15000,
     );
+  });
+
+  it('CA-1: exposes maxConcurrentGenerations, geminiBudgetWindowMs and geminiBudgetMaxCalls getters', () => {
+    const defaults = new AppConfigService(parseEnv({}));
+    expect(defaults.maxConcurrentGenerations).toBe(3);
+    expect(defaults.geminiBudgetWindowMs).toBe(60000);
+    expect(defaults.geminiBudgetMaxCalls).toBe(5);
+
+    const configured = new AppConfigService(
+      parseEnv({
+        MAX_CONCURRENT_GENERATIONS: '7',
+        GEMINI_BUDGET_WINDOW_MS: '30000',
+        GEMINI_BUDGET_MAX_CALLS: '12',
+      }),
+    );
+    expect(configured.maxConcurrentGenerations).toBe(7);
+    expect(configured.geminiBudgetWindowMs).toBe(30000);
+    expect(configured.geminiBudgetMaxCalls).toBe(12);
   });
 
   it('CA-3: exposes trustProxyHops getter from parsed environment defaults and overrides', () => {

@@ -1,4 +1,4 @@
-import { HttpStatus } from '@nestjs/common';
+import { HttpStatus, Logger } from '@nestjs/common';
 import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
@@ -13,13 +13,20 @@ import {
 } from '@/catalog';
 import { DomainException } from '@/common/errors';
 import { PipelineMetricsRegistry } from '@/common/pipeline-metrics';
+import { AppConfigService, parseEnv } from '@/config';
+import { GeminiBudgetService, type GeminiBudgetConsumer } from './gemini-budget.service';
 import { LLM_PROVIDER_TOKEN, type LlmProvider, type LlmStructuredRequest } from './llm.types';
 import {
   ASSEMBLE_RESPONSE_NODE_NAME,
   type AssembleResponseNodeOptions,
   type InsufficientTracksDetails,
 } from './nodes/assemble-response.node';
-import { FILL_GAPS_NODE_NAME, type FillGapsNodeOptions } from './nodes/fill-gaps.node';
+import {
+  FILL_GAPS_NODE_NAME,
+  createFillGapsNode,
+  type FillGapsNodeOptions,
+} from './nodes/fill-gaps.node';
+import { createPlanAndProposeNode } from './nodes/plan-and-propose.node';
 import { FILL_GAPS_SCHEMA_NAME } from './prompts/fill-gaps.prompt';
 import {
   AgentSchemaError,
@@ -3550,6 +3557,491 @@ describe('playlist.graph', () => {
           }),
         ]),
       );
+    });
+  });
+
+  describe('CA-2: shared Gemini budget across plan_and_propose and fill_gaps', () => {
+    function createBudget(maxCalls: number, windowMs: number, getNow: () => number) {
+      return new GeminiBudgetService(
+        new AppConfigService(
+          parseEnv({
+            GEMINI_BUDGET_MAX_CALLS: String(maxCalls),
+            GEMINI_BUDGET_WINDOW_MS: String(windowMs),
+          }),
+        ),
+        getNow,
+      );
+    }
+
+    it('CA-2: consumes shared budget across both plan_and_propose and fill_gaps when quota allows 2 calls', async () => {
+      const budget = createBudget(2, 60_000, () => FIXED_NOW_MS);
+      const tryConsumeSpy = vi.spyOn(budget, 'tryConsume');
+      const pass1Proposal = createProposal({ artist: 'Artist One', title: 'Track One' });
+      const pass2Proposal = createProposal({ artist: 'Artist Two', title: 'Track Two' });
+      const trackOne = createTrack({
+        isrc: 'BUDG0000001',
+        deezerTrackId: '901',
+        artist: 'Artist One',
+        title: 'Track One',
+      });
+      const trackTwo = createTrack({
+        isrc: 'BUDG0000002',
+        deezerTrackId: '902',
+        artist: 'Artist Two',
+        title: 'Track Two',
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [pass2Proposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Two Pass Budget',
+          moodSummary: 'Both passes consume from shared Gemini budget.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [pass1Proposal],
+        });
+      });
+      const catalog = createFakeCatalog((proposals) => {
+        const track = proposals[0]?.artist === 'Artist Two' ? trackTwo : trackOne;
+        return Promise.resolve(createResolutionResult({ tracks: [track] }));
+      });
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        geminiBudget: budget,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const state = await runner.run('2 indie songs');
+
+      expect(tryConsumeSpy).toHaveBeenCalledTimes(2);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(state.retryOutcome).toBe('succeeded');
+      expect(state.finalPlaylist?.metrics.llmCalls).toBe(2);
+      expect(budget.checkAvailability()).toEqual({ available: false, retryAfterSec: 60 });
+    });
+
+    it('CA-2: rejects early in plan_and_propose with 429 LLM_QUOTA_EXCEEDED and retryAfterSec without calling LLM when budget is exhausted', async () => {
+      const metrics = new PipelineMetricsRegistry();
+      let nowMs = FIXED_NOW_MS;
+      const budget = createBudget(1, 30_000, () => nowMs);
+      expect(budget.tryConsume()).toEqual({ allowed: true });
+      nowMs += 5_000;
+
+      const llm = createFakeLlm(() => Promise.reject(new Error('LLM must not be called')));
+      const catalog = createFakeCatalog(() =>
+        Promise.reject(new Error('Catalog must not be called')),
+      );
+
+      const graph = compilePlaylistGraph(
+        { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+        { geminiBudget: budget, metrics, now: () => nowMs },
+      );
+
+      const caught = await captureRejection(graph.invoke({ prompt: 'chill acoustic evening' }));
+
+      expect(llm.generateStructured).not.toHaveBeenCalled();
+      expect(catalog.resolveBatch).not.toHaveBeenCalled();
+      expect(caught).toBeInstanceOf(DomainException);
+      const exception = caught as DomainException;
+      expect(exception.code).toBe('LLM_QUOTA_EXCEEDED');
+      expect(exception.getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      expect(exception.retryAfterSec).toBe(25);
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.degradations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'plan_and_propose',
+            provider: 'gemini',
+            reason: 'quota',
+            count: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('CA-2: skips fill_gaps cleanly with retryOutcome skipped_budget and preserves pass 1 tracks when budget is exhausted before retry', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const metrics = new PipelineMetricsRegistry();
+      const budget = createBudget(1, 60_000, () => FIXED_NOW_MS);
+      const pass1Proposal = createProposal({ artist: 'Pass One', title: 'Track One' });
+      const pass1Track = createTrack({
+        isrc: 'SKIPBUDG001',
+        deezerTrackId: '910',
+        artist: 'Pass One',
+        title: 'Track One',
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.reject(
+            new Error('fill_gaps LLM must not be called when budget exhausted'),
+          );
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Budget Exhausted Before Retry',
+          moodSummary: 'Preserves pass 1 track cleanly.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['chill'],
+          },
+          proposedTracks: [pass1Proposal],
+        });
+      });
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [pass1Track] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        geminiBudget: budget,
+        metrics,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const state = await runner.run('2 chill tracks');
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+      expect(state.retryCount).toBe(0);
+      expect(state.retryOutcome).toBe('skipped_budget');
+      expect(state.finalPlaylist?.fulfillment.status).toBe('partial');
+      expect(state.finalPlaylist?.trackCount).toBe(1);
+      expect(state.finalPlaylist?.tracks).toEqual([pass1Track]);
+      expect(state.finalPlaylist?.metrics.llmCalls).toBe(1);
+      expect(state.finalPlaylist?.metrics.retryOutcome).toBe('skipped_budget');
+
+      const logEntries = warnSpy.mock.calls.map(
+        (call) => JSON.parse(String(call[0])) as Record<string, unknown>,
+      );
+      expect(logEntries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            event: 'stage_degradation',
+            stage: FILL_GAPS_NODE_NAME,
+            provider: 'gemini',
+            code: 'SKIPPED_QUOTA_BUDGET',
+          }),
+        ]),
+      );
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stage: 'fill_gaps', outcome: 'skipped', count: 1 }),
+          expect.objectContaining({ stage: 'assemble_response', outcome: 'degraded', count: 1 }),
+        ]),
+      );
+      expect(snapshot.degradations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'fill_gaps',
+            provider: 'gemini',
+            reason: 'quota',
+            count: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('CA-2: rejects with 429 LLM_QUOTA_EXCEEDED and retryAfterSec in fill_gaps when budget is exhausted and pass 1 has zero valid tracks', async () => {
+      const metrics = new PipelineMetricsRegistry();
+      let nowMs = FIXED_NOW_MS;
+      const budget = createBudget(1, 45_000, () => nowMs);
+      const missingProposal = createProposal({ artist: 'Ghost Band', title: 'Nowhere' });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.reject(
+            new Error('fill_gaps LLM must not be called when budget exhausted'),
+          );
+        }
+        nowMs += 5_000;
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Empty Pass One',
+          moodSummary: 'No valid tracks resolved on pass 1.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['ambient'],
+          },
+          proposedTracks: [missingProposal],
+        });
+      });
+      const catalog = createFakeCatalog((proposals) =>
+        Promise.resolve(
+          createResolutionResult({
+            tracks: [],
+            unresolved: proposals.map((proposal) => ({ proposal, reason: 'not_found' })),
+          }),
+        ),
+      );
+
+      const graph = compilePlaylistGraph(
+        { llmProvider: llm.provider, catalogResolver: catalog.resolver },
+        { geminiBudget: budget, metrics, now: () => nowMs },
+      );
+
+      const caught = await captureRejection(graph.invoke({ prompt: '2 ambient tracks' }));
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(caught).toBeInstanceOf(DomainException);
+      const exception = caught as DomainException;
+      expect(exception.code).toBe('LLM_QUOTA_EXCEEDED');
+      expect(exception.getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      expect(exception.retryAfterSec).toBe(40);
+
+      const snapshot = metrics.snapshot();
+      expect(snapshot.degradations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'fill_gaps',
+            provider: 'gemini',
+            reason: 'quota',
+            count: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('CA-2: shares budget across multiple runs and recovers after window expires', async () => {
+      let nowMs = FIXED_NOW_MS;
+      const budget = createBudget(3, 60_000, () => nowMs);
+      const pass1Proposal = createProposal({ artist: 'Client Track', title: 'One' });
+      const pass2Proposal = createProposal({ artist: 'Client Track', title: 'Two' });
+      const trackOne = createTrack({
+        isrc: 'SHARED00001',
+        deezerTrackId: '920',
+        artist: 'Client Track',
+        title: 'One',
+      });
+      const trackTwo = createTrack({
+        isrc: 'SHARED00002',
+        deezerTrackId: '921',
+        artist: 'Client Track',
+        title: 'Two',
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [pass2Proposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Shared Budget Run',
+          moodSummary: 'Consumes shared slots across clients.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [pass1Proposal],
+        });
+      });
+      const catalog = createFakeCatalog((proposals) => {
+        const track = proposals[0]?.title === 'Two' ? trackTwo : trackOne;
+        return Promise.resolve(createResolutionResult({ tracks: [track] }));
+      });
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        geminiBudget: budget,
+        now: () => nowMs,
+      });
+
+      // Run 1 consumes 2 slots (plan_and_propose + fill_gaps).
+      const run1 = await runner.run('2 indie songs');
+      expect(run1.retryOutcome).toBe('succeeded');
+      expect(run1.finalPlaylist?.metrics.llmCalls).toBe(2);
+
+      // Run 2 consumes the 3rd slot in pass 1 and degrades pass 2 to skipped_budget.
+      const run2 = await runner.run('2 indie songs');
+      expect(run2.retryOutcome).toBe('skipped_budget');
+      expect(run2.finalPlaylist?.metrics.llmCalls).toBe(1);
+      expect(run2.finalPlaylist?.trackCount).toBe(1);
+
+      // Run 3 is rejected early before hitting the LLM.
+      const caught = await captureRejection(runner.run('2 indie songs'));
+      expect(caught).toBeInstanceOf(DomainException);
+      expect((caught as DomainException).code).toBe('LLM_QUOTA_EXCEEDED');
+      expect((caught as DomainException).getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      expect((caught as DomainException).retryAfterSec).toBe(60);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(3);
+
+      // After the window expires, run 4 succeeds again.
+      nowMs += 60_000;
+      const run4 = await runner.run('2 indie songs');
+      expect(run4.retryOutcome).toBe('succeeded');
+      expect(llm.generateStructured).toHaveBeenCalledTimes(5);
+    });
+
+    it('CA-2: does not consume Gemini budget when prompt validation fails in plan_and_propose', async () => {
+      const geminiBudget: GeminiBudgetConsumer = {
+        checkAvailability: vi.fn(() => ({ available: true as const })),
+        tryConsume: vi.fn(() => ({ allowed: true as const })),
+      };
+      const llm = createFakeLlm(() => Promise.reject(new Error('LLM must not be called')));
+      const catalog = createFakeCatalog(() =>
+        Promise.reject(new Error('Catalog must not be called')),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        geminiBudget,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const caught = await captureRejection(runner.run('   '));
+
+      expect(caught).toBeInstanceOf(DomainException);
+      expect((caught as DomainException).code).toBe('VALIDATION_ERROR');
+      expect(geminiBudget.tryConsume).not.toHaveBeenCalled();
+      expect(llm.generateStructured).not.toHaveBeenCalled();
+    });
+
+    it('CA-2: does not consume Gemini budget when fill_gaps is skipped due to remaining deadline budget', async () => {
+      const geminiBudget: GeminiBudgetConsumer = {
+        checkAvailability: vi.fn(() => ({ available: true as const })),
+        tryConsume: vi.fn(() => ({ allowed: true as const })),
+      };
+      const pass1Proposal = createProposal({ artist: 'Deadline One', title: 'Track One' });
+      const pass1Track = createTrack({
+        isrc: 'DEADL000001',
+        deezerTrackId: '930',
+        artist: 'Deadline One',
+        title: 'Track One',
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.reject(new Error('fill_gaps must be skipped'));
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Deadline Before Quota',
+          moodSummary: 'Skips retry before consuming quota slot.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['chill'],
+          },
+          proposedTracks: [pass1Proposal],
+        });
+      });
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [pass1Track] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        geminiBudget,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const state = await runner.run('2 chill tracks', { deadlineAtMs: FIXED_NOW_MS + 1_500 });
+
+      expect(state.retryOutcome).toBe('skipped_budget');
+      // Only plan_and_propose consumed a slot; fill_gaps exited on deadline guard first.
+      expect(geminiBudget.tryConsume).toHaveBeenCalledTimes(1);
+    });
+
+    it('CA-2: does not consume Gemini budget when signal is already aborted in plan_and_propose or fill_gaps', async () => {
+      const planBudget = createBudget(1, 60_000, () => FIXED_NOW_MS);
+      const planTryConsumeSpy = vi.spyOn(planBudget, 'tryConsume');
+      const planLlm = createFakeLlm(() => Promise.reject(new Error('LLM must not be called')));
+      const planNode = createPlanAndProposeNode(planLlm.provider, {
+        geminiBudget: planBudget,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const baseState: PlaylistGraphStateType = {
+        prompt: 'calm evening playlist',
+        title: 'Seed Title',
+        moodSummary: 'Seed Mood',
+        constraints: {
+          targetTrackCount: 2,
+          allowExplicit: true,
+          popularityBalance: 'balanced',
+          moodTags: ['chill'],
+        },
+        pendingProposals: [],
+        proposedTracks: [],
+        resolvedTracks: [],
+        unresolvedProposals: [],
+        attribution: {
+          providers: [],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+        validatedTracks: [],
+        rejectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 2,
+          missingDurationSec: 0,
+        },
+        retryCount: 0,
+        retryOutcome: 'not_needed',
+        metrics: {
+          llmCalls: 0,
+          fallbackUsedCount: 0,
+          startedAtMs: FIXED_NOW_MS,
+        },
+        finalPlaylist: null,
+      };
+
+      const planAbortController = new AbortController();
+      planAbortController.abort();
+      const planError = await captureRejection(
+        planNode(baseState, { signal: planAbortController.signal }),
+      );
+
+      expect(planError).toBeInstanceOf(Error);
+      expect((planError as Error).name).toBe('AbortError');
+      expect(planTryConsumeSpy).not.toHaveBeenCalled();
+      expect(planBudget.checkAvailability()).toEqual({ available: true });
+      expect(planLlm.generateStructured).not.toHaveBeenCalled();
+
+      const fillBudget = createBudget(1, 60_000, () => FIXED_NOW_MS);
+      const fillTryConsumeSpy = vi.spyOn(fillBudget, 'tryConsume');
+      const fillLlm = createFakeLlm(() => Promise.reject(new Error('LLM must not be called')));
+      const fillNode = createFillGapsNode(fillLlm.provider, {
+        geminiBudget: fillBudget,
+        now: () => FIXED_NOW_MS,
+      });
+
+      const fillAbortController = new AbortController();
+      fillAbortController.abort();
+      const fillErrorWithTracks = await captureRejection(
+        fillNode(
+          {
+            ...baseState,
+            validatedTracks: [createTrack({ isrc: 'ABORT000001', deezerTrackId: '940' })],
+            gapReport: { satisfied: false, missingTracks: 1, missingDurationSec: 0 },
+          },
+          { signal: fillAbortController.signal },
+        ),
+      );
+
+      expect(fillErrorWithTracks).toBeInstanceOf(Error);
+      expect((fillErrorWithTracks as Error).name).toBe('AbortError');
+      expect(fillTryConsumeSpy).not.toHaveBeenCalled();
+      expect(fillBudget.checkAvailability()).toEqual({ available: true });
+      expect(fillLlm.generateStructured).not.toHaveBeenCalled();
+
+      const fillErrorEmpty = await captureRejection(
+        fillNode(baseState, { signal: fillAbortController.signal }),
+      );
+
+      expect(fillErrorEmpty).toBeInstanceOf(Error);
+      expect((fillErrorEmpty as Error).name).toBe('AbortError');
+      expect(fillTryConsumeSpy).not.toHaveBeenCalled();
+      expect(fillBudget.checkAvailability()).toEqual({ available: true });
+      expect(fillLlm.generateStructured).not.toHaveBeenCalled();
     });
   });
 });

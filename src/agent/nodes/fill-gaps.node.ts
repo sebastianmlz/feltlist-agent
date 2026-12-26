@@ -5,10 +5,11 @@ import {
 } from '@/common/pipeline-metrics';
 import { geminiFailureReason } from './plan-and-propose.node';
 import type { LangGraphRunnableConfig } from '@langchain/langgraph';
-import { Logger } from '@nestjs/common';
+import { HttpStatus, Logger } from '@nestjs/common';
 import { buildTrackFallbackKey } from '@/catalog';
 import { DomainException } from '@/common/errors';
 import { formatStructuredLog } from '@/common/structured-log';
+import type { GeminiBudgetConsumer } from '../gemini-budget.service';
 import type { LlmProvider } from '../llm.types';
 import {
   FILL_GAPS_DEFAULT_TEMPERATURE,
@@ -33,6 +34,7 @@ export interface FillGapsNodeOptions {
   temperature?: number;
   timeoutMs?: number;
   metrics?: PipelineMetricsRecorder;
+  geminiBudget?: GeminiBudgetConsumer;
   now?: () => number;
   minRemainingBudgetMs?: number;
   retryReserveMs?: number;
@@ -86,7 +88,7 @@ export function createFillGapsNode(
   options: FillGapsNodeOptions = {},
 ): FillGapsNodeFn {
   const logger = new Logger(FILL_GAPS_NODE_NAME);
-  const { temperature, timeoutMs, metrics } = options;
+  const { temperature, timeoutMs, metrics, geminiBudget } = options;
   const { now = Date.now, minRemainingBudgetMs = FILL_GAPS_MIN_REMAINING_BUDGET_MS } = options;
   const logDegradation = (code: string, durationMs?: number): void => {
     logger.warn(
@@ -137,6 +139,31 @@ export function createFillGapsNode(
           return { retryOutcome: 'skipped_budget', pendingProposals: [] };
         }
       }
+
+      if (geminiBudget) {
+        signal?.throwIfAborted();
+        const budgetResult = geminiBudget.tryConsume();
+        if (!budgetResult.allowed) {
+          metrics?.recordDegradation({
+            stage: FILL_GAPS_NODE_NAME,
+            provider: 'gemini',
+            reason: 'quota',
+          });
+          if (state.validatedTracks.length > 0) {
+            logDegradation('SKIPPED_QUOTA_BUDGET');
+            outcome = 'skipped';
+            return { retryOutcome: 'skipped_budget', pendingProposals: [] };
+          }
+          throw new DomainException(
+            'LLM_QUOTA_EXCEEDED',
+            'Shared Gemini call budget exceeded',
+            HttpStatus.TOO_MANY_REQUESTS,
+            undefined,
+            budgetResult.retryAfterSec,
+          );
+        }
+      }
+
       const prompt = buildFillGapsPrompt({ ...state, gapReport });
       const attempt = { retryCount: retryCount + 1, metrics: { llmCallsDelta: 1 } };
       let output: FillGapsOutput;

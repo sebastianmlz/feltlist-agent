@@ -1,3 +1,4 @@
+import { type Provider } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppConfigService, parseEnv } from '@/config';
@@ -6,16 +7,23 @@ import { parseDeezerSearchResponse } from './deezer.schema';
 import {
   DEEZER_BASE_URL_TOKEN,
   DEEZER_DEFAULT_BASE_URL,
+  DEEZER_DEFAULT_COOLDOWN_MS,
   DEEZER_DEFAULT_SEARCH_LIMIT,
   DEEZER_ERROR_REASONS,
   DEEZER_FETCH_TOKEN,
+  DEEZER_MAX_COOLDOWN_MS,
   DEEZER_MAX_SEARCH_LIMIT,
+  DEEZER_MIN_COOLDOWN_MS,
+  DEEZER_NOW_TOKEN,
   DEEZER_QUOTA_ERROR_CODE,
+  DEEZER_RATE_LIMIT_OPTIONS_TOKEN,
   DeezerClientError,
+  type DeezerRateLimitOptions,
   type DeezerTrack,
   type FetchLike,
 } from './deezer.types';
 import * as catalog from './index';
+import { parseRetryAfterMs } from './retry-after';
 
 function createConfig(httpTimeoutMs = 2500, catalogConcurrency?: number): AppConfigService {
   return new AppConfigService(
@@ -71,11 +79,62 @@ function createRawTrack(overrides: Record<string, unknown> = {}): Record<string,
   };
 }
 
-function createJsonResponse(body: unknown, status = 200): Response {
+function createJsonResponse(body: unknown, status = 200, headers?: HeadersInit): Response {
+  const responseHeaders = new Headers(headers);
+  if (!responseHeaders.has('Content-Type')) {
+    responseHeaders.set('Content-Type', 'application/json');
+  }
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: responseHeaders,
   });
+}
+
+function createRateLimitedResponse(retryAfter?: string): Response {
+  const headers = new Headers();
+  if (retryAfter !== undefined) {
+    headers.set('Retry-After', retryAfter);
+  }
+  return new Response('Too Many Requests', { status: 429, headers });
+}
+
+async function createClientWithClock(options: {
+  fetchFn: FetchLike;
+  httpTimeoutMs?: number;
+  catalogConcurrency?: number;
+  initialNow?: number;
+  rateLimitOptions?: DeezerRateLimitOptions;
+}): Promise<{
+  client: DeezerClient;
+  getNow: () => number;
+  advanceBy: (ms: number) => void;
+  close: () => Promise<void>;
+}> {
+  let now = options.initialNow ?? Date.UTC(2026, 11, 26, 16, 0, 0);
+  const providers: Provider[] = [
+    DeezerClient,
+    {
+      provide: AppConfigService,
+      useValue: createConfig(options.httpTimeoutMs ?? 5000, options.catalogConcurrency),
+    },
+    { provide: DEEZER_FETCH_TOKEN, useValue: options.fetchFn },
+    { provide: DEEZER_NOW_TOKEN, useValue: () => now },
+  ];
+  if (options.rateLimitOptions !== undefined) {
+    providers.push({
+      provide: DEEZER_RATE_LIMIT_OPTIONS_TOKEN,
+      useValue: options.rateLimitOptions,
+    });
+  }
+  const moduleRef = await Test.createTestingModule({ providers }).compile();
+  return {
+    client: moduleRef.get(DeezerClient),
+    getNow: () => now,
+    advanceBy: (ms: number) => {
+      now += ms;
+    },
+    close: () => moduleRef.close(),
+  };
 }
 
 function getFirstFetchCall(fetchFn: ReturnType<typeof vi.fn<FetchLike>>): {
@@ -580,9 +639,20 @@ describe('DeezerClient', () => {
     expect(catalog.DEEZER_DEFAULT_SEARCH_LIMIT).toBe(DEEZER_DEFAULT_SEARCH_LIMIT);
     expect(catalog.DEEZER_MAX_SEARCH_LIMIT).toBe(DEEZER_MAX_SEARCH_LIMIT);
     expect(catalog.DEEZER_QUOTA_ERROR_CODE).toBe(DEEZER_QUOTA_ERROR_CODE);
+    expect(catalog.DEEZER_DEFAULT_COOLDOWN_MS).toBe(5_000);
+    expect(catalog.DEEZER_MIN_COOLDOWN_MS).toBe(1_000);
+    expect(catalog.DEEZER_MAX_COOLDOWN_MS).toBe(60_000);
+    expect(DEEZER_DEFAULT_COOLDOWN_MS).toBe(5_000);
+    expect(DEEZER_MIN_COOLDOWN_MS).toBe(1_000);
+    expect(DEEZER_MAX_COOLDOWN_MS).toBe(60_000);
     expect(catalog.DEEZER_ERROR_REASONS).toBe(DEEZER_ERROR_REASONS);
+    expect(catalog.DEEZER_ERROR_REASONS).toContain('COOLDOWN_ACTIVE');
     expect(catalog.DEEZER_FETCH_TOKEN).toBe(DEEZER_FETCH_TOKEN);
     expect(catalog.DEEZER_BASE_URL_TOKEN).toBe(DEEZER_BASE_URL_TOKEN);
+    expect(typeof DEEZER_NOW_TOKEN).toBe('symbol');
+    expect(typeof DEEZER_RATE_LIMIT_OPTIONS_TOKEN).toBe('symbol');
+    expect(catalog.DEEZER_NOW_TOKEN).toBe(DEEZER_NOW_TOKEN);
+    expect(catalog.DEEZER_RATE_LIMIT_OPTIONS_TOKEN).toBe(DEEZER_RATE_LIMIT_OPTIONS_TOKEN);
   });
 
   describe('global semaphore concurrency and external AbortSignal', () => {
@@ -828,6 +898,663 @@ describe('DeezerClient', () => {
       const thirdTracks = await thirdPromise;
       expect(thirdTracks).toHaveLength(1);
       expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('parseRetryAfterMs', () => {
+    const baseOptions = {
+      now: Date.UTC(2026, 11, 26, 16, 0, 0),
+      fallbackMs: 5_000,
+      minMs: 1_000,
+      maxMs: 60_000,
+    };
+
+    it('CA-4: parses non-negative integer seconds and clamps to [minMs, maxMs]', () => {
+      expect(parseRetryAfterMs('12', baseOptions)).toBe(12_000);
+      expect(parseRetryAfterMs('  7  ', baseOptions)).toBe(7_000);
+      expect(parseRetryAfterMs('0', baseOptions)).toBe(1_000);
+      expect(parseRetryAfterMs('999999', baseOptions)).toBe(60_000);
+    });
+
+    it('CA-4: parses valid future HTTP-date and clamps to [minMs, maxMs]', () => {
+      const eightSecLater = new Date(baseOptions.now + 8_000).toUTCString();
+      expect(parseRetryAfterMs(eightSecLater, baseOptions)).toBe(8_000);
+
+      const twoMinLater = new Date(baseOptions.now + 120_000).toUTCString();
+      expect(parseRetryAfterMs(twoMinLater, baseOptions)).toBe(60_000);
+
+      const halfSecondOptions = {
+        ...baseOptions,
+        now: baseOptions.now + 500,
+      };
+      const halfSecondLater = new Date(baseOptions.now + 1_000).toUTCString();
+      expect(parseRetryAfterMs(halfSecondLater, halfSecondOptions)).toBe(1_000);
+    });
+
+    it('CA-4: returns fallbackMs for missing, empty, negative, malformed, or past headers', () => {
+      const invalidValues: Array<string | null | undefined> = [
+        null,
+        undefined,
+        '',
+        '   ',
+        '-5',
+        '12.5',
+        'abc',
+        '2026-12-26T16:05:00Z',
+        new Date(baseOptions.now - 5_000).toUTCString(),
+        new Date(baseOptions.now).toUTCString(),
+      ];
+
+      for (const value of invalidValues) {
+        expect(parseRetryAfterMs(value, baseOptions)).toBe(baseOptions.fallbackMs);
+      }
+    });
+  });
+
+  describe('shared cooldown and Retry-After', () => {
+    it('CA-4: activates cooldown on HTTP 429 honoring Retry-After seconds and resumes after expiry', async () => {
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse('12'))
+        .mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack()] }));
+      const { client, advanceBy, close } = await createClientWithClock({ fetchFn });
+
+      try {
+        expect(client.isCooldownActive()).toBe(false);
+        expect(client.getCooldownRemainingMs()).toBe(0);
+
+        const firstError = await captureRejectedError(
+          client.searchTracks({ artist: 'Daft Punk', title: 'Digital Love' }),
+        );
+        expect(firstError).toBeInstanceOf(DeezerClientError);
+        expect((firstError as DeezerClientError).reason).toBe('RATE_LIMITED');
+        expect((firstError as DeezerClientError).statusCode).toBe(429);
+        expect(client.isCooldownActive()).toBe(true);
+        expect(client.getCooldownRemainingMs()).toBe(12_000);
+
+        advanceBy(11_999);
+        expect(client.isCooldownActive()).toBe(true);
+        expect(client.getCooldownRemainingMs()).toBe(1);
+
+        const blockedError = await captureRejectedError(
+          client.searchTracks({ artist: 'Daft Punk', title: 'Voyager' }),
+        );
+        expect(blockedError).toBeInstanceOf(DeezerClientError);
+        expect((blockedError as DeezerClientError).reason).toBe('COOLDOWN_ACTIVE');
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        advanceBy(1);
+        expect(client.isCooldownActive()).toBe(false);
+        expect(client.getCooldownRemainingMs()).toBe(0);
+
+        const tracks = await client.searchTracks({ artist: 'Daft Punk', title: 'Voyager' });
+        expect(tracks).toHaveLength(1);
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: activates cooldown on HTTP 429 honoring valid future HTTP-date Retry-After', async () => {
+      const initialNow = Date.UTC(2026, 11, 26, 16, 0, 0);
+      const retryAtHeader = new Date(initialNow + 8_000).toUTCString();
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse(retryAtHeader))
+        .mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack()] }));
+      const { client, advanceBy, close } = await createClientWithClock({ fetchFn, initialNow });
+
+      try {
+        const firstError = await captureRejectedError(
+          client.searchTracks({ artist: 'Daft Punk', title: 'Aerodynamic' }),
+        );
+        expect((firstError as DeezerClientError).reason).toBe('RATE_LIMITED');
+        expect(client.getCooldownRemainingMs()).toBe(8_000);
+
+        advanceBy(7_999);
+        const blockedError = await captureRejectedError(
+          client.searchTracks({ artist: 'Daft Punk', title: 'One More Time' }),
+        );
+        expect(blockedError).toBeInstanceOf(DeezerClientError);
+        expect((blockedError as DeezerClientError).reason).toBe('COOLDOWN_ACTIVE');
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        advanceBy(1);
+        const tracks = await client.searchTracks({ artist: 'Daft Punk', title: 'One More Time' });
+        expect(tracks).toHaveLength(1);
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: uses default cooldown when Retry-After is missing or invalid and honors DEEZER_RATE_LIMIT_OPTIONS_TOKEN', async () => {
+      const defaultFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse())
+        .mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack()] }));
+      const defaultSetup = await createClientWithClock({ fetchFn: defaultFetch });
+
+      try {
+        await captureRejectedError(
+          defaultSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(defaultSetup.client.getCooldownRemainingMs()).toBe(DEEZER_DEFAULT_COOLDOWN_MS);
+
+        defaultSetup.advanceBy(DEEZER_DEFAULT_COOLDOWN_MS - 1);
+        const blocked = await captureRejectedError(
+          defaultSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect((blocked as DeezerClientError).reason).toBe('COOLDOWN_ACTIVE');
+        expect(defaultFetch).toHaveBeenCalledTimes(1);
+
+        defaultSetup.advanceBy(1);
+        expect(
+          await defaultSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        ).toHaveLength(1);
+        expect(defaultFetch).toHaveBeenCalledTimes(2);
+      } finally {
+        await defaultSetup.close();
+      }
+
+      const initialNow = Date.UTC(2026, 11, 26, 16, 0, 0);
+      const invalidHeaders = ['-5', 'not-a-date', new Date(initialNow - 10_000).toUTCString()];
+      for (const invalidHeader of invalidHeaders) {
+        const customFetch = vi
+          .fn<FetchLike>()
+          .mockResolvedValueOnce(createRateLimitedResponse(invalidHeader))
+          .mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack()] }));
+        const customSetup = await createClientWithClock({
+          fetchFn: customFetch,
+          initialNow,
+          rateLimitOptions: {
+            defaultCooldownMs: 3_500,
+            minCooldownMs: 1_000,
+            maxCooldownMs: 10_000,
+          },
+        });
+
+        try {
+          await captureRejectedError(
+            customSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+          );
+          expect(customSetup.client.getCooldownRemainingMs()).toBe(3_500);
+
+          customSetup.advanceBy(3_500);
+          expect(
+            await customSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+          ).toHaveLength(1);
+          expect(customFetch).toHaveBeenCalledTimes(2);
+        } finally {
+          await customSetup.close();
+        }
+      }
+    });
+
+    it('CA-4: clamps extreme Retry-After values to [minCooldownMs, maxCooldownMs]', async () => {
+      const zeroFetch = vi.fn<FetchLike>().mockResolvedValueOnce(createRateLimitedResponse('0'));
+      const zeroSetup = await createClientWithClock({ fetchFn: zeroFetch });
+      try {
+        await captureRejectedError(
+          zeroSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(zeroSetup.client.getCooldownRemainingMs()).toBe(DEEZER_MIN_COOLDOWN_MS);
+      } finally {
+        await zeroSetup.close();
+      }
+
+      const hugeFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse('999999'));
+      const hugeSetup = await createClientWithClock({ fetchFn: hugeFetch });
+      try {
+        await captureRejectedError(
+          hugeSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(hugeSetup.client.getCooldownRemainingMs()).toBe(DEEZER_MAX_COOLDOWN_MS);
+      } finally {
+        await hugeSetup.close();
+      }
+
+      const customMinFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse('1'));
+      const customMinSetup = await createClientWithClock({
+        fetchFn: customMinFetch,
+        rateLimitOptions: {
+          defaultCooldownMs: 4_000,
+          minCooldownMs: 2_000,
+          maxCooldownMs: 7_000,
+        },
+      });
+      try {
+        await captureRejectedError(
+          customMinSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(customMinSetup.client.getCooldownRemainingMs()).toBe(2_000);
+      } finally {
+        await customMinSetup.close();
+      }
+
+      const customMaxFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createRateLimitedResponse('30'));
+      const customMaxSetup = await createClientWithClock({
+        fetchFn: customMaxFetch,
+        rateLimitOptions: {
+          defaultCooldownMs: 4_000,
+          minCooldownMs: 2_000,
+          maxCooldownMs: 7_000,
+        },
+      });
+      try {
+        await captureRejectedError(
+          customMaxSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(customMaxSetup.client.getCooldownRemainingMs()).toBe(7_000);
+      } finally {
+        await customMaxSetup.close();
+      }
+    });
+
+    it('CA-4: clamps defaultCooldownMs into [minCooldownMs, maxCooldownMs]', async () => {
+      const belowMinFetch = vi.fn<FetchLike>().mockResolvedValueOnce(createRateLimitedResponse());
+      const belowMinSetup = await createClientWithClock({
+        fetchFn: belowMinFetch,
+        rateLimitOptions: {
+          defaultCooldownMs: 500,
+          minCooldownMs: 2_000,
+          maxCooldownMs: 7_000,
+        },
+      });
+      try {
+        await captureRejectedError(
+          belowMinSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(belowMinSetup.client.getCooldownRemainingMs()).toBe(2_000);
+      } finally {
+        await belowMinSetup.close();
+      }
+
+      const aboveMaxFetch = vi.fn<FetchLike>().mockResolvedValueOnce(createRateLimitedResponse());
+      const aboveMaxSetup = await createClientWithClock({
+        fetchFn: aboveMaxFetch,
+        rateLimitOptions: {
+          defaultCooldownMs: 15_000,
+          minCooldownMs: 2_000,
+          maxCooldownMs: 7_000,
+        },
+      });
+      try {
+        await captureRejectedError(
+          aboveMaxSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' }),
+        );
+        expect(aboveMaxSetup.client.getCooldownRemainingMs()).toBe(7_000);
+      } finally {
+        await aboveMaxSetup.close();
+      }
+    });
+
+    it('CA-4: activates cooldown on Deezer quota payload (code: 4) with default or Retry-After header', async () => {
+      const defaultQuotaFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(
+          createJsonResponse({
+            error: { type: 'Exception', message: 'Quota limit exceeded', code: 4 },
+          }),
+        )
+        .mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack()] }));
+      const defaultSetup = await createClientWithClock({ fetchFn: defaultQuotaFetch });
+
+      try {
+        const quotaError = await captureRejectedError(
+          defaultSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Superheroes' }),
+        );
+        expect(quotaError).toBeInstanceOf(DeezerClientError);
+        expect((quotaError as DeezerClientError).reason).toBe('RATE_LIMITED');
+        expect((quotaError as DeezerClientError).deezerCode).toBe(DEEZER_QUOTA_ERROR_CODE);
+        expect(defaultSetup.client.isCooldownActive()).toBe(true);
+        expect(defaultSetup.client.getCooldownRemainingMs()).toBe(DEEZER_DEFAULT_COOLDOWN_MS);
+
+        const blocked = await captureRejectedError(
+          defaultSetup.client.searchTracks({ artist: 'Daft Punk', title: 'High Life' }),
+        );
+        expect(blocked).toBeInstanceOf(DeezerClientError);
+        expect((blocked as DeezerClientError).reason).toBe('COOLDOWN_ACTIVE');
+        expect(defaultQuotaFetch).toHaveBeenCalledTimes(1);
+
+        defaultSetup.advanceBy(DEEZER_DEFAULT_COOLDOWN_MS);
+        const tracks = await defaultSetup.client.searchTracks({
+          artist: 'Daft Punk',
+          title: 'High Life',
+        });
+        expect(tracks).toHaveLength(1);
+        expect(defaultQuotaFetch).toHaveBeenCalledTimes(2);
+      } finally {
+        await defaultSetup.close();
+      }
+
+      const headerQuotaFetch = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(
+          createJsonResponse(
+            { error: { type: 'Exception', message: 'Quota limit exceeded', code: 4 } },
+            200,
+            { 'Retry-After': '9' },
+          ),
+        );
+      const headerSetup = await createClientWithClock({ fetchFn: headerQuotaFetch });
+      try {
+        await captureRejectedError(
+          headerSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Superheroes' }),
+        );
+        expect(headerSetup.client.getCooldownRemainingMs()).toBe(9_000);
+      } finally {
+        await headerSetup.close();
+      }
+    });
+
+    it('CA-4: keeps the longest active cooldown when concurrent HTTP 429 responses arrive', async () => {
+      const deferreds: Array<Deferred<Response>> = [];
+      const fetchFn = vi.fn<FetchLike>(() => {
+        const deferred = createDeferred<Response>();
+        deferreds.push(deferred);
+        return deferred.promise;
+      });
+      const { client, advanceBy, close } = await createClientWithClock({
+        fetchFn,
+        catalogConcurrency: 2,
+      });
+
+      try {
+        const firstPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 1', title: 'Track 1' }),
+        );
+        const secondPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 2', title: 'Track 2' }),
+        );
+        await flushMicrotasks();
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+
+        deferreds[0]!.resolve(createRateLimitedResponse('20'));
+        await firstPromise;
+        expect(client.getCooldownRemainingMs()).toBe(20_000);
+
+        deferreds[1]!.resolve(createRateLimitedResponse('3'));
+        await secondPromise;
+        expect(client.getCooldownRemainingMs()).toBe(20_000);
+
+        advanceBy(19_999);
+        expect(client.isCooldownActive()).toBe(true);
+        advanceBy(1);
+        expect(client.isCooldownActive()).toBe(false);
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: rejects queued semaphore calls immediately with COOLDOWN_ACTIVE without calling fetchFn on HTTP 429', async () => {
+      const deferreds: Array<Deferred<Response>> = [];
+      const fetchFn = vi.fn<FetchLike>(() => {
+        const deferred = createDeferred<Response>();
+        deferreds.push(deferred);
+        return deferred.promise;
+      });
+      const { client, advanceBy, close } = await createClientWithClock({
+        fetchFn,
+        catalogConcurrency: 1,
+      });
+
+      try {
+        const firstPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 1', title: 'Track 1' }),
+        );
+        const secondPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 2', title: 'Track 2' }),
+        );
+        const thirdPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 3', title: 'Track 3' }),
+        );
+        await flushMicrotasks();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        deferreds[0]!.resolve(createRateLimitedResponse('6'));
+        const [firstError, secondError, thirdError] = await Promise.all([
+          firstPromise,
+          secondPromise,
+          thirdPromise,
+        ]);
+
+        expect((firstError as DeezerClientError).reason).toBe('RATE_LIMITED');
+        expect(secondError).toBeInstanceOf(DeezerClientError);
+        expect((secondError as DeezerClientError).reason).toBe('COOLDOWN_ACTIVE');
+        expect(thirdError).toBeInstanceOf(DeezerClientError);
+        expect((thirdError as DeezerClientError).reason).toBe('COOLDOWN_ACTIVE');
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        advanceBy(6_000);
+        const recoveredPromise = client.searchTracks({ artist: 'Artist 4', title: 'Track 4' });
+        await flushMicrotasks();
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+        deferreds[1]!.resolve(createJsonResponse({ data: [createRawTrack()] }));
+        expect(await recoveredPromise).toHaveLength(1);
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: rejects queued semaphore calls immediately with COOLDOWN_ACTIVE on Deezer quota payload (code: 4)', async () => {
+      const deferreds: Array<Deferred<Response>> = [];
+      const fetchFn = vi.fn<FetchLike>(() => {
+        const deferred = createDeferred<Response>();
+        deferreds.push(deferred);
+        return deferred.promise;
+      });
+      const { client, close } = await createClientWithClock({
+        fetchFn,
+        catalogConcurrency: 1,
+      });
+
+      try {
+        const firstPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 1', title: 'Track 1' }),
+        );
+        const secondPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 2', title: 'Track 2' }),
+        );
+        await flushMicrotasks();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+
+        deferreds[0]!.resolve(
+          createJsonResponse({
+            error: { type: 'Exception', message: 'Quota limit exceeded', code: 4 },
+          }),
+        );
+        const [firstError, secondError] = await Promise.all([firstPromise, secondPromise]);
+
+        expect((firstError as DeezerClientError).reason).toBe('RATE_LIMITED');
+        expect((firstError as DeezerClientError).deezerCode).toBe(4);
+        expect(secondError).toBeInstanceOf(DeezerClientError);
+        expect((secondError as DeezerClientError).reason).toBe('COOLDOWN_ACTIVE');
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: does not activate cooldown for isolated HTTP, API, network, invalid response, or timeout errors', async () => {
+      const errorCases: Array<{
+        label: string;
+        expectedReason: DeezerClientError['reason'];
+        mockResponse: () => Promise<Response>;
+      }> = [
+        {
+          label: 'HTTP 404',
+          expectedReason: 'HTTP_ERROR',
+          mockResponse: () => Promise.resolve(new Response('not found', { status: 404 })),
+        },
+        {
+          label: 'HTTP 500',
+          expectedReason: 'HTTP_ERROR',
+          mockResponse: () => Promise.resolve(new Response('server error', { status: 500 })),
+        },
+        {
+          label: 'HTTP 502',
+          expectedReason: 'HTTP_ERROR',
+          mockResponse: () => Promise.resolve(new Response('bad gateway', { status: 502 })),
+        },
+        {
+          label: 'HTTP 503',
+          expectedReason: 'HTTP_ERROR',
+          mockResponse: () => Promise.resolve(new Response('unavailable', { status: 503 })),
+        },
+        {
+          label: 'API_ERROR with code !== 4',
+          expectedReason: 'API_ERROR',
+          mockResponse: () =>
+            Promise.resolve(
+              createJsonResponse({
+                error: { type: 'ParameterException', message: 'Invalid query', code: 100 },
+              }),
+            ),
+        },
+        {
+          label: 'NETWORK_ERROR',
+          expectedReason: 'NETWORK_ERROR',
+          mockResponse: () => Promise.reject(new TypeError('fetch failed')),
+        },
+        {
+          label: 'INVALID_RESPONSE (malformed JSON)',
+          expectedReason: 'INVALID_RESPONSE',
+          mockResponse: () =>
+            Promise.resolve(
+              new Response('not-json{', {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            ),
+        },
+        {
+          label: 'INVALID_RESPONSE (unexpected envelope)',
+          expectedReason: 'INVALID_RESPONSE',
+          mockResponse: () => Promise.resolve(createJsonResponse({ unexpected: true })),
+        },
+      ];
+
+      for (const testCase of errorCases) {
+        const fetchFn = vi
+          .fn<FetchLike>()
+          .mockImplementationOnce(() => testCase.mockResponse())
+          .mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack()] }));
+        const { client, close } = await createClientWithClock({ fetchFn });
+
+        try {
+          const error = await captureRejectedError(
+            client.searchTracks({ artist: 'Daft Punk', title: testCase.label }),
+          );
+          expect(error).toBeInstanceOf(DeezerClientError);
+          expect((error as DeezerClientError).reason).toBe(testCase.expectedReason);
+          expect(client.isCooldownActive()).toBe(false);
+          expect(client.getCooldownRemainingMs()).toBe(0);
+
+          const recovered = await client.searchTracks({ artist: 'Daft Punk', title: 'Discovery' });
+          expect(recovered).toHaveLength(1);
+          expect(fetchFn).toHaveBeenCalledTimes(2);
+        } finally {
+          await close();
+        }
+      }
+
+      vi.useFakeTimers();
+      const abortable = createAbortableFetch();
+      const timeoutSetup = await createClientWithClock({
+        fetchFn: abortable.fetchFn,
+        httpTimeoutMs: 1_000,
+      });
+      try {
+        const timeoutPromise = captureRejectedError(
+          timeoutSetup.client.searchTracks({ artist: 'Daft Punk', title: 'Timeout' }),
+        );
+        await vi.advanceTimersByTimeAsync(1_000);
+        const timeoutError = await timeoutPromise;
+        expect(timeoutError).toBeInstanceOf(DeezerClientError);
+        expect((timeoutError as DeezerClientError).reason).toBe('TIMEOUT');
+        expect(timeoutSetup.client.isCooldownActive()).toBe(false);
+        expect(timeoutSetup.client.getCooldownRemainingMs()).toBe(0);
+
+        abortable.fetchFn.mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack()] }));
+        const recovered = await timeoutSetup.client.searchTracks({
+          artist: 'Daft Punk',
+          title: 'Discovery',
+        });
+        expect(recovered).toHaveLength(1);
+        expect(abortable.fetchFn).toHaveBeenCalledTimes(2);
+      } finally {
+        await timeoutSetup.close();
+      }
+    });
+
+    it('CA-4: does not extend an active cooldown when an in-flight request fails with an isolated error', async () => {
+      const deferreds: Array<Deferred<Response>> = [];
+      const fetchFn = vi.fn<FetchLike>(() => {
+        const deferred = createDeferred<Response>();
+        deferreds.push(deferred);
+        return deferred.promise;
+      });
+      const { client, close } = await createClientWithClock({
+        fetchFn,
+        catalogConcurrency: 2,
+      });
+
+      try {
+        const firstPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 1', title: 'Track 1' }),
+        );
+        const secondPromise = captureRejectedError(
+          client.searchTracks({ artist: 'Artist 2', title: 'Track 2' }),
+        );
+        await flushMicrotasks();
+
+        deferreds[0]!.resolve(createRateLimitedResponse('10'));
+        await firstPromise;
+        expect(client.getCooldownRemainingMs()).toBe(10_000);
+
+        deferreds[1]!.resolve(
+          new Response('server error', { status: 500, headers: { 'Retry-After': '60' } }),
+        );
+        const secondError = await secondPromise;
+        expect((secondError as DeezerClientError).reason).toBe('HTTP_ERROR');
+        expect(client.getCooldownRemainingMs()).toBe(10_000);
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-4: throws AbortError before checking active cooldown when options.signal is already aborted', async () => {
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValueOnce(createRateLimitedResponse('10'));
+      const { client, close } = await createClientWithClock({ fetchFn });
+
+      try {
+        await captureRejectedError(
+          client.searchTracks({ artist: 'Daft Punk', title: 'Digital Love' }),
+        );
+        expect(client.isCooldownActive()).toBe(true);
+
+        const controller = new AbortController();
+        controller.abort();
+        const error = await captureRejectedError(
+          client.searchTracks(
+            { artist: 'Daft Punk', title: 'Voyager' },
+            { signal: controller.signal },
+          ),
+        );
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).name).toBe('AbortError');
+        expect(error).not.toBeInstanceOf(DeezerClientError);
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+      } finally {
+        await close();
+      }
     });
   });
 });

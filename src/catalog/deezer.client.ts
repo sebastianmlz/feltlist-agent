@@ -5,15 +5,23 @@ import { parseDeezerSearchResponse } from './deezer.schema';
 import {
   DEEZER_BASE_URL_TOKEN,
   DEEZER_DEFAULT_BASE_URL,
+  DEEZER_DEFAULT_COOLDOWN_MS,
   DEEZER_DEFAULT_SEARCH_LIMIT,
   DEEZER_FETCH_TOKEN,
+  DEEZER_MAX_COOLDOWN_MS,
   DEEZER_MAX_SEARCH_LIMIT,
+  DEEZER_MIN_COOLDOWN_MS,
+  DEEZER_NOW_TOKEN,
+  DEEZER_RATE_LIMIT_OPTIONS_TOKEN,
   DeezerClientError,
+  type DeezerRateLimitOptions,
   type DeezerSearchOptions,
   type DeezerSearchQuery,
   type DeezerTrack,
   type FetchLike,
 } from './deezer.types';
+import type { NowLike } from './itunes.types';
+import { parseRetryAfterMs } from './retry-after';
 
 function normalizeLimit(limit = DEEZER_DEFAULT_SEARCH_LIMIT): number {
   return Number.isFinite(limit)
@@ -21,9 +29,17 @@ function normalizeLimit(limit = DEEZER_DEFAULT_SEARCH_LIMIT): number {
     : DEEZER_DEFAULT_SEARCH_LIMIT;
 }
 
+function positiveOrDefault(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 @Injectable()
 export class DeezerClient {
   private readonly semaphore: AsyncSemaphore;
+  private readonly defaultCooldownMs: number;
+  private readonly minCooldownMs: number;
+  private readonly maxCooldownMs: number;
+  private cooldownUntil = 0;
 
   constructor(
     @Inject(AppConfigService) private readonly config: AppConfigService,
@@ -33,8 +49,34 @@ export class DeezerClient {
     @Optional()
     @Inject(DEEZER_BASE_URL_TOKEN)
     private readonly baseUrl: string = DEEZER_DEFAULT_BASE_URL,
+    @Optional()
+    @Inject(DEEZER_NOW_TOKEN)
+    private readonly nowFn: NowLike = Date.now,
+    @Optional()
+    @Inject(DEEZER_RATE_LIMIT_OPTIONS_TOKEN)
+    rateLimitOptions: DeezerRateLimitOptions = {},
   ) {
     this.semaphore = new AsyncSemaphore(this.config.catalogConcurrency);
+    this.minCooldownMs = positiveOrDefault(rateLimitOptions.minCooldownMs, DEEZER_MIN_COOLDOWN_MS);
+    this.maxCooldownMs = Math.max(
+      this.minCooldownMs,
+      positiveOrDefault(rateLimitOptions.maxCooldownMs, DEEZER_MAX_COOLDOWN_MS),
+    );
+    this.defaultCooldownMs = Math.min(
+      this.maxCooldownMs,
+      Math.max(
+        this.minCooldownMs,
+        positiveOrDefault(rateLimitOptions.defaultCooldownMs, DEEZER_DEFAULT_COOLDOWN_MS),
+      ),
+    );
+  }
+
+  isCooldownActive(): boolean {
+    return this.nowFn() < this.cooldownUntil;
+  }
+
+  getCooldownRemainingMs(): number {
+    return Math.max(0, this.cooldownUntil - this.nowFn());
   }
 
   async searchTracks(
@@ -44,6 +86,7 @@ export class DeezerClient {
     throwIfAborted(options.signal);
     const q = [query.artist.trim(), query.title.trim()].filter(Boolean).join(' ');
     if (!q) return [];
+    this.assertNotInCooldown();
 
     const url = new URL(`${this.baseUrl.replace(/\/+$/, '')}/search`);
     url.searchParams.set('q', q);
@@ -55,6 +98,7 @@ export class DeezerClient {
         ? timeoutMs
         : this.config.httpTimeoutMs;
     return this.semaphore.run(async () => {
+      this.assertNotInCooldown();
       const { signal, dispose } = createRequestTimeout(delay, options.signal);
       try {
         return await this.fetchTracks(url, signal);
@@ -71,6 +115,26 @@ export class DeezerClient {
     }, options.signal);
   }
 
+  private assertNotInCooldown(): void {
+    if (this.isCooldownActive()) {
+      throw new DeezerClientError(
+        'COOLDOWN_ACTIVE',
+        'Deezer search skipped during active rate-limit cooldown',
+      );
+    }
+  }
+
+  private activateCooldown(retryAfterHeader: string | null): void {
+    const now = this.nowFn();
+    const cooldownMs = parseRetryAfterMs(retryAfterHeader, {
+      now,
+      fallbackMs: this.defaultCooldownMs,
+      minMs: this.minCooldownMs,
+      maxMs: this.maxCooldownMs,
+    });
+    this.cooldownUntil = Math.max(this.cooldownUntil, now + cooldownMs);
+  }
+
   private async fetchTracks(url: URL, signal: AbortSignal): Promise<DeezerTrack[]> {
     const response = await this.fetchFn(url, {
       method: 'GET',
@@ -78,8 +142,13 @@ export class DeezerClient {
       signal,
     });
     if (!response.ok) {
-      const reason = response.status === 429 ? 'RATE_LIMITED' : 'HTTP_ERROR';
-      throw new DeezerClientError(reason, `Deezer returned HTTP ${response.status}`, {
+      if (response.status === 429) {
+        this.activateCooldown(response.headers.get('Retry-After'));
+        throw new DeezerClientError('RATE_LIMITED', `Deezer returned HTTP ${response.status}`, {
+          statusCode: response.status,
+        });
+      }
+      throw new DeezerClientError('HTTP_ERROR', `Deezer returned HTTP ${response.status}`, {
         statusCode: response.status,
       });
     }
@@ -95,6 +164,13 @@ export class DeezerClient {
       });
     }
     signal.throwIfAborted();
-    return parseDeezerSearchResponse(payload);
+    try {
+      return parseDeezerSearchResponse(payload);
+    } catch (error) {
+      if (error instanceof DeezerClientError && error.reason === 'RATE_LIMITED') {
+        this.activateCooldown(response.headers.get('Retry-After'));
+      }
+      throw error;
+    }
   }
 }

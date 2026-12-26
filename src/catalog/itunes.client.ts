@@ -31,6 +31,7 @@ import {
   needsItunesFallback,
   type NowLike,
 } from './itunes.types';
+import { parseRetryAfterMs } from './retry-after';
 import { filterRequestedVersion, selectBestTrackMatch } from './track-matcher';
 import { buildSearchTitle } from './track-normalizer';
 
@@ -51,21 +52,6 @@ function normalizeLimit(limit = ITUNES_DEFAULT_SEARCH_LIMIT): number {
 
 function positiveOrDefault(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function retryAfterMs(rawHeader: string | null, now: number, fallback: number): number {
-  const header = rawHeader?.trim();
-  if (!header) return fallback;
-  let delay: number;
-  if (/^\d+$/.test(header)) {
-    delay = Number(header) * 1_000;
-  } else {
-    // Date.parse también acepta números con signo y fechas parciales ajenas a HTTP.
-    if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun).*\d{2}:\d{2}:\d{2}/i.test(header)) return fallback;
-    delay = Date.parse(header) - now;
-    if (!Number.isFinite(delay) || delay <= 0) return fallback;
-  }
-  return Math.min(ITUNES_MAX_COOLDOWN_MS, Math.max(ITUNES_MIN_COOLDOWN_MS, delay));
 }
 
 @Injectable()
@@ -224,11 +210,12 @@ export class ItunesClient {
       if (!response.ok) {
         if (response.status === 429) {
           const now = this.nowFn();
-          const cooldown = retryAfterMs(
-            response.headers.get('Retry-After'),
+          const cooldown = parseRetryAfterMs(response.headers.get('Retry-After'), {
             now,
-            this.defaultCooldownMs,
-          );
+            fallbackMs: this.defaultCooldownMs,
+            minMs: ITUNES_MIN_COOLDOWN_MS,
+            maxMs: ITUNES_MAX_COOLDOWN_MS,
+          });
           this.cooldownUntil = Math.max(this.cooldownUntil, now + cooldown);
         }
         return this.recordError(

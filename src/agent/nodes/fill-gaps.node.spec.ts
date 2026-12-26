@@ -9,6 +9,7 @@ import {
 import { DomainException } from '@/common/errors';
 import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import { runWithRequestContext } from '@/common/request-context';
+import type { GeminiBudgetConsumer } from '../gemini-budget.service';
 import type { LlmProvider, LlmStructuredRequest } from '../llm.types';
 import {
   FILL_GAPS_DEFAULT_TEMPERATURE,
@@ -197,6 +198,7 @@ describe('fill-gaps.node', () => {
         minRemainingBudgetMs?: number;
         retryReserveMs?: number;
         metrics?: PipelineMetricsRecorder;
+        geminiBudget?: GeminiBudgetConsumer;
       }>();
 
       expectTypeOf<FillGapsNodeFn>().toEqualTypeOf<

@@ -56,6 +56,7 @@ describe('deezer.types', () => {
     expect(DEEZER_ERROR_REASONS).toEqual([
       'TIMEOUT',
       'RATE_LIMITED',
+      'COOLDOWN_ACTIVE',
       'HTTP_ERROR',
       'API_ERROR',
       'NETWORK_ERROR',

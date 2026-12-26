@@ -1,4 +1,4 @@
-import { HttpStatus, Logger } from '@nestjs/common';
+import { HttpStatus, Logger, type Provider } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DomainException } from '@/common/errors';
@@ -15,10 +15,16 @@ import {
 } from './catalog.types';
 import { DeezerClient } from './deezer.client';
 import {
+  DEEZER_FETCH_TOKEN,
+  DEEZER_NOW_TOKEN,
+  DEEZER_QUOTA_ERROR_CODE,
+  DEEZER_RATE_LIMIT_OPTIONS_TOKEN,
   DeezerClientError,
+  type DeezerRateLimitOptions,
   type DeezerSearchOptions,
   type DeezerSearchQuery,
   type DeezerTrack,
+  type FetchLike,
 } from './deezer.types';
 import { ItunesClient } from './itunes.client';
 import type {
@@ -3477,6 +3483,623 @@ describe('CatalogService', () => {
       } finally {
         await budgetSetup.close();
         await explicitSetup.close();
+      }
+    });
+  });
+
+  describe('CA-5: Deezer shared cooldown integration across batches', () => {
+    const ALLOWED_LOG_KEYS = new Set([
+      'event',
+      'requestId',
+      'stage',
+      'provider',
+      'code',
+      'status',
+      'durationMs',
+    ]);
+
+    function toRawDeezerTrack(track: DeezerTrack): Record<string, unknown> {
+      return {
+        id: Number(track.deezerTrackId),
+        isrc: track.isrc,
+        title: track.title,
+        artist: { name: track.artist },
+        album: {
+          title: track.album,
+          cover_xl: track.coverUrl,
+        },
+        duration: track.durationSec,
+        rank: track.rank,
+        explicit_lyrics: track.explicit,
+        preview: track.previewUrl ?? '',
+        link: track.externalUrl,
+      };
+    }
+
+    function createJsonResponse(body: unknown, status = 200, headers?: HeadersInit): Response {
+      const responseHeaders = new Headers(headers);
+      if (!responseHeaders.has('Content-Type')) {
+        responseHeaders.set('Content-Type', 'application/json');
+      }
+      return new Response(JSON.stringify(body), { status, headers: responseHeaders });
+    }
+
+    function parseWarnLogs(warnSpy: { mock: { calls: unknown[][] } }): Array<{
+      raw: string;
+      parsed: Record<string, unknown>;
+    }> {
+      return warnSpy.mock.calls.map((call) => {
+        const firstArg = call[0];
+        expect(typeof firstArg).toBe('string');
+        const raw = typeof firstArg === 'string' ? firstArg : '';
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        for (const key of Object.keys(parsed)) {
+          expect(ALLOWED_LOG_KEYS.has(key)).toBe(true);
+        }
+        return { raw, parsed };
+      });
+    }
+
+    async function createCooldownSetup(options: {
+      fetchFn: FetchLike;
+      catalogConcurrency?: number;
+      initialNow?: number;
+      rateLimitOptions?: DeezerRateLimitOptions;
+    }) {
+      let now = options.initialNow ?? Date.UTC(2026, 11, 26, 16, 0, 0);
+      const metrics = new PipelineMetricsRegistry();
+      const fetchFn = vi.fn(options.fetchFn);
+      const findFallback = vi.fn(() => Promise.resolve(null));
+      const providers: Provider[] = [
+        CatalogService,
+        DeezerClient,
+        { provide: ItunesClient, useValue: { findFallback } },
+        { provide: AppConfigService, useValue: createConfig(options.catalogConcurrency ?? 1) },
+        { provide: DEEZER_FETCH_TOKEN, useValue: fetchFn },
+        { provide: DEEZER_NOW_TOKEN, useValue: () => now },
+        { provide: PIPELINE_METRICS_TOKEN, useValue: metrics },
+      ];
+      if (options.rateLimitOptions !== undefined) {
+        providers.push({
+          provide: DEEZER_RATE_LIMIT_OPTIONS_TOKEN,
+          useValue: options.rateLimitOptions,
+        });
+      }
+      const moduleRef = await Test.createTestingModule({ providers }).compile();
+      return {
+        service: moduleRef.get(CatalogService),
+        deezerClient: moduleRef.get(DeezerClient),
+        metrics,
+        fetchFn,
+        advanceBy: (ms: number) => {
+          now += ms;
+        },
+        close: () => moduleRef.close(),
+      };
+    }
+
+    it('CA-5: halts remaining searches on HTTP 429 after initial successes, preserves resolved tracks, logs COOLDOWN_ACTIVE without provider latency distortion, rejects a consecutive batch in cooldown with 503 CATALOG_UNAVAILABLE, and resumes after expiry', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const batch1 = createNumberedBatch(5);
+      const batch2 = createNumberedBatch(2).map((item, idx) => ({
+        proposal: {
+          artist: `Batch2 Artist ${idx + 1}`,
+          title: `Batch2 Track ${idx + 1}`,
+        },
+        track: createDeezerTrack({
+          deezerTrackId: String(200001 + idx),
+          isrc: `USFL2602000${idx + 1}`,
+          artist: `Batch2 Artist ${idx + 1}`,
+          title: `Batch2 Track ${idx + 1}`,
+        }),
+      }));
+      const batch3 = [
+        {
+          proposal: { artist: 'Resume Artist 1', title: 'Resume Track 1' },
+          track: createDeezerTrack({
+            deezerTrackId: '300001',
+            isrc: 'USFL26030001',
+            artist: 'Resume Artist 1',
+            title: 'Resume Track 1',
+          }),
+        },
+        {
+          proposal: { artist: 'Resume Artist 2', title: 'Resume Track 2' },
+          track: createDeezerTrack({
+            deezerTrackId: '300002',
+            isrc: 'USFL26030002',
+            artist: 'Resume Artist 2',
+            title: 'Resume Track 2',
+          }),
+        },
+      ];
+      const tracksByQuery = new Map(
+        [...batch1, ...batch2, ...batch3].map((item) => [
+          `${item.proposal.artist} ${item.proposal.title}`,
+          item.track,
+        ]),
+      );
+
+      let fetchCallCount = 0;
+      const { service, deezerClient, metrics, fetchFn, advanceBy, close } =
+        await createCooldownSetup({
+          catalogConcurrency: 1,
+          rateLimitOptions: {
+            defaultCooldownMs: 5_000,
+            minCooldownMs: 1_000,
+            maxCooldownMs: 60_000,
+          },
+          fetchFn: (input) => {
+            fetchCallCount += 1;
+            const query = new URL(String(input)).searchParams.get('q') ?? '';
+            if (fetchCallCount === 3) {
+              return Promise.resolve(
+                new Response('Too Many Requests', {
+                  status: 429,
+                  headers: { 'Retry-After': '5' },
+                }),
+              );
+            }
+            const track = tracksByQuery.get(query);
+            return Promise.resolve(
+              createJsonResponse({ data: track ? [toRawDeezerTrack(track)] : [] }),
+            );
+          },
+        });
+
+      try {
+        const result1 = await runWithRequestContext({ requestId: 'req-cooldown-b1' }, () =>
+          service.resolveBatch(batch1.map((item) => item.proposal)),
+        );
+
+        expect(fetchFn).toHaveBeenCalledTimes(3);
+        expect(deezerClient.isCooldownActive()).toBe(true);
+        expect(result1.tracks.map((track) => track.deezerTrackId)).toEqual([
+          batch1[0]!.track.deezerTrackId,
+          batch1[1]!.track.deezerTrackId,
+        ]);
+        expect(result1.unresolved).toEqual([
+          { proposal: batch1[2]!.proposal, reason: 'deezer_error' },
+          { proposal: batch1[3]!.proposal, reason: 'deezer_error' },
+          { proposal: batch1[4]!.proposal, reason: 'deezer_error' },
+        ]);
+        expect(result1.stats).toEqual({
+          proposedCount: 5,
+          resolvedCount: 2,
+          fallbackUsedCount: 0,
+          missingPreviewCount: 0,
+        });
+
+        const snapshotAfterB1 = metrics.snapshot();
+        expect(snapshotAfterB1.providers).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'success',
+              reason: null,
+              count: 2,
+            }),
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'error',
+              reason: 'rate_limited',
+              count: 1,
+            }),
+          ]),
+        );
+        expect(snapshotAfterB1.providers).toHaveLength(2);
+        expect(snapshotAfterB1.providers.some((p) => p.reason === 'cooldown_active')).toBe(false);
+        expect(snapshotAfterB1.degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'rate_limited',
+              count: 1,
+            },
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'cooldown_active',
+              count: 2,
+            },
+          ]),
+        );
+
+        const logsAfterB1 = parseWarnLogs(warnSpy);
+        expect(logsAfterB1).toHaveLength(3);
+        expect(logsAfterB1[0]!.parsed).toMatchObject({
+          event: 'provider_degradation',
+          requestId: 'req-cooldown-b1',
+          stage: 'resolve_catalog',
+          provider: 'deezer',
+          code: 'RATE_LIMITED',
+          status: 429,
+        });
+        for (const entry of logsAfterB1.slice(1)) {
+          expect(entry.parsed).toEqual({
+            event: 'provider_degradation',
+            requestId: 'req-cooldown-b1',
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            code: 'COOLDOWN_ACTIVE',
+          });
+          expect('durationMs' in entry.parsed).toBe(false);
+          expect('status' in entry.parsed).toBe(false);
+          expect(entry.raw).not.toContain('Artist 04');
+          expect(entry.raw).not.toContain('Track 04');
+        }
+
+        // Sigue en pausa 1 ms antes de vencer el cooldown de 5 s.
+        advanceBy(4_999);
+        expect(deezerClient.isCooldownActive()).toBe(true);
+
+        let batch2Error: unknown;
+        try {
+          await runWithRequestContext({ requestId: 'req-cooldown-b2' }, () =>
+            service.resolveBatch(batch2.map((item) => item.proposal)),
+          );
+        } catch (error) {
+          batch2Error = error;
+        }
+
+        expect(batch2Error).toBeInstanceOf(DomainException);
+        expect(batch2Error).toMatchObject({
+          code: 'CATALOG_UNAVAILABLE',
+          status: HttpStatus.SERVICE_UNAVAILABLE,
+          details: { attemptedCount: 2, failedCount: 2 },
+        });
+        expect(fetchFn).toHaveBeenCalledTimes(3);
+
+        const snapshotAfterB2 = metrics.snapshot();
+        expect(snapshotAfterB2.providers).toHaveLength(2);
+        expect(snapshotAfterB2.providers.some((p) => p.reason === 'cooldown_active')).toBe(false);
+        expect(snapshotAfterB2.degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'cooldown_active',
+              count: 4,
+            },
+          ]),
+        );
+
+        const logsAfterB2 = parseWarnLogs(warnSpy);
+        expect(logsAfterB2).toHaveLength(5);
+        for (const entry of logsAfterB2.slice(3)) {
+          expect(entry.parsed).toEqual({
+            event: 'provider_degradation',
+            requestId: 'req-cooldown-b2',
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            code: 'COOLDOWN_ACTIVE',
+          });
+          expect('durationMs' in entry.parsed).toBe(false);
+        }
+
+        // Al vencer exactamente el cooldown, un nuevo lote reanuda búsquedas normalmente.
+        advanceBy(1);
+        expect(deezerClient.isCooldownActive()).toBe(false);
+
+        const result3 = await service.resolveBatch(batch3.map((item) => item.proposal));
+        expect(fetchFn).toHaveBeenCalledTimes(5);
+        expect(result3.tracks.map((track) => track.deezerTrackId)).toEqual(['300001', '300002']);
+        expect(result3.unresolved).toEqual([]);
+        expect(metrics.snapshot().providers).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'success',
+              reason: null,
+              count: 4,
+            }),
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'error',
+              reason: 'rate_limited',
+              count: 1,
+            }),
+          ]),
+        );
+        expect(metrics.snapshot().providers.some((p) => p.reason === 'cooldown_active')).toBe(
+          false,
+        );
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-5: activates shared cooldown on Deezer quota error code 4, skips remaining and consecutive searches, preserves initial successes, and resumes after expiry', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const batch1 = createNumberedBatch(4);
+      const batch2 = [
+        {
+          proposal: { artist: 'Blocked Artist', title: 'Blocked Track' },
+        },
+      ];
+      const resumedTrack = createDeezerTrack({
+        deezerTrackId: '400001',
+        isrc: 'USFL26040001',
+        artist: 'After Quota Artist',
+        title: 'After Quota Track',
+      });
+
+      let fetchCallCount = 0;
+      const { service, deezerClient, metrics, fetchFn, advanceBy, close } =
+        await createCooldownSetup({
+          catalogConcurrency: 1,
+          rateLimitOptions: {
+            defaultCooldownMs: 5_000,
+            minCooldownMs: 1_000,
+            maxCooldownMs: 60_000,
+          },
+          fetchFn: (input) => {
+            fetchCallCount += 1;
+            const query = new URL(String(input)).searchParams.get('q') ?? '';
+            if (fetchCallCount === 1) {
+              return Promise.resolve(
+                createJsonResponse({ data: [toRawDeezerTrack(batch1[0]!.track)] }),
+              );
+            }
+            if (fetchCallCount === 2) {
+              return Promise.resolve(
+                createJsonResponse({
+                  error: {
+                    code: DEEZER_QUOTA_ERROR_CODE,
+                    message: 'QUOTA_LIMIT_UPSTREAM_MARKER',
+                    type: 'Exception',
+                  },
+                }),
+              );
+            }
+            expect(query).toBe('After Quota Artist After Quota Track');
+            return Promise.resolve(createJsonResponse({ data: [toRawDeezerTrack(resumedTrack)] }));
+          },
+        });
+
+      try {
+        const result1 = await runWithRequestContext({ requestId: 'req-quota-b1' }, () =>
+          service.resolveBatch(batch1.map((item) => item.proposal)),
+        );
+
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+        expect(deezerClient.isCooldownActive()).toBe(true);
+        expect(result1.tracks.map((track) => track.deezerTrackId)).toEqual([
+          batch1[0]!.track.deezerTrackId,
+        ]);
+        expect(result1.unresolved).toEqual([
+          { proposal: batch1[1]!.proposal, reason: 'deezer_error' },
+          { proposal: batch1[2]!.proposal, reason: 'deezer_error' },
+          { proposal: batch1[3]!.proposal, reason: 'deezer_error' },
+        ]);
+
+        const snapshotAfterB1 = metrics.snapshot();
+        expect(snapshotAfterB1.providers).toHaveLength(2);
+        expect(snapshotAfterB1.providers.some((p) => p.reason === 'cooldown_active')).toBe(false);
+        expect(snapshotAfterB1.degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'rate_limited',
+              count: 1,
+            },
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'cooldown_active',
+              count: 2,
+            },
+          ]),
+        );
+
+        const logs = parseWarnLogs(warnSpy);
+        expect(logs).toHaveLength(3);
+        expect(logs[0]!.parsed).toMatchObject({
+          event: 'provider_degradation',
+          requestId: 'req-quota-b1',
+          stage: 'resolve_catalog',
+          provider: 'deezer',
+          code: 'RATE_LIMITED',
+        });
+        expect(logs[0]!.raw).not.toContain('QUOTA_LIMIT_UPSTREAM_MARKER');
+        for (const entry of logs.slice(1)) {
+          expect(entry.parsed).toEqual({
+            event: 'provider_degradation',
+            requestId: 'req-quota-b1',
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            code: 'COOLDOWN_ACTIVE',
+          });
+          expect('durationMs' in entry.parsed).toBe(false);
+        }
+
+        await expect(
+          service.resolveBatch(batch2.map((item) => item.proposal)),
+        ).rejects.toMatchObject({
+          code: 'CATALOG_UNAVAILABLE',
+          status: HttpStatus.SERVICE_UNAVAILABLE,
+          details: { attemptedCount: 1, failedCount: 1 },
+        });
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+        expect(metrics.snapshot().degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'cooldown_active',
+              count: 3,
+            },
+          ]),
+        );
+
+        advanceBy(5_000);
+        const result3 = await service.resolveBatch([
+          { artist: resumedTrack.artist, title: resumedTrack.title },
+        ]);
+        expect(fetchFn).toHaveBeenCalledTimes(3);
+        expect(result3.tracks.map((track) => track.deezerTrackId)).toEqual(['400001']);
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-5: stops queued searches across two concurrent batches when HTTP 429 triggers cooldown, preserving batch 1 successes and failing batch 2 with 503 CATALOG_UNAVAILABLE', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const batch1 = createNumberedBatch(4);
+      const batch2 = [
+        { artist: 'Concurrent B2 Artist 1', title: 'Concurrent B2 Track 1' },
+        { artist: 'Concurrent B2 Artist 2', title: 'Concurrent B2 Track 2' },
+      ];
+      const resumedTrack = createDeezerTrack({
+        deezerTrackId: '500001',
+        isrc: 'USFL26050001',
+        artist: 'Concurrent Resumed Artist',
+        title: 'Concurrent Resumed Track',
+      });
+
+      const trackByQuery = new Map(
+        batch1.map((item) => [`${item.proposal.artist} ${item.proposal.title}`, item.track]),
+      );
+      const secondCallDeferred = createDeferred<Response>();
+      const thirdCallDeferred = createDeferred<Response>();
+      let fetchCallCount = 0;
+
+      const { service, metrics, fetchFn, advanceBy, close } = await createCooldownSetup({
+        catalogConcurrency: 2,
+        rateLimitOptions: {
+          defaultCooldownMs: 4_000,
+          minCooldownMs: 1_000,
+          maxCooldownMs: 60_000,
+        },
+        fetchFn: (input) => {
+          fetchCallCount += 1;
+          const query = new URL(String(input)).searchParams.get('q') ?? '';
+          if (fetchCallCount === 1) {
+            return Promise.resolve(
+              createJsonResponse({ data: [toRawDeezerTrack(trackByQuery.get(query)!)] }),
+            );
+          }
+          if (fetchCallCount === 2) {
+            return secondCallDeferred.promise;
+          }
+          if (fetchCallCount === 3) {
+            return thirdCallDeferred.promise;
+          }
+          return Promise.resolve(createJsonResponse({ data: [toRawDeezerTrack(resumedTrack)] }));
+        },
+      });
+
+      try {
+        const batch1Promise = runWithRequestContext({ requestId: 'req-concurrent-b1' }, () =>
+          service.resolveBatch(batch1.map((item) => item.proposal)),
+        );
+        // Espera a que p1 termine y p2 + p3 ocupen ambos permisos del semáforo de Deezer.
+        await waitForCondition(() => fetchFn.mock.calls.length === 3);
+
+        const batch2Promise = runWithRequestContext({ requestId: 'req-concurrent-b2' }, () =>
+          service.resolveBatch(batch2),
+        );
+        // Captura el rechazo de batch2 antes de drenar el semáforo para evitar unhandled rejection.
+        const batch2Settled = batch2Promise.then(
+          (value) => ({ status: 'fulfilled' as const, value }),
+          (reason: unknown) => ({ status: 'rejected' as const, reason }),
+        );
+        await flushMicrotasks();
+
+        // Dispara HTTP 429 en p2 mientras batch2 espera en la cola del semáforo y p4 espera turno en batch1.
+        secondCallDeferred.resolve(
+          new Response('Too Many Requests', {
+            status: 429,
+            headers: { 'Retry-After': '4' },
+          }),
+        );
+        await flushMicrotasks(12);
+
+        thirdCallDeferred.resolve(
+          createJsonResponse({ data: [toRawDeezerTrack(batch1[2]!.track)] }),
+        );
+
+        const [result1, outcome2] = await Promise.all([batch1Promise, batch2Settled]);
+
+        expect(fetchFn).toHaveBeenCalledTimes(3);
+        expect(result1.tracks.map((track) => track.deezerTrackId)).toEqual([
+          batch1[0]!.track.deezerTrackId,
+          batch1[2]!.track.deezerTrackId,
+        ]);
+        expect(result1.unresolved).toEqual([
+          { proposal: batch1[1]!.proposal, reason: 'deezer_error' },
+          { proposal: batch1[3]!.proposal, reason: 'deezer_error' },
+        ]);
+
+        expect(outcome2.status).toBe('rejected');
+        if (outcome2.status === 'rejected') {
+          expect(outcome2.reason).toBeInstanceOf(DomainException);
+          expect(outcome2.reason).toMatchObject({
+            code: 'CATALOG_UNAVAILABLE',
+            status: HttpStatus.SERVICE_UNAVAILABLE,
+            details: { attemptedCount: 2, failedCount: 2 },
+          });
+        }
+
+        const snapshot = metrics.snapshot();
+        expect(snapshot.providers).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'success',
+              reason: null,
+              count: 2,
+            }),
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'error',
+              reason: 'rate_limited',
+              count: 1,
+            }),
+          ]),
+        );
+        expect(snapshot.providers).toHaveLength(2);
+        expect(snapshot.providers.some((p) => p.reason === 'cooldown_active')).toBe(false);
+        expect(snapshot.degradations).toEqual(
+          expect.arrayContaining([
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'rate_limited',
+              count: 1,
+            },
+            {
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              reason: 'cooldown_active',
+              count: 3,
+            },
+          ]),
+        );
+
+        const logs = parseWarnLogs(warnSpy);
+        const cooldownLogs = logs.filter((entry) => entry.parsed.code === 'COOLDOWN_ACTIVE');
+        expect(cooldownLogs).toHaveLength(3);
+        for (const entry of cooldownLogs) {
+          expect('durationMs' in entry.parsed).toBe(false);
+        }
+
+        advanceBy(4_000);
+        const result3 = await service.resolveBatch([
+          { artist: resumedTrack.artist, title: resumedTrack.title },
+        ]);
+        expect(fetchFn).toHaveBeenCalledTimes(4);
+        expect(result3.tracks.map((track) => track.deezerTrackId)).toEqual(['500001']);
+      } finally {
+        await close();
       }
     });
   });

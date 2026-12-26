@@ -4,6 +4,7 @@ import { DomainException } from '@/common/errors';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { END, START, StateGraph } from '@langchain/langgraph';
 import { CatalogService } from '@/catalog';
+import { GeminiBudgetService, type GeminiBudgetConsumer } from './gemini-budget.service';
 import { LLM_PROVIDER_TOKEN, type LlmProvider } from './llm.types';
 import {
   ASSEMBLE_RESPONSE_NODE_NAME,
@@ -50,6 +51,7 @@ export interface PlaylistGraphDeps {
 
 export interface PlaylistGraphOptions {
   metrics?: PipelineMetricsRecorder;
+  geminiBudget?: GeminiBudgetConsumer;
   planAndPropose?: PlanAndProposeNodeOptions;
   resolveCatalog?: ResolveCatalogNodeOptions;
   validateAndFit?: ValidateAndFitNodeOptions;
@@ -95,11 +97,12 @@ export function compilePlaylistGraph(
   options?: PlaylistGraphOptions,
 ): CompiledPlaylistGraph {
   const shared = { now: options?.now, metrics: options?.metrics };
+  const sharedLlm = { ...shared, geminiBudget: options?.geminiBudget };
 
   return new StateGraph(PlaylistGraphState)
     .addNode(
       PLAN_AND_PROPOSE_NODE_NAME,
-      createPlanAndProposeNode(deps.llmProvider, { ...shared, ...options?.planAndPropose }),
+      createPlanAndProposeNode(deps.llmProvider, { ...sharedLlm, ...options?.planAndPropose }),
     )
     .addNode(
       RESOLVE_CATALOG_NODE_NAME,
@@ -114,7 +117,7 @@ export function compilePlaylistGraph(
     )
     .addNode(
       FILL_GAPS_NODE_NAME,
-      createFillGapsNode(deps.llmProvider, { ...shared, ...options?.fillGaps }),
+      createFillGapsNode(deps.llmProvider, { ...sharedLlm, ...options?.fillGaps }),
     )
     .addNode(
       ASSEMBLE_RESPONSE_NODE_NAME,
@@ -142,9 +145,13 @@ export class PlaylistGraphRunner {
     @Inject(CatalogService) catalogResolver: CatalogResolver,
     @Optional() @Inject(PLAYLIST_GRAPH_OPTIONS_TOKEN) options?: PlaylistGraphOptions,
     @Optional() @Inject(PIPELINE_METRICS_TOKEN) metrics?: PipelineMetricsRecorder,
+    @Optional() @Inject(GeminiBudgetService) geminiBudget?: GeminiBudgetConsumer,
   ) {
     this.now = options?.now ?? Date.now;
-    this.graph = compilePlaylistGraph({ llmProvider, catalogResolver }, { metrics, ...options });
+    this.graph = compilePlaylistGraph(
+      { llmProvider, catalogResolver },
+      { metrics, geminiBudget, ...options },
+    );
   }
 
   async run(prompt: string, options?: PlaylistGraphRunOptions): Promise<PlaylistGraphStateType> {
