@@ -17,6 +17,7 @@ import {
   type ProposedTrack,
 } from '../schemas';
 import type { PlaylistGraphStateType, PlaylistGraphUpdateType } from '../state';
+import { computeRetryDeadline, resolveFiniteDeadline, runWithRetryBudget } from './retry-budget';
 
 export const FILL_GAPS_NODE_NAME = 'fill_gaps';
 export const FILL_GAPS_MIN_REMAINING_BUDGET_MS = 2_000;
@@ -26,6 +27,7 @@ export interface FillGapsNodeOptions {
   timeoutMs?: number;
   now?: () => number;
   minRemainingBudgetMs?: number;
+  retryReserveMs?: number;
 }
 
 export type FillGapsNodeFn = (
@@ -84,27 +86,33 @@ export function createFillGapsNode(
       : FILL_GAPS_DEFAULT_TEMPERATURE;
 
   return async (state, config) => {
-    const { gapReport, retryCount } = state;
-    if (retryCount >= MAX_LLM_RETRIES || !gapReport || gapReport.satisfied) {
+    const { gapReport, retryCount, retryOutcome } = state;
+    if (
+      retryCount >= MAX_LLM_RETRIES ||
+      retryOutcome !== 'not_needed' ||
+      !gapReport ||
+      gapReport.satisfied
+    ) {
       return { pendingProposals: [] };
     }
 
     const signal = config?.signal;
-    const deadlineAtMs: unknown = config?.configurable?.deadlineAtMs;
-    if (
-      state.validatedTracks.length > 0 &&
-      typeof deadlineAtMs === 'number' &&
-      Number.isFinite(deadlineAtMs) &&
-      deadlineAtMs - now() < minRemainingBudgetMs
-    ) {
-      logger.warn('Skipping retry due to limited remaining time. Keeping first-pass tracks.');
-      return { retryCount: retryCount + 1, pendingProposals: [] };
+    const deadlineAtMs = resolveFiniteDeadline(config?.configurable?.deadlineAtMs);
+    let retryRemainingMs: number | undefined;
+    if (state.validatedTracks.length > 0 && deadlineAtMs !== undefined) {
+      const currentMs = now();
+      retryRemainingMs = computeRetryDeadline(deadlineAtMs, options.retryReserveMs) - currentMs;
+      if (deadlineAtMs - currentMs < minRemainingBudgetMs || retryRemainingMs <= 0) {
+        signal?.throwIfAborted();
+        logger.warn('Skipping retry due to limited remaining time. Keeping first-pass tracks.');
+        return { retryOutcome: 'skipped_budget', pendingProposals: [] };
+      }
     }
     const prompt = buildFillGapsPrompt({ ...state, gapReport });
     const attempt = { retryCount: retryCount + 1, metrics: { llmCallsDelta: 1 } };
     let output: FillGapsOutput;
     try {
-      output = await llmProvider.generateStructured<FillGapsOutput>({
+      const request = {
         ...prompt,
         schema: fillGapsOutputSchema,
         schemaName: FILL_GAPS_SCHEMA_NAME,
@@ -112,17 +120,42 @@ export function createFillGapsNode(
         temperature: resolvedTemperature,
         ...(timeoutMs !== undefined && { timeoutMs }),
         ...(signal !== undefined && { signal }),
-      });
+      };
+      if (retryRemainingMs === undefined) {
+        output = await llmProvider.generateStructured<FillGapsOutput>(request);
+      } else {
+        const retryTimeoutMs = Math.min(timeoutMs ?? retryRemainingMs, retryRemainingMs);
+        const result = await runWithRetryBudget(
+          (retrySignal) =>
+            llmProvider.generateStructured<FillGapsOutput>({
+              ...request,
+              timeoutMs: retryTimeoutMs,
+              signal: retrySignal,
+            }),
+          retryRemainingMs,
+          signal,
+        );
+        if (result.timedOut) {
+          logger.warn('Retry timed out. Keeping first-pass tracks.');
+          return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
+        }
+        output = result.value;
+      }
     } catch (error) {
       const reason = getRecoverableErrorReason(error);
       if (signal?.aborted || state.validatedTracks.length === 0 || reason === null) {
         throw error;
       }
       logger.warn(`Retry failed (${reason}). Keeping tracks from the first pass.`);
-      return { ...attempt, pendingProposals: [] };
+      return { ...attempt, retryOutcome: 'failed', pendingProposals: [] };
     }
 
     const proposals = filterNewFillGapsProposals(output.proposedTracks, state);
-    return { ...attempt, pendingProposals: proposals, proposedTracks: [...proposals] };
+    return {
+      ...attempt,
+      retryOutcome: 'succeeded',
+      pendingProposals: proposals,
+      proposedTracks: [...proposals],
+    };
   };
 }

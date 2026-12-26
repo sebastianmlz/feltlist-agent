@@ -21,6 +21,14 @@ function createAssembledPlaylist(): AssembledPlaylist {
     ],
     totalDurationSec: 420,
     trackCount: 2,
+    fulfillment: {
+      status: 'partial',
+      reason: 'insufficient_duration',
+      missingTracks: 0,
+      missingDurationSec: 1380,
+      durationDeltaSec: -1380,
+      durationWithinTolerance: false,
+    },
     constraintsApplied: {
       targetDurationSec: 1800,
       allowExplicit: false,
@@ -34,6 +42,7 @@ function createAssembledPlaylist(): AssembledPlaylist {
     metrics: {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: 2,
       fallbackUsedCount: 0,
       latencyMs: 1250,
@@ -93,6 +102,7 @@ function createGraphState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: finalPlaylist?.metrics.retryOutcome ?? 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,
@@ -262,5 +272,154 @@ describe('PlaylistsService', () => {
     expect(domainError.code).toBe('INTERNAL_ERROR');
     expect(domainError.getStatus()).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
     expect(domainError.message).toBe('Playlist generation did not produce a playlist');
+  });
+
+  describe('external cancellation (CA-5, CA-6)', () => {
+    function spyAbortListeners(signal: AbortSignal) {
+      const addSpy = vi.spyOn(signal, 'addEventListener');
+      const removeSpy = vi.spyOn(signal, 'removeEventListener');
+      const expectAllAbortListenersRemoved = () => {
+        const abortHandlers = addSpy.mock.calls
+          .filter(([event]) => event === 'abort')
+          .map(([, handler]) => handler);
+        expect(abortHandlers.length).toBeGreaterThan(0);
+        for (const handler of abortHandlers) {
+          expect(removeSpy).toHaveBeenCalledWith('abort', handler);
+        }
+      };
+      return { addSpy, removeSpy, expectAllAbortListenersRemoved };
+    }
+
+    it('CA-5: rejects immediately with AbortError without calling graphRunner or creating timers when options.signal is already aborted', async () => {
+      vi.useFakeTimers();
+      const external = new AbortController();
+      external.abort();
+      const { addSpy, removeSpy } = spyAbortListeners(external.signal);
+      const dto: GeneratePlaylistRequestDto = { prompt: 'already disconnected prompt' };
+
+      const caught: unknown = await service
+        .generate(dto, { signal: external.signal })
+        .catch((err: unknown) => err);
+
+      expect(caught).toMatchObject({ name: 'AbortError' });
+      expect(caught).not.toBeInstanceOf(DomainException);
+      expect(runMock).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(addSpy).not.toHaveBeenCalled();
+      expect(removeSpy).not.toHaveBeenCalled();
+    });
+
+    it('CA-6: aborts runner signal, rejects with AbortError instead of 504, and cleans up timer and listener when options.signal aborts in flight', async () => {
+      vi.useFakeTimers();
+      const external = new AbortController();
+      const { expectAllAbortListenersRemoved } = spyAbortListeners(external.signal);
+      let capturedSignal: AbortSignal | undefined;
+      let rejectLate: ((reason?: unknown) => void) | undefined;
+
+      runMock.mockImplementation((_prompt, options) => {
+        capturedSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        });
+      });
+
+      const dto: GeneratePlaylistRequestDto = { prompt: 'client disconnects mid flight' };
+      let settled = false;
+      const caughtPromise = service
+        .generate(dto, { signal: external.signal })
+        .catch((err: unknown) => err)
+        .finally(() => {
+          settled = true;
+        });
+
+      await vi.advanceTimersByTimeAsync(TEST_REQUEST_TIMEOUT_MS - 100);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      external.abort();
+      await Promise.resolve();
+      await Promise.resolve();
+      if (!settled) {
+        // Avoid hanging before T3 is implemented; let the request timeout settle the test.
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      const caught = await caughtPromise;
+
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(caught).toMatchObject({ name: 'AbortError' });
+      expect(caught).not.toBeInstanceOf(DomainException);
+      expect(vi.getTimerCount()).toBe(0);
+      expectAllAbortListenersRemoved();
+
+      // A late rejection from the aborted runner must not trigger an unhandled rejection.
+      rejectLate?.(new Error('late downstream abort'));
+      await Promise.resolve();
+    });
+
+    it('CA-5: clears timer and removes external abort listener on successful completion', async () => {
+      vi.useFakeTimers();
+      const external = new AbortController();
+      const { expectAllAbortListenersRemoved } = spyAbortListeners(external.signal);
+      const playlist = createAssembledPlaylist();
+      const dto: GeneratePlaylistRequestDto = { prompt: 'happy path with abort signal' };
+      runMock.mockResolvedValue(createGraphState(dto.prompt, playlist));
+
+      const result = await service.generate(dto, { signal: external.signal });
+
+      expect(result).toBe(playlist);
+      expect(vi.getTimerCount()).toBe(0);
+      expectAllAbortListenersRemoved();
+    });
+
+    it('CA-5: clears timer and removes external abort listener when graphRunner throws a DomainException', async () => {
+      vi.useFakeTimers();
+      const external = new AbortController();
+      const { expectAllAbortListenersRemoved } = spyAbortListeners(external.signal);
+      const error = new DomainException(
+        'CATALOG_UNAVAILABLE',
+        'Catalog unavailable',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+      const dto: GeneratePlaylistRequestDto = { prompt: 'domain error with abort signal' };
+      runMock.mockRejectedValue(error);
+
+      await expect(service.generate(dto, { signal: external.signal })).rejects.toBe(error);
+      expect(vi.getTimerCount()).toBe(0);
+      expectAllAbortListenersRemoved();
+    });
+
+    it('CA-6: still rejects with 504 REQUEST_TIMEOUT and removes external abort listener when requestTimeoutMs expires while options.signal remains active', async () => {
+      vi.useFakeTimers();
+      const external = new AbortController();
+      const { expectAllAbortListenersRemoved } = spyAbortListeners(external.signal);
+      let capturedSignal: AbortSignal | undefined;
+      let rejectLate: ((reason?: unknown) => void) | undefined;
+
+      runMock.mockImplementation((_prompt, options) => {
+        capturedSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        });
+      });
+
+      const dto: GeneratePlaylistRequestDto = { prompt: 'real timeout with active signal' };
+      const caughtPromise = service
+        .generate(dto, { signal: external.signal })
+        .catch((err: unknown) => err);
+
+      await vi.advanceTimersByTimeAsync(TEST_REQUEST_TIMEOUT_MS);
+      const caught = await caughtPromise;
+
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(external.signal.aborted).toBe(false);
+      expect(caught).toBeInstanceOf(DomainException);
+      const domainError = caught as DomainException;
+      expect(domainError.code).toBe('REQUEST_TIMEOUT');
+      expect(domainError.getStatus()).toBe(HttpStatus.GATEWAY_TIMEOUT);
+      expect(vi.getTimerCount()).toBe(0);
+      expectAllAbortListenersRemoved();
+
+      rejectLate?.(new Error('late timeout abort'));
+      await Promise.resolve();
+    });
   });
 });

@@ -6,6 +6,7 @@ export const CATALOG_DEFAULT_CONCURRENCY = 5;
 export const CATALOG_MIN_CONCURRENCY = 1;
 export const CATALOG_MAX_CONCURRENCY = 20;
 export const CATALOG_MIN_ITUNES_BUDGET_MS = 1_000;
+export const CATALOG_ITUNES_RESERVE_MS = 500;
 
 export const PREVIEW_SOURCES = ['deezer', 'itunes', 'none'] as const;
 export type PreviewSource = (typeof PREVIEW_SOURCES)[number];

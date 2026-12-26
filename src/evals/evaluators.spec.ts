@@ -81,6 +81,14 @@ function createPlaylist(overrides: Partial<AssembledPlaylist> = {}): AssembledPl
     coverCollageUrls: tracks.slice(0, 4).flatMap((t) => (t.coverUrl ? [t.coverUrl] : [])),
     totalDurationSec,
     trackCount,
+    fulfillment: overrides.fulfillment ?? {
+      status: 'complete',
+      reason: null,
+      missingTracks: 0,
+      missingDurationSec: 0,
+      durationDeltaSec: null,
+      durationWithinTolerance: null,
+    },
     constraintsApplied: overrides.constraintsApplied ?? createConstraints(),
     attribution: overrides.attribution ?? {
       providers: ['deezer'],
@@ -89,6 +97,7 @@ function createPlaylist(overrides: Partial<AssembledPlaylist> = {}): AssembledPl
     metrics: overrides.metrics ?? {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: tracks.length,
       fallbackUsedCount: 0,
       latencyMs: 120,
@@ -115,6 +124,7 @@ function createGraphState(overrides: Partial<PlaylistGraphStateType> = {}): Play
           metrics: {
             llmCalls: 1,
             retryCount: 0,
+            retryOutcome: overrides.retryOutcome ?? 'not_needed',
             resolvedCount: tracks.length,
             fallbackUsedCount: 0,
             latencyMs: 120,
@@ -139,6 +149,7 @@ function createGraphState(overrides: Partial<PlaylistGraphStateType> = {}): Play
     rejectedTracks: [],
     gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
     retryCount: 0,
+    retryOutcome: 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,
@@ -523,6 +534,86 @@ describe('evaluateConstraintCompliance', () => {
       evaluateConstraintCompliance(
         evalCase,
         createPlaylist({ tracks: createTracks(3, (idx) => ({ artist: `Other Artist ${idx}` })) }),
+      ),
+    ).toMatchObject({ score: 0, passed: false });
+  });
+
+  it('CA-1, CA-2: detects excludedArtists in track.title credits while keeping false positives', () => {
+    const evalCase = createEvalCase({ excludedArtists: ['Bruno', 'Rosalia'] });
+
+    const failingTitles = [
+      'Luz (feat. Bruno)',
+      'Luz [ft. Bruno]',
+      'Luz (feat. Carla & Bruno)',
+      'Luz feat. Sofía, Bruno y Diego',
+      'Luz (feat. Rosalía)',
+    ];
+    for (const title of failingTitles) {
+      expect(
+        evaluateConstraintCompliance(
+          evalCase,
+          createPlaylist({
+            tracks: [
+              createTrack(1, { artist: 'Alba', title }),
+              createTrack(2, { artist: 'Other Artist', title: 'Clean Song' }),
+            ],
+          }),
+        ),
+        title,
+      ).toMatchObject({ score: 0, passed: false });
+    }
+
+    const falsePositiveTitles = [
+      'Canción para Bruno',
+      'Walking with Bruno',
+      'Stay (With Me)',
+      'Luz (feat. Bruno Mars)',
+    ];
+    expect(
+      evaluateConstraintCompliance(
+        evalCase,
+        createPlaylist({
+          tracks: falsePositiveTitles.map((title, idx) =>
+            createTrack(idx + 1, { artist: 'Alba', title }),
+          ),
+        }),
+      ),
+    ).toMatchObject({ score: 1, passed: true });
+  });
+
+  it('CA-1, CA-2: detects seedArtists credited in track.title and ignores non-credit mentions', () => {
+    const evalCase = createEvalCase({ seedArtists: ['Tame Impala'] });
+
+    expect(
+      evaluateConstraintCompliance(
+        evalCase,
+        createPlaylist({
+          tracks: [
+            createTrack(1, { artist: 'Alba', title: 'Luz (feat. Tame Impala)' }),
+            createTrack(2, { artist: 'Other Artist', title: 'Calm Track' }),
+          ],
+        }),
+      ),
+    ).toMatchObject({ score: 1, passed: true });
+
+    expect(
+      evaluateConstraintCompliance(
+        evalCase,
+        createPlaylist({
+          tracks: [
+            createTrack(1, { artist: 'Alba', title: 'Luz [ft. Tame Impala]' }),
+            createTrack(2, { artist: 'Other Artist', title: 'Calm Track' }),
+          ],
+        }),
+      ),
+    ).toMatchObject({ score: 1, passed: true });
+
+    expect(
+      evaluateConstraintCompliance(
+        evalCase,
+        createPlaylist({
+          tracks: [createTrack(1, { artist: 'Alba', title: 'Canción para Tame Impala' })],
+        }),
       ),
     ).toMatchObject({ score: 0, passed: false });
   });

@@ -1,4 +1,4 @@
-import { normalizeArtist, splitArtistMembers, type ResolvedCatalogTrack } from '@/catalog';
+import { extractCreditedArtists, normalizeArtistKey, type ResolvedCatalogTrack } from '@/catalog';
 import { DEFAULT_MAX_TRACKS, DEFAULT_MIN_TRACKS, type ParsedConstraints } from '../schemas';
 import type { PlaylistGapReport, PlaylistGraphStateType } from '../state';
 import {
@@ -57,30 +57,13 @@ export type ValidateAndFitNodeFn = (
   state: Pick<PlaylistGraphStateType, 'resolvedTracks' | 'constraints'>,
 ) => ValidateAndFitResult;
 
-function artistKey(name: string): string {
-  return normalizeArtist(name) || name.trim().toLowerCase();
-}
-
-function extractArtistCandidates(artist: string): string[] {
-  const candidates = new Set([artistKey(artist), ...splitArtistMembers(artist)]);
-
-  // El normalizador del catálogo elimina los créditos al identificar al artista principal.
-  const credits =
-    /(?:[([]\s*(?:feat(?:uring)?|ft|with)|\s+(?:feat(?:uring)?|ft))\.?\s+([^()[\]]+)/giu;
-  for (const [, guests = ''] of artist.matchAll(credits)) {
-    const members = guests.split(/[&+,]|\s(?:and|x)\s/iu);
-    if (members.length > 1) candidates.add(artistKey(guests));
-    for (const guest of members) candidates.add(artistKey(guest));
-  }
-  candidates.delete('');
-  return [...candidates];
-}
-
 export function filterEligibleTracks(
   resolvedTracks: readonly ResolvedCatalogTrack[],
   constraints: ParsedConstraints | null,
 ): FilterTracksResult {
-  const excluded = new Set((constraints?.excludedArtists ?? []).map(artistKey).filter(Boolean));
+  const excluded = new Set(
+    (constraints?.excludedArtists ?? []).map(normalizeArtistKey).filter(Boolean),
+  );
   const disallowExplicit = constraints?.allowExplicit === false;
   const result: FilterTracksResult = {
     eligibleTracks: [],
@@ -92,7 +75,10 @@ export function filterEligibleTracks(
   for (const track of resolvedTracks) {
     const explicit = disallowExplicit && track.explicit === true;
     const excludedArtist =
-      excluded.size > 0 && extractArtistCandidates(track.artist).some((name) => excluded.has(name));
+      excluded.size > 0 &&
+      extractCreditedArtists({ artist: track.artist, title: track.title }).some((name) =>
+        excluded.has(name),
+      );
 
     if (explicit) result.rejectedExplicitCount++;
     if (excludedArtist) result.rejectedExcludedArtistCount++;

@@ -24,6 +24,10 @@ export const PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE = 0.4;
 
 const BUFFER_PERCENT = Math.round(CANDIDATE_BUFFER_RATIO * 100);
 
+export function countUnicodeCodePoints(value: string): number {
+  return Array.from(value).length;
+}
+
 export interface PlanAndProposePrompt {
   systemPrompt: string;
   userPrompt: string;

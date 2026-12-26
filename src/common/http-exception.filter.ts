@@ -79,9 +79,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
-    const req = ctx.getRequest<RequestWithId>();
     const res = ctx.getResponse<Response>();
+    if (res.destroyed || res.writableEnded || res.headersSent) return;
 
+    const req = ctx.getRequest<RequestWithId>();
     const requestId = req.requestId ?? randomUUID();
     res.setHeader(REQUEST_ID_HEADER, requestId);
 

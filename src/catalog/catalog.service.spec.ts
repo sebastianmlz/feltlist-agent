@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DomainException } from '@/common/errors';
 import { AppConfigService, parseEnv } from '@/config';
 import { CatalogService } from './catalog.service';
-import { DEEZER_ATTRIBUTION, ITUNES_ATTRIBUTION, type CatalogTrackProposal } from './catalog.types';
+import {
+  DEEZER_ATTRIBUTION,
+  ITUNES_ATTRIBUTION,
+  type CatalogResolveOptions,
+  type CatalogTrackProposal,
+  type ResolvedCatalogTrack,
+} from './catalog.types';
 import type { DeezerClient } from './deezer.client';
 import {
   DeezerClientError,
@@ -152,6 +158,7 @@ function createService(options?: {
 
 describe('CatalogService', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -2018,55 +2025,180 @@ describe('CatalogService', () => {
       expect('itunes' in result.attribution).toBe(false);
     });
 
-    it.each([
-      { label: 'explicit=false', explicit: false },
-      { label: 'explicit=null', explicit: null },
-    ])(
-      'CA-4: applies iTunes fallback with $label when allowExplicit is false',
-      async ({ explicit }) => {
-        const cleanNoPreview = createDeezerTrack({
-          ...humbleClean,
-          previewUrl: null,
-          coverUrl: DEEZER_COVER_URL,
-        });
-        const { service } = createService({
-          searchTracks: () => Promise.resolve([cleanNoPreview]),
-          findFallback: () =>
-            Promise.resolve(
-              createItunesFallback({
-                artist: 'Kendrick Lamar',
-                title: 'HUMBLE. (Clean)',
-                explicit,
-                previewUrl: CLEAN_ITUNES_PREVIEW,
-              }),
-            ),
-        });
+    it('CA-3: applies iTunes previewUrl fallback with explicit=false when allowExplicit is false', async () => {
+      const cleanNoPreview = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanNoPreview]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE. (Clean)',
+              explicit: false,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
+            }),
+          ),
+      });
 
-        const result = await service.resolveBatch(
-          [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
-          { allowExplicit: false },
-        );
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
 
-        expect(result.tracks[0]).toMatchObject({
-          deezerTrackId: 'humble-cln',
-          explicit: false,
-          previewUrl: CLEAN_ITUNES_PREVIEW,
-          previewSource: 'itunes',
-          coverUrl: DEEZER_COVER_URL,
-        });
-        expect(result.stats).toEqual({
-          proposedCount: 1,
-          resolvedCount: 1,
-          fallbackUsedCount: 1,
-          missingPreviewCount: 0,
-        });
-        expect(result.attribution).toEqual({
-          providers: ['deezer', 'itunes'],
-          deezer: DEEZER_ATTRIBUTION,
-          itunes: ITUNES_ATTRIBUTION,
-        });
-      },
-    );
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: CLEAN_ITUNES_PREVIEW,
+        previewSource: 'itunes',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+
+    it('CA-3: rejects iTunes previewUrl with explicit=null when allowExplicit is false and coverUrl is already present', async () => {
+      const cleanNoPreview = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanNoPreview]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE. (Clean)',
+              explicit: null,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
+
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it('CA-4: ignores previewUrl but applies missing coverUrl from an explicit=null iTunes fallback when allowExplicit is false', async () => {
+      const cleanMissingBoth = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: null,
+        coverUrl: null,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanMissingBoth]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE. (Clean)',
+              explicit: null,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
+
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: ITUNES_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+
+    it('CA-4: keeps Deezer previewUrl and applies missing coverUrl from an explicit=null iTunes fallback when allowExplicit is false', async () => {
+      const cleanMissingCover = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: HUMBLE_CLEAN_PREVIEW,
+        coverUrl: null,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanMissingCover]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE. (Clean)',
+              explicit: null,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
+
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: HUMBLE_CLEAN_PREVIEW,
+        previewSource: 'deezer',
+        coverUrl: ITUNES_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
   });
 
   describe('CA-1 & CA-2: AbortSignal and deadlineAtMs budget propagation', () => {
@@ -2301,9 +2433,10 @@ describe('CatalogService', () => {
       });
     });
 
-    it('CA-2: caps itunesOptions.timeoutMs to remaining budget when deadlineAtMs leaves at least 1000 ms without mutating input options', async () => {
+    it('CA-1: caps itunesOptions.timeoutMs reserving 500 ms and passes an isolated enrichment AbortSignal without mutating input options', async () => {
+      vi.useFakeTimers();
       const fixedNow = 1_700_000_000_000;
-      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+      vi.setSystemTime(fixedNow);
 
       const previewlessTrack = createDeezerTrack({
         artist: 'Daft Punk',
@@ -2312,6 +2445,7 @@ describe('CatalogService', () => {
         coverUrl: DEEZER_COVER_URL,
       });
       const itunesOptions: ItunesSearchOptions = { limit: 3, timeoutMs: 8000 };
+      const externalController = new AbortController();
 
       const { service, findFallback } = createService({
         searchTracks: () => Promise.resolve([previewlessTrack]),
@@ -2328,20 +2462,504 @@ describe('CatalogService', () => {
       const result = await service.resolveBatch([{ artist: 'Daft Punk', title: 'Instant Crush' }], {
         deadlineAtMs: fixedNow + 1500,
         itunesOptions,
+        signal: externalController.signal,
       });
 
       expect(findFallback).toHaveBeenCalledTimes(1);
-      expect(findFallback).toHaveBeenCalledWith(
-        {
-          artist: 'Daft Punk',
-          title: 'Instant Crush',
-          previewUrl: null,
-          coverUrl: DEEZER_COVER_URL,
-        },
-        { limit: 3, timeoutMs: 1500 },
-      );
-      expect(itunesOptions.timeoutMs).toBe(8000);
+      const receivedOptions = findFallback.mock.calls[0]?.[1];
+      expect(receivedOptions?.signal).toBeInstanceOf(AbortSignal);
+      expect(receivedOptions).toEqual({
+        limit: 3,
+        timeoutMs: 1000,
+        signal: receivedOptions?.signal,
+      });
+      expect(receivedOptions?.signal).not.toBe(externalController.signal);
+      expect(receivedOptions?.signal?.aborted).toBe(false);
+      expect(externalController.signal.aborted).toBe(false);
+      expect(itunesOptions).toEqual({ limit: 3, timeoutMs: 8000 });
+      expect('signal' in itunesOptions).toBe(false);
       expect(result.tracks[0]?.previewSource).toBe('itunes');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-1: skips iTunes fallback and logs warning when deadlineAtMs leaves less than 1000 ms after reserving 500 ms', async () => {
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const previewlessTrack = createDeezerTrack({
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([previewlessTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Daft Punk',
+              title: 'Instant Crush',
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Daft Punk', title: 'Instant Crush' }], {
+        deadlineAtMs: fixedNow + 1499,
+      });
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it('CA-1: recalculates remaining enrichment budget before each iTunes search without mutating input options', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_000_000;
+      let nowMs = fixedNow;
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+      const batch = createNumberedBatch(2).map((item) => ({
+        proposal: item.proposal,
+        track: { ...item.track, previewUrl: null },
+      }));
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      const itunesOptions: ItunesSearchOptions = { limit: 3, timeoutMs: 8000 };
+      let calls = 0;
+
+      const { service, findFallback } = createService({
+        catalogConcurrency: 1,
+        searchTracks: (query) =>
+          Promise.resolve([trackByKey.get(`${query.artist}::${query.title}`)!]),
+        findFallback: (query) => {
+          calls += 1;
+          if (calls === 1) {
+            nowMs += 600;
+          }
+          return Promise.resolve(
+            createItunesFallback({
+              artist: query.artist,
+              title: query.title,
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          );
+        },
+      });
+
+      const result = await service.resolveBatch(
+        batch.map((item) => item.proposal),
+        {
+          concurrency: 1,
+          deadlineAtMs: fixedNow + 3000,
+          itunesOptions,
+        },
+      );
+
+      expect(findFallback).toHaveBeenCalledTimes(2);
+      const firstOptions = findFallback.mock.calls[0]?.[1];
+      const secondOptions = findFallback.mock.calls[1]?.[1];
+      expect(firstOptions?.signal).toBeInstanceOf(AbortSignal);
+      expect(firstOptions).toEqual({
+        limit: 3,
+        timeoutMs: 2500,
+        signal: firstOptions?.signal,
+      });
+      expect(secondOptions?.signal).toBeInstanceOf(AbortSignal);
+      expect(secondOptions).toEqual({
+        limit: 3,
+        timeoutMs: 1900,
+        signal: secondOptions?.signal,
+      });
+      expect(itunesOptions).toEqual({ limit: 3, timeoutMs: 8000 });
+      expect('signal' in itunesOptions).toBe(false);
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 2,
+        fallbackUsedCount: 2,
+        missingPreviewCount: 0,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-2: omits second iTunes search with concurrency 1 when the first slow fallback drops remaining budget below 1000 ms', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_000_000;
+      let nowMs = fixedNow;
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+      const batch = createNumberedBatch(2).map((item) => ({
+        proposal: item.proposal,
+        track: { ...item.track, previewUrl: null },
+      }));
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+
+      const { service, findFallback } = createService({
+        catalogConcurrency: 1,
+        searchTracks: (query) =>
+          Promise.resolve([trackByKey.get(`${query.artist}::${query.title}`)!]),
+        findFallback: (query) => {
+          nowMs += 1101;
+          return Promise.resolve(
+            createItunesFallback({
+              artist: query.artist,
+              title: query.title,
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          );
+        },
+      });
+
+      const result = await service.resolveBatch(
+        batch.map((item) => item.proposal),
+        {
+          concurrency: 1,
+          deadlineAtMs: fixedNow + 2600,
+        },
+      );
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks).toHaveLength(2);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: batch[0]!.track.deezerTrackId,
+        previewUrl: ITUNES_PREVIEW_URL,
+        previewSource: 'itunes',
+      });
+      expect(result.tracks[1]).toMatchObject({
+        deezerTrackId: batch[1]!.track.deezerTrackId,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: batch[1]!.track.coverUrl,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 2,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-1: emits Logger.warn when a subsequent iTunes search is skipped because remaining budget drops below 1000 ms', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_000_000;
+      let nowMs = fixedNow;
+      vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const batch = createNumberedBatch(2).map((item) => ({
+        proposal: item.proposal,
+        track: { ...item.track, previewUrl: null },
+      }));
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+
+      const { service, findFallback } = createService({
+        catalogConcurrency: 1,
+        searchTracks: (query) =>
+          Promise.resolve([trackByKey.get(`${query.artist}::${query.title}`)!]),
+        findFallback: (query) => {
+          nowMs += 1101;
+          return Promise.resolve(
+            createItunesFallback({
+              artist: query.artist,
+              title: query.title,
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          );
+        },
+      });
+
+      const result = await service.resolveBatch(
+        batch.map((item) => item.proposal),
+        {
+          concurrency: 1,
+          deadlineAtMs: fixedNow + 2600,
+        },
+      );
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toMatch(/itunes/i);
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 2,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 1,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-2: preserves allowExplicit=false invariant inside completeTrack by skipping iTunes for explicit tracks', async () => {
+      const explicitTrack: ResolvedCatalogTrack = {
+        deezerTrackId: 'humble-exp',
+        isrc: 'USUM71703085',
+        title: 'HUMBLE.',
+        artist: 'Kendrick Lamar',
+        album: 'DAMN.',
+        durationSec: 177,
+        popularityRank: 950000,
+        explicit: true,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+        externalUrl: 'https://www.deezer.com/track/humble-exp',
+      };
+
+      const { service, findFallback } = createService({
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: explicitTrack.artist,
+              title: explicitTrack.title,
+              explicit: false,
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          ),
+      });
+
+      const completeTrack = (
+        service as unknown as {
+          completeTrack: (
+            track: ResolvedCatalogTrack,
+            options: CatalogResolveOptions,
+          ) => Promise<boolean>;
+        }
+      ).completeTrack.bind(service);
+
+      const enriched = await completeTrack(explicitTrack, { allowExplicit: false });
+
+      expect(enriched).toBe(false);
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(explicitTrack.previewUrl).toBeNull();
+      expect(explicitTrack.previewSource).toBe('none');
+    });
+
+    it('CA-2: interrupts second iTunes fallback in flight when enrichment deadline expires, keeping Deezer tracks and prior iTunes enrichments', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_000_000;
+      vi.setSystemTime(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const batch = createNumberedBatch(2).map((item) => ({
+        proposal: item.proposal,
+        track: { ...item.track, previewUrl: null },
+      }));
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      const externalController = new AbortController();
+      let secondSignal: AbortSignal | undefined;
+      let calls = 0;
+
+      const { service, findFallback } = createService({
+        catalogConcurrency: 1,
+        searchTracks: (query) =>
+          Promise.resolve([trackByKey.get(`${query.artist}::${query.title}`)!]),
+        findFallback: (query, opts) => {
+          calls += 1;
+          if (calls === 1) {
+            return Promise.resolve(
+              createItunesFallback({
+                artist: query.artist,
+                title: query.title,
+                previewUrl: ITUNES_PREVIEW_URL,
+              }),
+            );
+          }
+          secondSignal = opts?.signal;
+          return new Promise<ItunesFallbackResult | null>((_resolve, reject) => {
+            opts?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true },
+            );
+          });
+        },
+      });
+
+      const pending = service.resolveBatch(
+        batch.map((item) => item.proposal),
+        {
+          concurrency: 1,
+          deadlineAtMs: fixedNow + 2000,
+          signal: externalController.signal,
+        },
+      );
+
+      await waitForCondition(() => calls === 2);
+      expect(findFallback).toHaveBeenCalledTimes(2);
+      expect(secondSignal).toBeDefined();
+      expect(secondSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(secondSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await pending;
+
+      expect(secondSignal?.aborted).toBe(true);
+      expect(externalController.signal.aborted).toBe(false);
+      expect(warnSpy).toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(2);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: batch[0]!.track.deezerTrackId,
+        previewUrl: ITUNES_PREVIEW_URL,
+        previewSource: 'itunes',
+      });
+      expect(result.tracks[1]).toMatchObject({
+        deezerTrackId: batch[1]!.track.deezerTrackId,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: batch[1]!.track.coverUrl,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 2,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-1: cuts off an unresponsive iTunes fallback at enrichmentDeadlineAtMs without error or iTunes attribution', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_000_000;
+      vi.setSystemTime(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const previewlessTrack = createDeezerTrack({
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const externalController = new AbortController();
+      let receivedSignal: AbortSignal | undefined;
+
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([previewlessTrack]),
+        findFallback: (_query, opts) => {
+          receivedSignal = opts?.signal;
+          // Simula un cliente que ignora AbortSignal para verificar la carrera local.
+          return new Promise<ItunesFallbackResult | null>(() => undefined);
+        },
+      });
+
+      const pending = service.resolveBatch([{ artist: 'Daft Punk', title: 'Instant Crush' }], {
+        deadlineAtMs: fixedNow + 1500,
+        signal: externalController.signal,
+      });
+
+      await waitForCondition(() => findFallback.mock.calls.length === 1);
+      expect(receivedSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      const result = await pending;
+
+      expect(receivedSignal?.aborted).toBe(true);
+      expect(externalController.signal.aborted).toBe(false);
+      expect(warnSpy).toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: previewlessTrack.deezerTrackId,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-2: propagates AbortError when external options.signal aborts during Phase 2 even with an active deadlineAtMs', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_000_000;
+      vi.setSystemTime(fixedNow);
+
+      const batch = createNumberedBatch(2).map((item) => ({
+        proposal: item.proposal,
+        track: { ...item.track, previewUrl: null },
+      }));
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      const externalController = new AbortController();
+      let receivedSignal: AbortSignal | undefined;
+
+      const { service, findFallback } = createService({
+        catalogConcurrency: 1,
+        searchTracks: (query) =>
+          Promise.resolve([trackByKey.get(`${query.artist}::${query.title}`)!]),
+        findFallback: (_query, opts) => {
+          receivedSignal = opts?.signal;
+          return new Promise<ItunesFallbackResult | null>((_resolve, reject) => {
+            opts?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true },
+            );
+          });
+        },
+      });
+
+      const pending = service.resolveBatch(
+        batch.map((item) => item.proposal),
+        {
+          concurrency: 1,
+          deadlineAtMs: fixedNow + 2500,
+          signal: externalController.signal,
+        },
+      );
+
+      await waitForCondition(() => findFallback.mock.calls.length === 1);
+      externalController.abort();
+
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(receivedSignal?.aborted).toBe(true);
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it('CA-2: caps deezerOptions.timeoutMs to remaining budget when deadlineAtMs is shorter than configured timeout without mutating input options', async () => {

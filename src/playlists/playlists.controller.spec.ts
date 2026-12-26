@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { EventEmitter } from 'node:events';
 import { HttpStatus, RequestMethod } from '@nestjs/common';
 import {
   HTTP_CODE_METADATA,
@@ -8,6 +9,7 @@ import {
 } from '@nestjs/common/constants';
 import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
 import { Test } from '@nestjs/testing';
+import type { Response } from 'express';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { DomainException, ERROR_CODES, ErrorEnvelopeDto } from '@/common';
@@ -19,6 +21,7 @@ import { PlaylistsService } from './playlists.service';
 const SWAGGER_API_TAGS = 'swagger/apiUseTags';
 const SWAGGER_API_OPERATION = 'swagger/apiOperation';
 const SWAGGER_API_RESPONSE = 'swagger/apiResponse';
+const SWAGGER_API_PARAMETERS = 'swagger/apiParameters';
 
 function createPlaylistResponse(): GeneratePlaylistResponseDto {
   return {
@@ -27,6 +30,14 @@ function createPlaylistResponse(): GeneratePlaylistResponseDto {
     coverCollageUrls: ['https://e-cdns-images.dzcdn.net/images/cover/10/250x250.jpg'],
     totalDurationSec: 240,
     trackCount: 1,
+    fulfillment: {
+      status: 'complete',
+      reason: null,
+      missingTracks: 0,
+      missingDurationSec: 0,
+      durationDeltaSec: null,
+      durationWithinTolerance: null,
+    },
     constraintsApplied: {
       allowExplicit: false,
       popularityBalance: 'discovery',
@@ -39,6 +50,7 @@ function createPlaylistResponse(): GeneratePlaylistResponseDto {
     metrics: {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: 1,
       fallbackUsedCount: 0,
       latencyMs: 980,
@@ -154,7 +166,7 @@ describe('PlaylistsController', () => {
     await expect(controller.generate(dto)).rejects.toBe(error);
   });
 
-  it('CA-4: declares Swagger tag playlists, operation metadata, and 200/400/422/429/503/504 responses', () => {
+  it('CA-4: declares Swagger tag playlists, operation metadata, and 200/400/422/429/500/503/504 responses', () => {
     const generateHandler = PlaylistsController.prototype.generate;
     const tags = Reflect.getMetadata(SWAGGER_API_TAGS, PlaylistsController) as string[] | undefined;
     const operation = Reflect.getMetadata(SWAGGER_API_OPERATION, generateHandler) as
@@ -166,11 +178,68 @@ describe('PlaylistsController', () => {
     expect(operation).toBeDefined();
     expect(responses?.['200']?.type).toBe(GeneratePlaylistResponseDto);
 
-    for (const status of ['400', '422', '429', '503', '504'] as const) {
+    for (const status of ['400', '422', '429', '500', '503', '504'] as const) {
       expect(responses?.[status]?.type, `response ${status} should use ErrorEnvelopeDto`).toBe(
         ErrorEnvelopeDto,
       );
     }
+  });
+
+  it('CA-5: declares X-Request-Id header, 429 RATE_LIMITED/LLM_QUOTA_EXCEEDED with Retry-After, 500 INTERNAL_ERROR, and response examples in Swagger metadata', () => {
+    const generateHandler = PlaylistsController.prototype.generate;
+    const parameters = Reflect.getMetadata(SWAGGER_API_PARAMETERS, generateHandler) as
+      Array<{ in?: string; name?: string; required?: boolean }> | undefined;
+    const headers = parameters?.filter((param) => param.in === 'header');
+    const responses = Reflect.getMetadata(SWAGGER_API_RESPONSE, generateHandler) as
+      | Record<
+          string,
+          {
+            type?: unknown;
+            description?: string;
+            headers?: Record<string, unknown>;
+            examples?: Record<string, { value?: unknown }>;
+          }
+        >
+      | undefined;
+
+    expect(headers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          in: 'header',
+          name: 'X-Request-Id',
+          required: false,
+        }),
+      ]),
+    );
+
+    for (const status of ['200', '400', '422', '429', '500', '503', '504'] as const) {
+      expect(
+        responses?.[status]?.headers?.['X-Request-Id'],
+        `response ${status} should document X-Request-Id header`,
+      ).toBeDefined();
+      expect(
+        Object.keys(responses?.[status]?.examples ?? {}).length,
+        `response ${status} should document at least one example`,
+      ).toBeGreaterThan(0);
+    }
+
+    const tooManyRequests = responses?.['429'];
+    expect(tooManyRequests?.description).toContain('RATE_LIMITED');
+    expect(tooManyRequests?.description).toContain('LLM_QUOTA_EXCEEDED');
+    expect(tooManyRequests?.headers?.['Retry-After']).toBeDefined();
+    expect(tooManyRequests?.examples?.rateLimited?.value).toMatchObject({
+      error: { code: 'RATE_LIMITED' },
+    });
+    expect(tooManyRequests?.examples?.llmQuotaExceeded?.value).toMatchObject({
+      error: { code: 'LLM_QUOTA_EXCEEDED' },
+    });
+
+    const internalError = responses?.['500'];
+    expect(internalError?.type).toBe(ErrorEnvelopeDto);
+    expect(internalError?.description).toContain('INTERNAL_ERROR');
+    expect(internalError?.examples?.internalError?.value).toMatchObject({
+      error: { code: 'INTERNAL_ERROR' },
+    });
   });
 
   it('CA-1: includes REQUEST_TIMEOUT in ERROR_CODES and documents 504 timeout response', () => {
@@ -181,5 +250,142 @@ describe('PlaylistsController', () => {
     expect(ERROR_CODES).toContain('REQUEST_TIMEOUT');
     expect(responses?.['504']?.type).toBe(ErrorEnvelopeDto);
     expect(responses?.['504']?.description).toBe('Request or upstream timed out');
+  });
+
+  describe('client disconnect handling (CA-5)', () => {
+    interface MockResponse extends EventEmitter {
+      destroyed: boolean;
+      writableEnded: boolean;
+    }
+
+    function createMockResponse(
+      overrides: Partial<{ destroyed: boolean; writableEnded: boolean }> = {},
+    ): MockResponse {
+      const res = new EventEmitter() as MockResponse;
+      res.destroyed = overrides.destroyed ?? false;
+      res.writableEnded = overrides.writableEnded ?? false;
+      return res;
+    }
+
+    function createDeferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it('CA-5: aborts signal passed to service and removes close listener when response closes prematurely (!writableEnded)', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'songs for a rainy evening' };
+      const response = createPlaylistResponse();
+      const res = createMockResponse({ destroyed: false, writableEnded: false });
+      const deferred = createDeferred<GeneratePlaylistResponseDto>();
+      let capturedSignal: AbortSignal | undefined;
+
+      generateMock.mockImplementation((_dto, options) => {
+        capturedSignal = options?.signal;
+        options?.signal?.addEventListener(
+          'abort',
+          () => deferred.reject(new DOMException('Client disconnected', 'AbortError')),
+          { once: true },
+        );
+        return deferred.promise;
+      });
+
+      const pending = controller
+        .generate(dto, res as unknown as Response)
+        .catch((err: unknown) => err);
+      await Promise.resolve();
+      res.emit('close');
+      // Unblock the deferred if T3 is not yet implemented so the test fails fast.
+      deferred.resolve(response);
+      const outcome = await pending;
+
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(outcome).toMatchObject({ name: 'AbortError' });
+      expect(res.listenerCount('close')).toBe(0);
+    });
+
+    it('CA-5: does not abort signal and removes close listener on normal close (writableEnded: true)', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'sunny afternoon acoustic' };
+      const response = createPlaylistResponse();
+      const res = createMockResponse({ destroyed: false, writableEnded: false });
+      let capturedSignal: AbortSignal | undefined;
+
+      generateMock.mockImplementation((_dto, options) => {
+        capturedSignal = options?.signal;
+        res.writableEnded = true;
+        res.emit('close');
+        return Promise.resolve(response);
+      });
+
+      const result = await controller.generate(dto, res as unknown as Response);
+
+      expect(result).toBe(response);
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(false);
+      expect(res.listenerCount('close')).toBe(0);
+    });
+
+    it('CA-5: passes an already-aborted signal without attaching a close listener when response is already destroyed', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'already closed connection' };
+      const res = createMockResponse({ destroyed: true, writableEnded: false });
+      const onSpy = vi.spyOn(res, 'on');
+      let capturedSignal: AbortSignal | undefined;
+
+      generateMock.mockImplementation((_dto, options) => {
+        capturedSignal = options?.signal;
+        return Promise.reject(new DOMException('Client disconnected', 'AbortError'));
+      });
+
+      const outcome = await controller
+        .generate(dto, res as unknown as Response)
+        .catch((err: unknown) => err);
+
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(onSpy).not.toHaveBeenCalled();
+      expect(res.listenerCount('close')).toBe(0);
+      expect(outcome).toMatchObject({ name: 'AbortError' });
+    });
+
+    it('CA-5: rejects with AbortError and removes close listener if client disconnects right as service resolves', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'race on response resolution' };
+      const response = createPlaylistResponse();
+      const res = createMockResponse({ destroyed: false, writableEnded: false });
+      let capturedSignal: AbortSignal | undefined;
+
+      generateMock.mockImplementation((_dto, options) => {
+        capturedSignal = options?.signal;
+        res.emit('close');
+        return Promise.resolve(response);
+      });
+
+      const outcome = await controller
+        .generate(dto, res as unknown as Response)
+        .catch((err: unknown) => err);
+
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(outcome).toMatchObject({ name: 'AbortError' });
+      expect(res.listenerCount('close')).toBe(0);
+    });
+
+    it('CA-5: removes close listener when service rejects with a DomainException', async () => {
+      const dto: GeneratePlaylistRequestDto = { prompt: 'failing generation' };
+      const res = createMockResponse({ destroyed: false, writableEnded: false });
+      const error = new DomainException(
+        'INSUFFICIENT_TRACKS',
+        'No valid tracks found',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+      generateMock.mockRejectedValue(error);
+
+      await expect(controller.generate(dto, res as unknown as Response)).rejects.toBe(error);
+      expect(res.listenerCount('close')).toBe(0);
+    });
   });
 });

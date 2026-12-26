@@ -100,11 +100,20 @@ function buildFinalPlaylist(state: PlaylistGraphStateType): AssembledPlaylist {
     coverCollageUrls,
     totalDurationSec,
     trackCount: state.validatedTracks.length,
+    fulfillment: {
+      status: 'complete',
+      reason: null,
+      missingTracks: 0,
+      missingDurationSec: 0,
+      durationDeltaSec: null,
+      durationWithinTolerance: null,
+    },
     constraintsApplied: state.constraints!,
     attribution: state.attribution,
     metrics: {
       llmCalls: state.metrics.llmCalls,
       retryCount: state.retryCount,
+      retryOutcome: state.retryOutcome,
       resolvedCount: state.resolvedTracks.length,
       fallbackUsedCount: state.metrics.fallbackUsedCount,
       latencyMs: 145,
@@ -379,6 +388,7 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
           pendingProposals: fill.proposedTracks,
           proposedTracks: fill.proposedTracks,
           retryCount: state.retryCount + 1,
+          retryOutcome: 'succeeded',
           metrics: { llmCallsDelta: 1 },
         };
       })
@@ -515,6 +525,14 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
       coverCollageUrls: [daftPunkItunes.coverUrl!, tameImpalaDeezer.coverUrl!],
       totalDurationSec: daftPunkItunes.durationSec + tameImpalaDeezer.durationSec,
       trackCount: 2,
+      fulfillment: {
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      },
       constraintsApplied: {
         targetTrackCount: 2,
         allowExplicit: false,
@@ -529,6 +547,7 @@ describe('StateGraph(PlaylistGraphState) offline integration', () => {
       metrics: {
         llmCalls: 2,
         retryCount: 1,
+        retryOutcome: 'succeeded',
         resolvedCount: 3,
         fallbackUsedCount: 1,
         latencyMs: 145,

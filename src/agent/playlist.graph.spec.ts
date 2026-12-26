@@ -164,6 +164,7 @@ describe('playlist.graph', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -425,6 +426,7 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(0);
+      expect(finalState.retryOutcome).toBe('not_needed');
       expect(finalState.finalPlaylist).toEqual({
         title: planOutput.title,
         moodSummary: planOutput.moodSummary,
@@ -433,6 +435,14 @@ describe('playlist.graph', () => {
         ],
         totalDurationSec: 679,
         trackCount: 2,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: planOutput.constraints,
         attribution: {
           providers: ['deezer', 'itunes'],
@@ -442,6 +452,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 1,
           retryCount: 0,
+          retryOutcome: 'not_needed',
           resolvedCount: 4,
           fallbackUsedCount: 1,
           latencyMs: 245,
@@ -574,6 +585,7 @@ describe('playlist.graph', () => {
       expect(finalState.gapReport?.reason).toBeUndefined();
       expect(finalState.pendingProposals).toEqual([]);
       expect(finalState.retryCount).toBe(0);
+      expect(finalState.retryOutcome).toBe('not_needed');
       expect(finalState.finalPlaylist).toEqual({
         title: 'Deep Discovery Drive',
         moodSummary: 'Underrated indie gems totalling around 15 minutes.',
@@ -582,6 +594,14 @@ describe('playlist.graph', () => {
         ],
         totalDurationSec: 900,
         trackCount: 3,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: 0,
+          durationWithinTolerance: true,
+        },
         constraintsApplied: {
           targetDurationSec: 900,
           allowExplicit: true,
@@ -595,6 +615,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 1,
           retryCount: 0,
+          retryOutcome: 'not_needed',
           resolvedCount: 6,
           fallbackUsedCount: 0,
           latencyMs: 0,
@@ -825,6 +846,32 @@ describe('playlist.graph', () => {
           retryCount: 1,
         }),
       ).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
+      expect(
+        routeAfterValidateAndFit({
+          gapReport: {
+            satisfied: false,
+            missingTracks: 1,
+            missingDurationSec: 0,
+            reason: 'insufficient_tracks',
+          },
+          retryCount: 0,
+          retryOutcome: 'not_needed',
+        }),
+      ).toBe(FILL_GAPS_NODE_NAME);
+      for (const retryOutcome of ['skipped_budget', 'failed', 'succeeded'] as const) {
+        expect(
+          routeAfterValidateAndFit({
+            gapReport: {
+              satisfied: false,
+              missingTracks: 1,
+              missingDurationSec: 0,
+              reason: 'insufficient_tracks',
+            },
+            retryCount: 0,
+            retryOutcome,
+          }),
+        ).toBe(ASSEMBLE_RESPONSE_NODE_NAME);
+      }
     });
 
     it('CA-2, CA-3: recovers in 1 retry in count mode, discards duplicates, and accumulates attribution and metrics', async () => {
@@ -1012,6 +1059,7 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.attribution).toEqual({
         providers: ['deezer', 'itunes'],
         deezer: DEEZER_ATTRIBUTION,
@@ -1025,6 +1073,14 @@ describe('playlist.graph', () => {
         ],
         totalDurationSec: 1021,
         trackCount: 3,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: {
           targetTrackCount: 3,
           allowExplicit: false,
@@ -1040,6 +1096,7 @@ describe('playlist.graph', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 5,
           fallbackUsedCount: 1,
           latencyMs: 0,
@@ -1110,13 +1167,23 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.finalPlaylist).toMatchObject({
         title: 'Ten Minute Focus',
         trackCount: 2,
         totalDurationSec: 605,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: 5,
+          durationWithinTolerance: true,
+        },
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 2,
           fallbackUsedCount: 0,
           latencyMs: 0,
@@ -1184,13 +1251,23 @@ describe('playlist.graph', () => {
         missingDurationSec: 0,
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.finalPlaylist).toMatchObject({
         title: 'Five Minute Sprint',
         trackCount: 1,
         totalDurationSec: 295,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: -5,
+          durationWithinTolerance: true,
+        },
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 2,
           fallbackUsedCount: 0,
           latencyMs: 0,
@@ -1252,13 +1329,23 @@ describe('playlist.graph', () => {
         reason: 'insufficient_tracks',
       });
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
       expect(finalState.finalPlaylist).toMatchObject({
         title: 'Incomplete Trio',
         trackCount: 2,
         totalDurationSec: 674,
+        fulfillment: {
+          status: 'partial',
+          reason: 'insufficient_tracks',
+          missingTracks: 1,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 2,
           fallbackUsedCount: 0,
           latencyMs: 0,
@@ -1320,7 +1407,19 @@ describe('playlist.graph', () => {
       expect(finalState.validatedTracks).toEqual([firstTrack, secondTrack]);
       expect(finalState.pendingProposals).toEqual([]);
       expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('failed');
       expect(finalState.finalPlaylist?.trackCount).toBe(2);
+      expect(finalState.finalPlaylist?.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'insufficient_tracks',
+        missingTracks: 1,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      });
+      expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('failed');
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
       expect(finalState.metrics.llmCalls).toBe(2);
     });
 
@@ -1598,6 +1697,108 @@ describe('playlist.graph', () => {
       expect(domainError.getStatus()).toBe(HttpStatus.GATEWAY_TIMEOUT);
       expect(domainError.message).toBe('Playlist generation timed out');
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('CA-2: does not reintroduce an excluded artist credited in title during fill_gaps retry', async () => {
+      const validOneProposal = createProposal({
+        artist: 'Clara',
+        title: 'Brisa de Tarde',
+        reason: 'Warm acoustic groove.',
+      });
+      const brunoPass1Proposal = createProposal({
+        artist: 'Alba',
+        title: 'Luz (feat. Bruno)',
+        reason: 'Excluded guest in title on pass 1.',
+      });
+      const brunoPass2Proposal = createProposal({
+        artist: 'Elena',
+        title: 'Noche (ft. Bruno)',
+        reason: 'Excluded guest in title on fill_gaps retry.',
+      });
+      const validTwoProposal = createProposal({
+        artist: 'Nora',
+        title: 'Costa Calma',
+        reason: 'Clean replacement track.',
+      });
+
+      const validOneTrack = createTrack({
+        isrc: 'NOBRUNO00001',
+        deezerTrackId: '301',
+        artist: 'Clara',
+        title: 'Brisa de Tarde',
+        reason: validOneProposal.reason,
+      });
+      const brunoPass1Track = createTrack({
+        isrc: 'NOBRUNO00002',
+        deezerTrackId: '302',
+        artist: 'Alba',
+        title: 'Luz (feat. Bruno)',
+        reason: brunoPass1Proposal.reason,
+      });
+      const brunoPass2Track = createTrack({
+        isrc: 'NOBRUNO00003',
+        deezerTrackId: '303',
+        artist: 'Elena',
+        title: 'Noche (ft. Bruno)',
+        reason: brunoPass2Proposal.reason,
+      });
+      const validTwoTrack = createTrack({
+        isrc: 'NOBRUNO00004',
+        deezerTrackId: '304',
+        artist: 'Nora',
+        title: 'Costa Calma',
+        reason: validTwoProposal.reason,
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({
+            proposedTracks: [brunoPass2Proposal, validTwoProposal],
+          });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Sin Bruno',
+          moodSummary: 'Two calm tracks with Bruno excluded.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['calm'],
+            excludedArtists: ['Bruno'],
+          },
+          proposedTracks: [validOneProposal, brunoPass1Proposal],
+        });
+      });
+
+      const catalog = createFakeCatalog((proposals) => {
+        if (proposals.some((proposal) => proposal.artist === 'Elena')) {
+          return Promise.resolve(
+            createResolutionResult({ tracks: [brunoPass2Track, validTwoTrack] }),
+          );
+        }
+        return Promise.resolve(
+          createResolutionResult({ tracks: [validOneTrack, brunoPass1Track] }),
+        );
+      });
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+      const finalState = await runner.run('2 calm songs without Bruno');
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
+      expect(finalState.validatedTracks).toEqual([validOneTrack, validTwoTrack]);
+      expect(finalState.finalPlaylist?.tracks).toEqual([validOneTrack, validTwoTrack]);
+      expect(finalState.rejectedTracks).toEqual([brunoPass1Track, brunoPass2Track]);
+      expect(finalState.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+      expect(finalState.retryCount).toBe(1);
+      expect(finalState.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
     });
   });
 
@@ -2232,6 +2433,511 @@ describe('playlist.graph', () => {
 
       expect(caught).toBe(unexpectedError);
       expect(selectTracksSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CA-3 & CA-4: bounded retry budget in pass 2', () => {
+    it('CA-3, CA-4: aborts slow Gemini in fill_gaps at retryDeadlineAtMs, preserves pass 1 selection, and keeps llmCalls === 2', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(FIXED_NOW_MS);
+
+      const firstProposal = createProposal({ artist: 'Artist One', title: 'Track One' });
+      const firstTrack = createTrack({
+        isrc: 'RETRYLLM0001',
+        deezerTrackId: '81',
+        artist: 'Artist One',
+        title: 'Track One',
+      });
+
+      const controller = new AbortController();
+      let capturedFillGapsRequest: LlmStructuredRequest<unknown> | undefined;
+      let markRetryStarted: (() => void) | undefined;
+      const retryStarted = new Promise<void>((resolve) => {
+        markRetryStarted = resolve;
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          capturedFillGapsRequest = request;
+          markRetryStarted?.();
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => reject(createAbortError());
+            if (request.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            request.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Slow FillGaps Retry',
+          moodSummary: 'Preserves pass 1 tracks when fill_gaps exceeds retry budget.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [firstTrack] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+        fillGaps: { timeoutMs: 8_000 },
+      });
+
+      const pending = runner.run('2 indie tracks', {
+        signal: controller.signal,
+        deadlineAtMs: FIXED_NOW_MS + 2_100,
+      });
+
+      await retryStarted;
+      expect(capturedFillGapsRequest?.timeoutMs).toBe(1_100);
+      expect(capturedFillGapsRequest?.signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_099);
+      expect(capturedFillGapsRequest?.signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(capturedFillGapsRequest?.signal?.aborted).toBe(true);
+
+      const finalState = await pending;
+      expect(controller.signal.aborted).toBe(false);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+      expect(finalState.validatedTracks).toEqual([firstTrack]);
+      expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('failed');
+      expect(finalState.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.tracks).toEqual([firstTrack]);
+      expect(finalState.finalPlaylist?.trackCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('failed');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-4: skips fill_gaps when remaining budget is below minimum, stops loop cleanly, and keeps retryCount 0 and llmCalls 1', async () => {
+      const firstProposal = createProposal({ artist: 'Artist One', title: 'Track One' });
+      const firstTrack = createTrack({
+        isrc: 'SKIPBUDGET01',
+        deezerTrackId: '88',
+        artist: 'Artist One',
+        title: 'Track One',
+      });
+
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Budget Skipped Set',
+          moodSummary: 'Preserves pass 1 tracks when budget prevents retry.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [firstTrack] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+
+      const finalState = await runner.run('2 indie tracks', {
+        deadlineAtMs: FIXED_NOW_MS + 1_999,
+      });
+
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+      expect(finalState.validatedTracks).toEqual([firstTrack]);
+      expect(finalState.retryCount).toBe(0);
+      expect(finalState.retryOutcome).toBe('skipped_budget');
+      expect(finalState.metrics.llmCalls).toBe(1);
+      expect(finalState.finalPlaylist?.trackCount).toBe(1);
+      expect(finalState.finalPlaylist?.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'insufficient_tracks',
+        missingTracks: 1,
+        missingDurationSec: 0,
+        durationDeltaSec: null,
+        durationWithinTolerance: null,
+      });
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.retryCount).toBe(0);
+      expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('skipped_budget');
+    });
+
+    it('CA-2: reports complete and duration_outside_tolerance in combined mode without unnecessary retries', async () => {
+      const makeRunner = (
+        targetTrackCount: number,
+        targetDurationSec: number,
+        durations: number[],
+      ) => {
+        const tracks = durations.map((durationSec, idx) =>
+          createTrack({
+            isrc: `COMB0000000${idx + 1}`,
+            deezerTrackId: String(700 + idx),
+            artist: `Artist ${idx + 1}`,
+            title: `Track ${idx + 1}`,
+            durationSec,
+          }),
+        );
+        const llm = createFakeLlm(() =>
+          Promise.resolve<PlanAndProposeOutput>({
+            title: 'Combined Mode Set',
+            moodSummary: 'Tests combined targetTrackCount and targetDurationSec.',
+            constraints: {
+              targetTrackCount,
+              targetDurationSec,
+              allowExplicit: true,
+              popularityBalance: 'balanced',
+              moodTags: ['indie'],
+            },
+            proposedTracks: tracks.map((track) => ({
+              artist: track.artist,
+              title: track.title,
+              reason: 'Fits combined mode.',
+            })),
+          }),
+        );
+        const catalog = createFakeCatalog(() =>
+          Promise.resolve(createResolutionResult({ tracks })),
+        );
+        return {
+          llm,
+          catalog,
+          runner: new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+            now: () => FIXED_NOW_MS,
+          }),
+        };
+      };
+
+      // In tolerance (600s target, 610s actual)
+      const okCase = makeRunner(2, 600, [300, 310]);
+      const okState = await okCase.runner.run('2 indie tracks around 10 min');
+      expect(okCase.llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(okState.gapReport?.satisfied).toBe(true);
+      expect(okState.retryCount).toBe(0);
+      expect(okState.finalPlaylist?.fulfillment).toEqual({
+        status: 'complete',
+        reason: null,
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 10,
+        durationWithinTolerance: true,
+      });
+
+      // Exact count met, below -5% tolerance (600s target, 400s actual) -> NO retry
+      const shortCase = makeRunner(2, 600, [200, 200]);
+      const shortState = await shortCase.runner.run('2 indie tracks around 10 min');
+      expect(shortCase.llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(shortState.gapReport?.satisfied).toBe(true);
+      expect(shortState.retryCount).toBe(0);
+      expect(shortState.retryOutcome).toBe('not_needed');
+      expect(shortState.finalPlaylist?.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'duration_outside_tolerance',
+        missingTracks: 0,
+        missingDurationSec: 200,
+        durationDeltaSec: -200,
+        durationWithinTolerance: false,
+      });
+
+      // Exact count met, above +5% tolerance (600s target, 720s actual) -> NO retry
+      const longCase = makeRunner(2, 600, [360, 360]);
+      const longState = await longCase.runner.run('2 indie tracks around 10 min');
+      expect(longCase.llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(longState.gapReport?.satisfied).toBe(true);
+      expect(longState.retryCount).toBe(0);
+      expect(longState.retryOutcome).toBe('not_needed');
+      expect(longState.finalPlaylist?.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'duration_outside_tolerance',
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 120,
+        durationWithinTolerance: false,
+      });
+
+      // Missing tracks in combined mode (3 requested, 2 resolved after retry) -> retries once, stays partial
+      const missingTracks = [
+        createTrack({
+          isrc: 'COMBMISS0001',
+          deezerTrackId: '710',
+          artist: 'Artist 1',
+          title: 'Track 1',
+          durationSec: 200,
+        }),
+        createTrack({
+          isrc: 'COMBMISS0002',
+          deezerTrackId: '711',
+          artist: 'Artist 2',
+          title: 'Track 2',
+          durationSec: 200,
+        }),
+      ];
+      const missingRetryProposal = createProposal({
+        artist: 'Missing Artist',
+        title: 'Unresolved Track',
+      });
+      const missingLlm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [missingRetryProposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Combined Missing Tracks',
+          moodSummary: 'Short on track count and duration in combined mode.',
+          constraints: {
+            targetTrackCount: 3,
+            targetDurationSec: 600,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: missingTracks.map((track) => ({
+            artist: track.artist,
+            title: track.title,
+            reason: 'Fits combined mode.',
+          })),
+        });
+      });
+      const missingCatalog = createFakeCatalog((proposals) => {
+        if (proposals.some((proposal) => proposal.artist === 'Missing Artist')) {
+          return Promise.resolve(
+            createResolutionResult({
+              tracks: [],
+              unresolved: [{ proposal: missingRetryProposal, reason: 'not_found' }],
+            }),
+          );
+        }
+        return Promise.resolve(createResolutionResult({ tracks: missingTracks }));
+      });
+      const missingRunner = new PlaylistGraphRunner(missingLlm.provider, missingCatalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+      const missingState = await missingRunner.run('3 indie tracks around 10 min');
+      expect(missingLlm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(missingState.retryCount).toBe(1);
+      expect(missingState.retryOutcome).toBe('succeeded');
+      expect(missingState.finalPlaylist?.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'insufficient_tracks',
+        missingTracks: 1,
+        missingDurationSec: 200,
+        durationDeltaSec: -200,
+        durationWithinTolerance: false,
+      });
+    });
+
+    it('CA-1: exposes partial fulfillment for insufficient_duration and duration_exceeds_target after retry', async () => {
+      // insufficient_duration after retry
+      const shortTrack = createTrack({
+        isrc: 'PARTDUR0001',
+        deezerTrackId: '720',
+        artist: 'Short Artist',
+        title: 'Short Track',
+        durationSec: 240,
+      });
+      const shortMissingProposal = createProposal({
+        artist: 'Unfound Artist',
+        title: 'Unfound Song',
+      });
+      const shortLlm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [shortMissingProposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Too Short Set',
+          moodSummary: 'Remains shorter than requested duration after retry.',
+          constraints: {
+            targetDurationSec: 600,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [
+            { artist: shortTrack.artist, title: shortTrack.title, reason: 'Matches mood.' },
+          ],
+        });
+      });
+      const shortCatalog = createFakeCatalog((proposals) => {
+        if (proposals.some((p) => p.artist === 'Unfound Artist')) {
+          return Promise.resolve(
+            createResolutionResult({
+              tracks: [],
+              unresolved: [{ proposal: shortMissingProposal, reason: 'not_found' }],
+            }),
+          );
+        }
+        return Promise.resolve(createResolutionResult({ tracks: [shortTrack] }));
+      });
+      const shortState = await new PlaylistGraphRunner(shortLlm.provider, shortCatalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      }).run('10 min indie playlist');
+      expect(shortState.retryCount).toBe(1);
+      expect(shortState.finalPlaylist?.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'insufficient_duration',
+        missingTracks: 0,
+        missingDurationSec: 360,
+        durationDeltaSec: -360,
+        durationWithinTolerance: false,
+      });
+
+      // duration_exceeds_target after retry
+      const longTrack = createTrack({
+        isrc: 'PARTEXC0001',
+        deezerTrackId: '721',
+        artist: 'Long Artist',
+        title: 'Long Track',
+        durationSec: 400,
+      });
+      const longMissingProposal = createProposal({
+        artist: 'Short Ghost',
+        title: 'Missing Short Track',
+      });
+      const longLlm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [longMissingProposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Too Long Set',
+          moodSummary: 'Remains longer than requested duration after retry.',
+          constraints: {
+            targetDurationSec: 300,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [
+            { artist: longTrack.artist, title: longTrack.title, reason: 'Matches mood.' },
+          ],
+        });
+      });
+      const longCatalog = createFakeCatalog((proposals) => {
+        if (proposals.some((p) => p.artist === 'Short Ghost')) {
+          return Promise.resolve(
+            createResolutionResult({
+              tracks: [],
+              unresolved: [{ proposal: longMissingProposal, reason: 'not_found' }],
+            }),
+          );
+        }
+        return Promise.resolve(createResolutionResult({ tracks: [longTrack] }));
+      });
+      const longState = await new PlaylistGraphRunner(longLlm.provider, longCatalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      }).run('5 min indie playlist');
+      expect(longState.retryCount).toBe(1);
+      expect(longState.finalPlaylist?.fulfillment).toEqual({
+        status: 'partial',
+        reason: 'duration_exceeds_target',
+        missingTracks: 0,
+        missingDurationSec: 0,
+        durationDeltaSec: 100,
+        durationWithinTolerance: false,
+      });
+    });
+
+    it('CA-3, CA-4: aborts slow catalog in resolve_catalog pass 2 at retryDeadlineAtMs, preserves pass 1 selection, and forwards options.now', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(FIXED_NOW_MS);
+
+      const firstProposal = createProposal({ artist: 'Artist One', title: 'Track One' });
+      const retryProposal = createProposal({ artist: 'Artist Two', title: 'Track Two' });
+      const firstTrack = createTrack({
+        isrc: 'RETRYCAT0001',
+        deezerTrackId: '91',
+        artist: 'Artist One',
+        title: 'Track One',
+      });
+
+      const controller = new AbortController();
+      let pass1Options: CatalogResolveOptions | undefined;
+      let pass2Options: CatalogResolveOptions | undefined;
+      let markPass2Started: (() => void) | undefined;
+      const pass2Started = new Promise<void>((resolve) => {
+        markPass2Started = resolve;
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [retryProposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Slow Pass 2 Catalog',
+          moodSummary: 'Preserves pass 1 tracks when pass 2 catalog exceeds retry budget.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog((proposals, options) => {
+        if (proposals.some((proposal) => proposal.artist === 'Artist Two')) {
+          pass2Options = options;
+          markPass2Started?.();
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => reject(createAbortError());
+            if (options?.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            options?.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+        pass1Options = options;
+        return Promise.resolve(createResolutionResult({ tracks: [firstTrack] }));
+      });
+
+      // options.now va 100 ms por delante de Date.now() para verificar que compilePlaylistGraph reenvía now a resolve_catalog.
+      const graphNowMs = FIXED_NOW_MS + 100;
+      const deadlineAtMs = graphNowMs + 2_100;
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => graphNowMs,
+      });
+
+      const pending = runner.run('2 indie tracks', {
+        signal: controller.signal,
+        deadlineAtMs,
+      });
+
+      await pass2Started;
+      expect(pass1Options?.deadlineAtMs).toBe(deadlineAtMs);
+      expect(pass2Options?.deadlineAtMs).toBe(deadlineAtMs - 1_000);
+      expect(pass2Options?.signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_099);
+      expect(pass2Options?.signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pass2Options?.signal?.aborted).toBe(true);
+
+      const finalState = await pending;
+      expect(controller.signal.aborted).toBe(false);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
+      expect(finalState.validatedTracks).toEqual([firstTrack]);
+      expect(finalState.retryCount).toBe(1);
+      expect(finalState.retryOutcome).toBe('succeeded');
+      expect(finalState.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.tracks).toEqual([firstTrack]);
+      expect(finalState.finalPlaylist?.trackCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.retryOutcome).toBe('succeeded');
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 });

@@ -28,6 +28,14 @@ function createAssembledPlaylist(): AssembledPlaylist {
     coverCollageUrls: ['https://e-cdns-images.dzcdn.net/images/cover/1/250x250.jpg'],
     totalDurationSec: 195,
     trackCount: 1,
+    fulfillment: {
+      status: 'partial',
+      reason: 'insufficient_duration',
+      missingTracks: 0,
+      missingDurationSec: 1605,
+      durationDeltaSec: -1605,
+      durationWithinTolerance: false,
+    },
     constraintsApplied: {
       targetDurationSec: 1800,
       allowExplicit: false,
@@ -41,6 +49,7 @@ function createAssembledPlaylist(): AssembledPlaylist {
     metrics: {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: 1,
       fallbackUsedCount: 0,
       latencyMs: 120,
@@ -83,6 +92,7 @@ function createGraphState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: finalPlaylist.metrics.retryOutcome,
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,

@@ -11,6 +11,7 @@ import { DomainException } from '@/common/errors';
 import { mergeProposedTracks } from '../state';
 import type { ProposedTrack } from '../schemas';
 import type { PlaylistGraphStateType, PlaylistGraphUpdateType } from '../state';
+import { computeRetryDeadline, resolveFiniteDeadline, runWithRetryBudget } from './retry-budget';
 
 export const RESOLVE_CATALOG_NODE_NAME = 'resolve_catalog';
 
@@ -30,6 +31,8 @@ export interface CatalogResolver {
 export interface ResolveCatalogNodeOptions {
   /** Opciones base opcionales reenviadas a CatalogService.resolveBatch; `allowExplicit` siempre se deriva de `state.constraints`. */
   resolveOptions?: Omit<CatalogResolveOptions, 'allowExplicit'>;
+  now?: () => number;
+  retryReserveMs?: number;
 }
 
 export type ResolveCatalogNodeFn = (
@@ -77,22 +80,42 @@ export function createResolveCatalogNode(
   options?: ResolveCatalogNodeOptions,
 ): ResolveCatalogNodeFn {
   const logger = new Logger(RESOLVE_CATALOG_NODE_NAME);
+  const now = options?.now ?? Date.now;
 
   return async (state, config) => {
     const proposals = selectProposalsToResolve(state);
     if (proposals.length === 0) return { pendingProposals: [] };
 
-    const deadlineAtMs: unknown = config?.configurable?.deadlineAtMs;
+    const deadlineAtMs = resolveFiniteDeadline(config?.configurable?.deadlineAtMs);
     const batchOptions: CatalogResolveOptions = {
       ...options?.resolveOptions,
       ...(config?.signal && { signal: config.signal }),
-      ...(typeof deadlineAtMs === 'number' && Number.isFinite(deadlineAtMs) && { deadlineAtMs }),
+      ...(deadlineAtMs !== undefined && { deadlineAtMs }),
       ...(state.constraints !== null && { allowExplicit: state.constraints.allowExplicit }),
     };
 
     let result: CatalogResolutionResult;
     try {
-      result = await catalogResolver.resolveBatch(proposals, batchOptions);
+      if (state.retryCount > 0 && state.validatedTracks.length > 0 && deadlineAtMs !== undefined) {
+        const retryDeadlineAtMs = computeRetryDeadline(deadlineAtMs, options?.retryReserveMs);
+        const retry = await runWithRetryBudget(
+          (signal) =>
+            catalogResolver.resolveBatch(proposals, {
+              ...batchOptions,
+              signal,
+              deadlineAtMs: retryDeadlineAtMs,
+            }),
+          retryDeadlineAtMs - now(),
+          batchOptions.signal,
+        );
+        if (retry.timedOut) {
+          logger.warn('Catalog retry budget exhausted. Keeping first-pass tracks.');
+          return { pendingProposals: [] };
+        }
+        result = retry.value;
+      } else {
+        result = await catalogResolver.resolveBatch(proposals, batchOptions);
+      }
     } catch (error) {
       if (
         batchOptions.signal?.aborted ||

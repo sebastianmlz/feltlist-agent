@@ -513,6 +513,14 @@ describe('AgentModule & agent barrel', () => {
         coverCollageUrls: [DEEZER_COVER_URL],
         totalDurationSec: 679,
         trackCount: 2,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: planOutput.constraints,
         attribution: {
           providers: ['deezer', 'itunes'],
@@ -522,6 +530,7 @@ describe('AgentModule & agent barrel', () => {
         metrics: {
           llmCalls: 1,
           retryCount: 0,
+          retryOutcome: 'not_needed',
           resolvedCount: 3,
           fallbackUsedCount: 1,
           latencyMs: 0,
@@ -803,6 +812,14 @@ describe('AgentModule & agent barrel', () => {
           0,
         ),
         trackCount: 2,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: {
           targetTrackCount: 2,
           allowExplicit: false,
@@ -817,6 +834,7 @@ describe('AgentModule & agent barrel', () => {
         metrics: {
           llmCalls: 1,
           retryCount: 0,
+          retryOutcome: 'not_needed',
           resolvedCount: 4,
           fallbackUsedCount: 1,
           latencyMs: 0,
@@ -992,6 +1010,14 @@ describe('AgentModule & agent barrel', () => {
         coverCollageUrls: [DEEZER_COVER_URL],
         totalDurationSec: 1011,
         trackCount: 3,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: {
           targetTrackCount: 3,
           allowExplicit: false,
@@ -1006,6 +1032,7 @@ describe('AgentModule & agent barrel', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 4,
           fallbackUsedCount: 1,
           latencyMs: 0,
@@ -1176,6 +1203,14 @@ describe('AgentModule & agent barrel', () => {
         coverCollageUrls: [DEEZER_COVER_URL],
         totalDurationSec: 554,
         trackCount: 2,
+        fulfillment: {
+          status: 'complete',
+          reason: null,
+          missingTracks: 0,
+          missingDurationSec: 0,
+          durationDeltaSec: null,
+          durationWithinTolerance: null,
+        },
         constraintsApplied: {
           targetTrackCount: 2,
           allowExplicit: false,
@@ -1189,6 +1224,7 @@ describe('AgentModule & agent barrel', () => {
         metrics: {
           llmCalls: 2,
           retryCount: 1,
+          retryOutcome: 'succeeded',
           resolvedCount: 3,
           fallbackUsedCount: 0,
           latencyMs: 0,

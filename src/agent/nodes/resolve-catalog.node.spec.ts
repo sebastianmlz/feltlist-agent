@@ -82,6 +82,7 @@ function createInitialState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,
@@ -166,6 +167,7 @@ async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
 
 describe('resolve-catalog.node', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -178,6 +180,8 @@ describe('resolve-catalog.node', () => {
 
       expectTypeOf<ResolveCatalogNodeOptions>().toEqualTypeOf<{
         resolveOptions?: Omit<CatalogResolveOptions, 'allowExplicit'>;
+        now?: () => number;
+        retryReserveMs?: number;
       }>();
 
       expectTypeOf<ResolveCatalogNodeFn>().toEqualTypeOf<
@@ -1051,6 +1055,226 @@ describe('resolve-catalog.node', () => {
       }
 
       expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CA-3 & CA-4: bounded retry budget on pass 2', () => {
+    it('CA-3: forwards deadlineAtMs - retryReserveMs and a local AbortSignal on pass 2 with validatedTracks', async () => {
+      const fixedNow = 1_700_000_010_000;
+      const deadlineAtMs = fixedNow + 2_100;
+      const controller = new AbortController();
+      const resolveOptions: NonNullable<ResolveCatalogNodeOptions['resolveOptions']> = {
+        concurrency: 2,
+      };
+      const optionsSnapshot = structuredClone(resolveOptions);
+
+      const defaultFake = createFakeCatalogResolver(() =>
+        Promise.resolve(createResolutionResult({ tracks: [createTrack()] })),
+      );
+      const defaultNode = createResolveCatalogNode(defaultFake.resolver, {
+        resolveOptions,
+        now: () => fixedNow,
+      });
+
+      await defaultNode(
+        createInitialState({
+          retryCount: 1,
+          validatedTracks: [createTrack()],
+          pendingProposals: [createProposal({ artist: 'Tame Impala', title: 'Let It Happen' })],
+        }),
+        {
+          signal: controller.signal,
+          configurable: { deadlineAtMs },
+        },
+      );
+
+      const [, defaultReceived] = getFirstCall(defaultFake.resolveBatch);
+      expect(defaultReceived?.deadlineAtMs).toBe(fixedNow + 1_100);
+      expect(defaultReceived?.signal).toBeInstanceOf(AbortSignal);
+      expect(defaultReceived?.signal).not.toBe(controller.signal);
+      expect(defaultReceived?.signal?.aborted).toBe(false);
+      expect(resolveOptions).toEqual(optionsSnapshot);
+
+      const customFake = createFakeCatalogResolver(() =>
+        Promise.resolve(createResolutionResult({ tracks: [createTrack()] })),
+      );
+      const customNode = createResolveCatalogNode(customFake.resolver, {
+        now: () => fixedNow,
+        retryReserveMs: 600,
+      });
+
+      await customNode(
+        createInitialState({
+          retryCount: 1,
+          validatedTracks: [createTrack()],
+          pendingProposals: [createProposal({ artist: 'Tame Impala', title: 'Let It Happen' })],
+        }),
+        {
+          configurable: { deadlineAtMs },
+        },
+      );
+
+      const [, customReceived] = getFirstCall(customFake.resolveBatch);
+      expect(customReceived?.deadlineAtMs).toBe(fixedNow + 1_500);
+    });
+
+    it('CA-3: skips resolveBatch and preserves pass 1 tracks when pass 2 retry budget is <= 0', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const fixedNow = 1_700_000_010_000;
+
+      for (const deadlineOffset of [1_000, 500]) {
+        const fake = createFakeCatalogResolver(() =>
+          Promise.reject(new Error('resolveBatch must not be called')),
+        );
+        const node = createResolveCatalogNode(fake.resolver, {
+          now: () => fixedNow,
+        });
+
+        const update = await node(
+          createInitialState({
+            retryCount: 1,
+            validatedTracks: [createTrack()],
+            pendingProposals: [createProposal({ artist: 'Tame Impala', title: 'Let It Happen' })],
+          }),
+          {
+            configurable: { deadlineAtMs: fixedNow + deadlineOffset },
+          },
+        );
+
+        expect(fake.resolveBatch).not.toHaveBeenCalled();
+        expect(update).toEqual({ pendingProposals: [] });
+      }
+
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('CA-4: aborts local signal, logs warning, clears timers, and returns empty pendingProposals when catalog hangs in pass 2', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_010_000;
+      vi.setSystemTime(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const controller = new AbortController();
+      let capturedSignal: AbortSignal | undefined;
+
+      const fake = createFakeCatalogResolver((_proposals, options) => {
+        capturedSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+          if (options?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          options?.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      });
+      const node = createResolveCatalogNode(fake.resolver, {
+        now: () => fixedNow,
+      });
+
+      const pending = node(
+        createInitialState({
+          retryCount: 1,
+          validatedTracks: [createTrack()],
+          pendingProposals: [createProposal({ artist: 'Tame Impala', title: 'Let It Happen' })],
+        }),
+        {
+          signal: controller.signal,
+          configurable: { deadlineAtMs: fixedNow + 2_100 },
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(1_099);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(capturedSignal?.aborted).toBe(true);
+
+      const update = await pending;
+      expect(controller.signal.aborted).toBe(false);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(update).toEqual({ pendingProposals: [] });
+    });
+
+    it('CA-3: keeps global deadlineAtMs and config.signal unclipped on pass 1 or when validatedTracks is empty', async () => {
+      const fixedNow = 1_700_000_010_000;
+      const deadlineAtMs = fixedNow + 2_100;
+      const controller = new AbortController();
+
+      for (const stateOverrides of [
+        { retryCount: 0, validatedTracks: [createTrack()] },
+        { retryCount: 1, validatedTracks: [] },
+      ]) {
+        const fake = createFakeCatalogResolver(() =>
+          Promise.resolve(createResolutionResult({ tracks: [createTrack()] })),
+        );
+        const node = createResolveCatalogNode(fake.resolver, {
+          now: () => fixedNow,
+        });
+
+        await node(
+          createInitialState({
+            ...stateOverrides,
+            pendingProposals: [createProposal({ artist: 'Tame Impala', title: 'Let It Happen' })],
+          }),
+          {
+            signal: controller.signal,
+            configurable: { deadlineAtMs },
+          },
+        );
+
+        const [, receivedOptions] = getFirstCall(fake.resolveBatch);
+        expect(receivedOptions?.deadlineAtMs).toBe(deadlineAtMs);
+        expect(receivedOptions?.signal).toBe(controller.signal);
+      }
+    });
+
+    it('CA-4: propagates abort error without degrading when config.signal aborts in pass 2 before local retry budget expires', async () => {
+      vi.useFakeTimers();
+      const fixedNow = 1_700_000_010_000;
+      vi.setSystemTime(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const controller = new AbortController();
+      let capturedSignal: AbortSignal | undefined;
+
+      const fake = createFakeCatalogResolver((_proposals, options) => {
+        capturedSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+          if (options?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          options?.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      });
+      const node = createResolveCatalogNode(fake.resolver, {
+        now: () => fixedNow,
+      });
+
+      const pending = captureRejection(
+        node(
+          createInitialState({
+            retryCount: 1,
+            validatedTracks: [createTrack()],
+            pendingProposals: [createProposal({ artist: 'Tame Impala', title: 'Let It Happen' })],
+          }),
+          {
+            signal: controller.signal,
+            configurable: { deadlineAtMs: fixedNow + 2_100 },
+          },
+        ),
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort();
+
+      const caught = await pending;
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).name).toBe('AbortError');
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 });

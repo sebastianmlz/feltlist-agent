@@ -12,7 +12,12 @@ export class ErrorDetailDto {
   requestId!: string;
 
   @ApiPropertyOptional({
-    description: 'Optional structured error details (e.g., validation errors or retry metadata)',
+    description:
+      'Optional structured error details (e.g., validation error list or domain diagnostic metadata)',
+    oneOf: [
+      { type: 'object', additionalProperties: true },
+      { type: 'array', items: { type: 'string' } },
+    ],
   })
   details?: unknown;
 }
