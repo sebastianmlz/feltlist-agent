@@ -2277,10 +2277,9 @@ describe('CatalogService', () => {
           ),
       });
 
-      const result = await service.resolveBatch(
-        [{ artist: 'Daft Punk', title: 'Instant Crush' }],
-        { deadlineAtMs: fixedNow + 999 },
-      );
+      const result = await service.resolveBatch([{ artist: 'Daft Punk', title: 'Instant Crush' }], {
+        deadlineAtMs: fixedNow + 999,
+      });
 
       expect(findFallback).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledTimes(1);
@@ -2326,10 +2325,10 @@ describe('CatalogService', () => {
           ),
       });
 
-      const result = await service.resolveBatch(
-        [{ artist: 'Daft Punk', title: 'Instant Crush' }],
-        { deadlineAtMs: fixedNow + 1500, itunesOptions },
-      );
+      const result = await service.resolveBatch([{ artist: 'Daft Punk', title: 'Instant Crush' }], {
+        deadlineAtMs: fixedNow + 1500,
+        itunesOptions,
+      });
 
       expect(findFallback).toHaveBeenCalledTimes(1);
       expect(findFallback).toHaveBeenCalledWith(
@@ -2356,10 +2355,10 @@ describe('CatalogService', () => {
         searchTracks: () => Promise.resolve([track]),
       });
 
-      const result = await service.resolveBatch(
-        [{ artist: 'Daft Punk', title: 'Discovery' }],
-        { deadlineAtMs: fixedNow + 1500, deezerOptions },
-      );
+      const result = await service.resolveBatch([{ artist: 'Daft Punk', title: 'Discovery' }], {
+        deadlineAtMs: fixedNow + 1500,
+        deezerOptions,
+      });
 
       expect(searchTracks).toHaveBeenCalledWith(
         { artist: 'Daft Punk', title: 'Discovery' },
@@ -2378,28 +2377,26 @@ describe('CatalogService', () => {
         searchTracks: () => Promise.resolve([track]),
       });
 
-      await service.resolveBatch(
-        [{ artist: 'Daft Punk', title: 'Discovery' }],
-        { deadlineAtMs: fixedNow + 2500 },
-      );
+      await service.resolveBatch([{ artist: 'Daft Punk', title: 'Discovery' }], {
+        deadlineAtMs: fixedNow + 2500,
+      });
       expect(searchTracks).toHaveBeenLastCalledWith(
         { artist: 'Daft Punk', title: 'Discovery' },
         { timeoutMs: 2500 },
       );
 
-      await service.resolveBatch(
-        [{ artist: 'Daft Punk', title: 'Discovery' }],
-        { deadlineAtMs: fixedNow - 500 },
-      );
+      await service.resolveBatch([{ artist: 'Daft Punk', title: 'Discovery' }], {
+        deadlineAtMs: fixedNow - 500,
+      });
       expect(searchTracks).toHaveBeenLastCalledWith(
         { artist: 'Daft Punk', title: 'Discovery' },
         { timeoutMs: 1 },
       );
 
-      await service.resolveBatch(
-        [{ artist: 'Daft Punk', title: 'Discovery' }],
-        { deadlineAtMs: fixedNow + 20_000, deezerOptions: { limit: 3, timeoutMs: 3000 } },
-      );
+      await service.resolveBatch([{ artist: 'Daft Punk', title: 'Discovery' }], {
+        deadlineAtMs: fixedNow + 20_000,
+        deezerOptions: { limit: 3, timeoutMs: 3000 },
+      });
       expect(searchTracks).toHaveBeenLastCalledWith(
         { artist: 'Daft Punk', title: 'Discovery' },
         { limit: 3, timeoutMs: 3000 },
