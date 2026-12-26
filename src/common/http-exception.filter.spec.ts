@@ -18,6 +18,7 @@ import { REQUEST_ID_HEADER } from './request-id.middleware';
 function createMockHost(
   requestId?: string,
   resFlags: Partial<{ destroyed: boolean; writableEnded: boolean; headersSent: boolean }> = {},
+  reqOverrides: Partial<{ method: string; originalUrl: string; path: string }> = {},
 ) {
   const setHeader = vi.fn();
   const json = vi.fn();
@@ -25,7 +26,13 @@ function createMockHost(
 
   const host = {
     switchToHttp: () => ({
-      getRequest: () => ({ requestId }),
+      getRequest: () => ({
+        requestId,
+        method: 'POST',
+        originalUrl: '/playlists/generate?token=SECRET_QUERY#hash',
+        path: '/playlists/generate',
+        ...reqOverrides,
+      }),
       getResponse: () => ({ setHeader, status, ...resFlags }),
     }),
   } as unknown as ArgumentsHost;
@@ -184,17 +191,129 @@ describe('HttpExceptionFilter', () => {
   it.each([
     { env: 'outside production', isProduction: false },
     { env: 'in production', isProduction: true },
-  ])('logs unexpected errors with the right stack policy $env', ({ isProduction }) => {
+  ])(
+    'CA-1: logs unexpected errors with the right message and stack policy $env',
+    ({ isProduction }) => {
+      const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const { host, json } = createMockHost('req-stack');
+      const error = new Error('boom');
+
+      createFilter(isProduction).catch(error, host);
+
+      const rawLog = String(logError.mock.calls[0]?.[0]);
+      const entry = JSON.parse(rawLog) as Record<string, unknown>;
+      expect(entry).toMatchObject({
+        event: 'http_error',
+        requestId: 'req-stack',
+        stage: 'http',
+        code: 'INTERNAL_ERROR',
+        status: 500,
+        method: 'POST',
+        path: '/playlists/generate',
+        errorName: 'Error',
+      });
+      expect(rawLog).not.toContain('SECRET_QUERY');
+      expect(rawLog).not.toContain('#hash');
+
+      if (isProduction) {
+        expect('error' in entry).toBe(false);
+        expect('stack' in entry).toBe(false);
+        expect(rawLog).not.toContain('boom');
+      } else {
+        expect(entry.error).toBe('boom');
+        expect(entry.stack).toBe(error.stack);
+      }
+
+      expect(JSON.stringify(json.mock.calls)).not.toContain('boom');
+    },
+  );
+
+  it('CA-1: omits raw primitive thrown value in production and logs errorName as UnknownError', () => {
     const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-    const { host, json } = createMockHost('req-stack');
-    const error = new Error('boom');
+    const { host, status, json } = createMockHost('req-primitive');
 
-    createFilter(isProduction).catch(error, host);
+    createFilter(true).catch('SECRET_UPSTREAM_TEXT', host);
 
-    const entry = JSON.parse(String(logError.mock.calls[0]?.[0])) as Record<string, unknown>;
-    expect(entry).toMatchObject({ requestId: 'req-stack', status: 500, error: 'boom' });
-    expect(entry.stack).toBe(isProduction ? undefined : error.stack);
-    expect(JSON.stringify(json.mock.calls)).not.toContain('boom');
+    const rawLog = String(logError.mock.calls[0]?.[0]);
+    const entry = JSON.parse(rawLog) as Record<string, unknown>;
+
+    expect(entry).toEqual({
+      event: 'http_error',
+      requestId: 'req-primitive',
+      stage: 'http',
+      code: 'INTERNAL_ERROR',
+      status: 500,
+      method: 'POST',
+      path: '/playlists/generate',
+      errorName: 'UnknownError',
+    });
+    expect('error' in entry).toBe(false);
+    expect('stack' in entry).toBe(false);
+    expect(rawLog).not.toContain('SECRET_UPSTREAM_TEXT');
+    expect(rawLog).not.toContain('SECRET_QUERY');
+    expect(status).toHaveBeenCalledWith(500);
+    expect(JSON.stringify(json.mock.calls)).not.toContain('SECRET_UPSTREAM_TEXT');
+  });
+
+  it('CA-1: omits exception message and stack for 5xx HttpException in production', () => {
+    const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const { host } = createMockHost('req-503-prod');
+
+    createFilter(true).catch(new ServiceUnavailableException('UPSTREAM_SECRET_503'), host);
+
+    const rawLog = String(logError.mock.calls[0]?.[0]);
+    const entry = JSON.parse(rawLog) as Record<string, unknown>;
+
+    expect(entry).toEqual({
+      event: 'http_error',
+      requestId: 'req-503-prod',
+      stage: 'http',
+      code: 'INTERNAL_ERROR',
+      status: 503,
+      method: 'POST',
+      path: '/playlists/generate',
+      errorName: 'ServiceUnavailableException',
+    });
+    expect(rawLog).not.toContain('UPSTREAM_SECRET_503');
+  });
+
+  it('CA-1: falls back to sanitized req.path when originalUrl is empty in error logs', () => {
+    const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const { host } = createMockHost(
+      'req-fallback-err',
+      {},
+      { method: 'GET', originalUrl: '', path: '/health?probe=LEAK_PROBE#top' },
+    );
+
+    createFilter(true).catch(new Error('boom'), host);
+
+    const rawLog = String(logError.mock.calls[0]?.[0]);
+    const entry = JSON.parse(rawLog) as Record<string, unknown>;
+
+    expect(entry.method).toBe('GET');
+    expect(entry.path).toBe('/health');
+    expect(rawLog).not.toContain('LEAK_PROBE');
+  });
+
+  it('CA-2: keeps requestId consistent across header, response body, and structured 500 log', () => {
+    const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const { host, setHeader, json } = createMockHost('req-corr-500');
+
+    createFilter(true).catch(new Error('DB_PASSWORD_LEAK'), host);
+
+    const rawLog = String(logError.mock.calls[0]?.[0]);
+    const entry = JSON.parse(rawLog) as Record<string, unknown>;
+
+    expect(setHeader).toHaveBeenCalledWith(REQUEST_ID_HEADER, 'req-corr-500');
+    expect(entry.requestId).toBe('req-corr-500');
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Internal server error',
+        requestId: 'req-corr-500',
+      },
+    });
+    expect(rawLog).not.toContain('DB_PASSWORD_LEAK');
   });
 
   it.each([

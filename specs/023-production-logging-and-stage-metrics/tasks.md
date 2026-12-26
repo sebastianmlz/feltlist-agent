@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — (#115) Contexto `requestId`, logger estructurado allowlist y sanitización de logs HTTP**
+- [x] **T1 — (#115) Contexto `requestId`, logger estructurado allowlist y sanitización de logs HTTP**
   - `cubre:` CA-1, CA-2
   - `archivos:` `src/common/request-context.ts`, `src/common/structured-log.ts`, `src/common/structured-log.spec.ts`, `src/common/request-id.middleware.ts`, `src/common/request-id.middleware.spec.ts`, `src/common/http-exception.filter.ts`, `src/common/http-exception.filter.spec.ts`, `src/common/index.ts`
   - `complejidad:` baja

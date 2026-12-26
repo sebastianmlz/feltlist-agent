@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, type NestMiddleware } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
+import { runWithRequestContext } from './request-context';
+import { formatStructuredLog, stripQueryFromUrl } from './structured-log';
 
 export const REQUEST_ID_HEADER = 'x-request-id';
 
@@ -30,16 +32,18 @@ export class RequestIdMiddleware implements NestMiddleware {
     res.on('finish', () => {
       const durationMs = Date.now() - startMs;
       this.logger.log(
-        JSON.stringify({
+        formatStructuredLog({
+          event: 'http_request',
           requestId,
+          stage: 'http',
           method: req.method,
-          path: req.originalUrl,
-          statusCode: res.statusCode,
+          path: stripQueryFromUrl(req.originalUrl, req.path),
+          status: res.statusCode,
           durationMs,
         }),
       );
     });
 
-    next();
+    runWithRequestContext({ requestId }, () => next());
   }
 }

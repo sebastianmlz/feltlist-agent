@@ -11,7 +11,9 @@ import {
 import type { Response } from 'express';
 import { AppConfigService } from '@/config';
 import { DomainException, type ErrorCode, type ErrorEnvelope } from './errors';
+import { getRequestId } from './request-context';
 import { REQUEST_ID_HEADER, type RequestWithId } from './request-id.middleware';
+import { formatStructuredLog, stripQueryFromUrl } from './structured-log';
 
 interface MappedError {
   status: number;
@@ -83,22 +85,29 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (res.destroyed || res.writableEnded || res.headersSent) return;
 
     const req = ctx.getRequest<RequestWithId>();
-    const requestId = req.requestId ?? randomUUID();
+    const requestId = req.requestId ?? getRequestId() ?? randomUUID();
     res.setHeader(REQUEST_ID_HEADER, requestId);
 
     const mapped = mapException(exception);
 
     if (mapped.status >= 500) {
       this.logger.error(
-        JSON.stringify({
+        formatStructuredLog({
+          event: 'http_error',
           requestId,
+          stage: 'http',
           code: mapped.code,
           status: mapped.status,
-          error: exception instanceof Error ? exception.message : 'Unknown error',
-          // Stack traces must never reach production logs (issue #5).
-          ...(exception instanceof Error && !this.config.isProduction
-            ? { stack: exception.stack }
-            : {}),
+          method: req.method,
+          path: stripQueryFromUrl(req.originalUrl, req.path),
+          errorName: exception instanceof Error ? exception.name : 'UnknownError',
+          // Messages and stack traces must never reach production logs (issues #5, #115).
+          ...(this.config.isProduction
+            ? {}
+            : {
+                error: exception instanceof Error ? exception.message : 'Unknown error',
+                stack: exception instanceof Error ? exception.stack : undefined,
+              }),
         }),
       );
     }
