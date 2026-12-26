@@ -37,6 +37,10 @@ const BRACKETS = /\([^()]*\)|\[[^[\]]*\]/gu;
 const DASH = /\s+-\s+|[–—]/u;
 const WITH_PHRASE = /^(?:me|you|us|him|her|them|it|or|the|a|an|my|your|our|his|their)\b/iu;
 
+function isWithGuest(guest: string): boolean {
+  return /^\p{Lu}/u.test(guest) && !WITH_PHRASE.test(guest);
+}
+
 function stripCredits(value: string, field: 'artist' | 'title'): string {
   return value
     .replace(BRACKETS, (block: string, offset: number) => {
@@ -47,7 +51,7 @@ function stripCredits(value: string, field: 'artist' | 'title'): string {
       if (field === 'artist') return ' ';
       // En títulos, conservar frases ambiguas y exigir un nombre propio al final.
       const final = !value.slice(offset + block.length).trim();
-      return final && /^\p{Lu}/u.test(guest) && !WITH_PHRASE.test(guest) ? ' ' : block;
+      return final && isWithGuest(guest) ? ' ' : block;
     })
     .replace(/\s+(?:feat(?:uring)?|ft)\b.*/iu, '');
 }
@@ -65,6 +69,61 @@ export function splitArtistMembers(artist: string): string[] {
     .split(/[&+,]|\s(?:and|x)\s/iu)
     .map(normalizeArtist)
     .filter(Boolean);
+}
+
+export interface CreditedTrackInput {
+  artist: string;
+  title?: string;
+}
+
+export function normalizeArtistKey(name: string): string {
+  return normalizeArtist(name) || name.trim().toLowerCase();
+}
+
+function hasOnlyEditionSuffix(suffix: string): boolean {
+  const rest = suffix.replace(BRACKETS, (block) => (isEditionOrVariant(block) ? ' ' : block));
+  const [base, ...editions] = rest.split(DASH);
+  return !base?.trim() && editions.every(isEditionOrVariant);
+}
+
+function addGuests(keys: Set<string>, raw: string): void {
+  const guests = raw.trim().replace(/[,;:]+$/u, '');
+  keys.add(normalizeArtistKey(guests));
+  const members = guests.split(/[&+,]|\s+(?:and|x|y)\s+/iu);
+  if (members.length > 1) {
+    for (const member of members) keys.add(normalizeArtistKey(member));
+  }
+}
+
+function collectCredits(keys: Set<string>, value: string, field: 'artist' | 'title'): void {
+  for (const match of value.matchAll(BRACKETS)) {
+    const content = match[0].slice(1, -1).trim();
+    const guests = /^(?:feat(?:uring)?|ft)(?:\.\s*|\s+)(.+)$/iu.exec(content)?.[1];
+    if (guests) {
+      addGuests(keys, guests);
+      continue;
+    }
+    const withGuest = /^with\s+(.+)$/iu.exec(content)?.[1];
+    if (!withGuest) continue;
+    const suffix = value.slice(match.index + match[0].length);
+    if (field === 'artist' || (isWithGuest(withGuest) && hasOnlyEditionSuffix(suffix))) {
+      addGuests(keys, withGuest);
+    }
+  }
+
+  // Mantener los límites de los bloques sin volver a interpretar su contenido en línea.
+  const inline = /(?:^|\s)(?:feat(?:uring)?|ft)(?:\.\s*|\s+)([^()[\]]+)/giu;
+  for (const [, guests = ''] of value.replace(BRACKETS, '()').matchAll(inline)) {
+    addGuests(keys, field === 'title' ? (guests.split(DASH, 1)[0] ?? '') : guests);
+  }
+}
+
+export function extractCreditedArtists({ artist, title }: CreditedTrackInput): string[] {
+  const keys = new Set([normalizeArtistKey(artist), ...splitArtistMembers(artist)]);
+  collectCredits(keys, artist, 'artist');
+  if (title) collectCredits(keys, title, 'title');
+  keys.delete('');
+  return [...keys];
 }
 
 const REMASTER =

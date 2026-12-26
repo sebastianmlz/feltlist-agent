@@ -527,6 +527,86 @@ describe('evaluateConstraintCompliance', () => {
     ).toMatchObject({ score: 0, passed: false });
   });
 
+  it('CA-1, CA-2: detects excludedArtists in track.title credits while keeping false positives', () => {
+    const evalCase = createEvalCase({ excludedArtists: ['Bruno', 'Rosalia'] });
+
+    const failingTitles = [
+      'Luz (feat. Bruno)',
+      'Luz [ft. Bruno]',
+      'Luz (feat. Carla & Bruno)',
+      'Luz feat. Sofía, Bruno y Diego',
+      'Luz (feat. Rosalía)',
+    ];
+    for (const title of failingTitles) {
+      expect(
+        evaluateConstraintCompliance(
+          evalCase,
+          createPlaylist({
+            tracks: [
+              createTrack(1, { artist: 'Alba', title }),
+              createTrack(2, { artist: 'Other Artist', title: 'Clean Song' }),
+            ],
+          }),
+        ),
+        title,
+      ).toMatchObject({ score: 0, passed: false });
+    }
+
+    const falsePositiveTitles = [
+      'Canción para Bruno',
+      'Walking with Bruno',
+      'Stay (With Me)',
+      'Luz (feat. Bruno Mars)',
+    ];
+    expect(
+      evaluateConstraintCompliance(
+        evalCase,
+        createPlaylist({
+          tracks: falsePositiveTitles.map((title, idx) =>
+            createTrack(idx + 1, { artist: 'Alba', title }),
+          ),
+        }),
+      ),
+    ).toMatchObject({ score: 1, passed: true });
+  });
+
+  it('CA-1, CA-2: detects seedArtists credited in track.title and ignores non-credit mentions', () => {
+    const evalCase = createEvalCase({ seedArtists: ['Tame Impala'] });
+
+    expect(
+      evaluateConstraintCompliance(
+        evalCase,
+        createPlaylist({
+          tracks: [
+            createTrack(1, { artist: 'Alba', title: 'Luz (feat. Tame Impala)' }),
+            createTrack(2, { artist: 'Other Artist', title: 'Calm Track' }),
+          ],
+        }),
+      ),
+    ).toMatchObject({ score: 1, passed: true });
+
+    expect(
+      evaluateConstraintCompliance(
+        evalCase,
+        createPlaylist({
+          tracks: [
+            createTrack(1, { artist: 'Alba', title: 'Luz [ft. Tame Impala]' }),
+            createTrack(2, { artist: 'Other Artist', title: 'Calm Track' }),
+          ],
+        }),
+      ),
+    ).toMatchObject({ score: 1, passed: true });
+
+    expect(
+      evaluateConstraintCompliance(
+        evalCase,
+        createPlaylist({
+          tracks: [createTrack(1, { artist: 'Alba', title: 'Canción para Tame Impala' })],
+        }),
+      ),
+    ).toMatchObject({ score: 0, passed: false });
+  });
+
   it('CA-4: scores 1 when expected has no applicable checks', () => {
     const result = evaluateConstraintCompliance(createEvalCase({}), createPlaylist());
 

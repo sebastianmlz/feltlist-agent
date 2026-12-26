@@ -953,7 +953,7 @@ describe('ItunesClient', () => {
       ).toBeNull();
     });
 
-    it('CA-4: accepts an untagged candidate (trackExplicitness: null) when no clean match exists and allowExplicit is false', async () => {
+    it('CA-4: omits previewUrl and only returns coverUrl for an untagged candidate (trackExplicitness: null) when no clean match exists and allowExplicit is false', async () => {
       const untaggedSong = createRawItunesSong({
         trackId: 5020,
         artistName: 'Kendrick Lamar',
@@ -972,7 +972,175 @@ describe('ItunesClient', () => {
 
       expect(result?.itunesTrackId).toBe('5020');
       expect(result?.explicit).toBeNull();
-      expect(result?.previewUrl).toBe(UNKNOWN_PREVIEW_M4A);
+      expect(result?.previewUrl).toBeNull();
+      expect(result?.coverUrl).toBe(ITUNES_ARTWORK_600);
+    });
+
+    it.each([
+      {
+        label: 'cleaned',
+        trackExplicitness: 'cleaned',
+        expectsResult: true,
+      },
+      {
+        label: 'notExplicit',
+        trackExplicitness: 'notExplicit',
+        expectsResult: true,
+      },
+      {
+        label: 'explicit',
+        trackExplicitness: 'explicit',
+        expectsResult: false,
+      },
+      {
+        label: 'null',
+        trackExplicitness: null,
+        expectsResult: false,
+      },
+      {
+        label: 'unexpected value (unknown)',
+        trackExplicitness: 'unknown',
+        expectsResult: false,
+      },
+    ])(
+      'CA-3: enforces confirmed clean classification for previewUrl when allowExplicit is false and only previewUrl is missing (trackExplicitness=$label)',
+      async ({ trackExplicitness, expectsResult }) => {
+        const candidate = createRawItunesSong({
+          trackId: 5021,
+          artistName: 'Kendrick Lamar',
+          trackName: 'HUMBLE.',
+          collectionName: 'DAMN.',
+          previewUrl: CLEAN_PREVIEW_M4A,
+          trackExplicitness,
+        });
+        const fetchFn = vi.fn<FetchLike>().mockResolvedValue(createItunesResponse([candidate]));
+        const client = new ItunesClient(createConfig(), fetchFn);
+
+        const result = await client.findFallback(
+          {
+            artist: 'Kendrick Lamar',
+            title: 'HUMBLE.',
+            previewUrl: null,
+            coverUrl: DEEZER_COVER_URL,
+          },
+          { allowExplicit: false },
+        );
+
+        if (expectsResult) {
+          expect(result?.itunesTrackId).toBe('5021');
+          expect(result?.explicit).toBe(false);
+          expect(result?.previewUrl).toBe(CLEAN_PREVIEW_M4A);
+        } else {
+          expect(result).toBeNull();
+        }
+      },
+    );
+
+    it.each([
+      { label: 'null', trackExplicitness: null },
+      { label: 'unexpected value (unknown)', trackExplicitness: 'unknown' },
+    ])(
+      'CA-4: returns coverUrl with previewUrl=null when coverUrl is missing and only an untagged candidate exists (trackExplicitness=$label)',
+      async ({ trackExplicitness }) => {
+        const untaggedSong = createRawItunesSong({
+          trackId: 5022,
+          artistName: 'Kendrick Lamar',
+          trackName: 'HUMBLE.',
+          collectionName: 'DAMN.',
+          previewUrl: UNKNOWN_PREVIEW_M4A,
+          trackExplicitness,
+        });
+
+        for (const query of [
+          { previewUrl: DEEZER_PREVIEW_URL, coverUrl: null },
+          { previewUrl: null, coverUrl: null },
+        ]) {
+          const fetchFn = vi
+            .fn<FetchLike>()
+            .mockResolvedValue(createItunesResponse([untaggedSong]));
+          const client = new ItunesClient(createConfig(), fetchFn);
+
+          const result = await client.findFallback(
+            { artist: 'Kendrick Lamar', title: 'HUMBLE.', ...query },
+            { allowExplicit: false },
+          );
+
+          expect(result?.itunesTrackId).toBe('5022');
+          expect(result?.explicit).toBeNull();
+          expect(result?.previewUrl).toBeNull();
+          expect(result?.coverUrl).toBe(ITUNES_ARTWORK_600);
+        }
+      },
+    );
+
+    it('CA-4: prioritizes confirmed clean cover-only candidate over untagged candidate with preview when allowExplicit is false', async () => {
+      const unknownWithPreview = createRawItunesSong({
+        trackId: 5023,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE.',
+        collectionName: 'DAMN.',
+        previewUrl: UNKNOWN_PREVIEW_M4A,
+        trackExplicitness: 'unknown',
+      });
+      const cleanedCoverOnly = createRawItunesSong({
+        trackId: 5024,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE. (Clean)',
+        collectionName: 'DAMN.',
+        previewUrl: null,
+        trackExplicitness: 'cleaned',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([unknownWithPreview, cleanedCoverOnly]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(
+        { artist: 'Kendrick Lamar', title: 'HUMBLE.', previewUrl: null, coverUrl: null },
+        { allowExplicit: false },
+      );
+
+      expect(result?.itunesTrackId).toBe('5024');
+      expect(result?.explicit).toBe(false);
+      expect(result?.previewUrl).toBeNull();
+      expect(result?.coverUrl).toBe(ITUNES_ARTWORK_600);
+    });
+
+    it('CA-3: picks the confirmed clean preview candidate over an earlier unexpected trackExplicitness candidate when allowExplicit is false', async () => {
+      const unknownWithPreview = createRawItunesSong({
+        trackId: 5025,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE.',
+        collectionName: 'DAMN.',
+        previewUrl: UNKNOWN_PREVIEW_M4A,
+        trackExplicitness: 'unknown',
+      });
+      const cleanedWithPreview = createRawItunesSong({
+        trackId: 5026,
+        artistName: 'Kendrick Lamar',
+        trackName: 'HUMBLE. (Clean)',
+        collectionName: 'DAMN.',
+        previewUrl: CLEAN_PREVIEW_M4A,
+        trackExplicitness: 'cleaned',
+      });
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([unknownWithPreview, cleanedWithPreview]));
+      const client = new ItunesClient(createConfig(), fetchFn);
+
+      const result = await client.findFallback(
+        {
+          artist: 'Kendrick Lamar',
+          title: 'HUMBLE.',
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        },
+        { allowExplicit: false },
+      );
+
+      expect(result?.itunesTrackId).toBe('5026');
+      expect(result?.explicit).toBe(false);
+      expect(result?.previewUrl).toBe(CLEAN_PREVIEW_M4A);
     });
 
     it.each([

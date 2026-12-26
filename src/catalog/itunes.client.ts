@@ -108,18 +108,20 @@ export class ItunesClient {
       matchOptions = { ...matchOptions, preferClean: true };
     }
 
-    const bestWith = (field: 'previewUrl' | 'coverUrl') =>
-      selectBestTrackMatch(
-        proposal,
-        candidates.filter((track) => track[field] !== null),
-        matchOptions,
-      )?.candidate ?? null;
+    const canUsePreview = (track: ItunesTrack) =>
+      options.allowExplicit !== false || track.explicit === false;
+    const bestWith = (eligible: (track: ItunesTrack) => boolean) =>
+      selectBestTrackMatch(proposal, candidates.filter(eligible), matchOptions)?.candidate ?? null;
 
     // El preview pesa más que la portada, aunque otro candidato puntúe mejor sin él.
-    return (
-      (query.previewUrl?.trim() ? null : bestWith('previewUrl')) ??
-      (query.coverUrl?.trim() ? null : bestWith('coverUrl'))
-    );
+    if (!query.previewUrl?.trim()) {
+      const bestPreview = bestWith((track) => track.previewUrl !== null && canUsePreview(track));
+      if (bestPreview) return bestPreview;
+    }
+    if (query.coverUrl?.trim()) return null;
+    const bestCover = bestWith((track) => track.coverUrl !== null);
+    if (!bestCover || canUsePreview(bestCover)) return bestCover;
+    return { ...bestCover, previewUrl: null };
   }
 
   private reserveRequest(): boolean {

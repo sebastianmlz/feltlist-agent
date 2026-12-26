@@ -609,6 +609,167 @@ describe('validate-and-fit.node', () => {
         reason: 'all_tracks_filtered',
       });
     });
+
+    it('CA-1 & CA-2: rejects excluded guest artists credited in track.title while preserving false positives', () => {
+      const featBruno = createTrack({
+        isrc: 'ZZTTL0000001',
+        deezerTrackId: '91001',
+        artist: 'Alba',
+        title: 'Luz (feat. Bruno)',
+      });
+      const ftBruno = createTrack({
+        isrc: 'ZZTTL0000002',
+        deezerTrackId: '91002',
+        artist: 'Alba',
+        title: 'Luz (ft. Bruno)',
+      });
+      const bracketFtBruno = createTrack({
+        isrc: 'ZZTTL0000003',
+        deezerTrackId: '91003',
+        artist: 'Alba',
+        title: 'Luz [ft. Bruno]',
+      });
+      const multiFeatBruno = createTrack({
+        isrc: 'ZZTTL0000004',
+        deezerTrackId: '91004',
+        artist: 'Alba',
+        title: 'Luz (feat. Carla & Bruno)',
+      });
+      const accentedSofia = createTrack({
+        isrc: 'ZZTTL0000005',
+        deezerTrackId: '91005',
+        artist: 'Alba',
+        title: 'Luz (feat. Sofía & Diego)',
+      });
+      const unaccentedRosalia = createTrack({
+        isrc: 'ZZTTL0000006',
+        deezerTrackId: '91006',
+        artist: 'Alba',
+        title: 'Luz (ft. Rosalia)',
+      });
+      const inlineWithEdition = createTrack({
+        isrc: 'ZZTTL0000007',
+        deezerTrackId: '91007',
+        artist: 'Alba',
+        title: 'Luz feat. Bruno - Radio Edit',
+      });
+      const spanishMultiInline = createTrack({
+        isrc: 'ZZTTL0000008',
+        deezerTrackId: '91008',
+        artist: 'Alba',
+        title: 'Luz feat. Carla, Bruno y Diego',
+      });
+      const bracketRemaster = createTrack({
+        isrc: 'ZZTTL0000009',
+        deezerTrackId: '91009',
+        artist: 'Alba',
+        title: 'Luz (feat. Bruno) (2020 Remaster)',
+      });
+
+      const titleMention = createTrack({
+        isrc: 'ZZTTL0000010',
+        deezerTrackId: '91010',
+        artist: 'Alba',
+        title: 'Canción para Bruno',
+      });
+      const titleExactName = createTrack({
+        isrc: 'ZZTTL0000011',
+        deezerTrackId: '91011',
+        artist: 'Alba',
+        title: 'Bruno',
+      });
+      const titleWalkingWith = createTrack({
+        isrc: 'ZZTTL0000012',
+        deezerTrackId: '91012',
+        artist: 'Alba',
+        title: 'Walking with Bruno',
+      });
+      const brunoMars = createTrack({
+        isrc: 'ZZTTL0000013',
+        deezerTrackId: '91013',
+        artist: 'Alba',
+        title: 'Luz (feat. Bruno Mars)',
+      });
+      const stayWithMe = createTrack({
+        isrc: 'ZZTTL0000014',
+        deezerTrackId: '91014',
+        artist: 'Alba',
+        title: 'Stay (With Me)',
+      });
+      const defeatBruno = createTrack({
+        isrc: 'ZZTTL0000015',
+        deezerTrackId: '91015',
+        artist: 'Alba',
+        title: 'Defeat Bruno',
+      });
+
+      const constraints = createConstraints({
+        allowExplicit: true,
+        excludedArtists: ['Bruno', 'Sofia', 'Rosalía'],
+      });
+
+      const rejected = [
+        featBruno,
+        ftBruno,
+        bracketFtBruno,
+        multiFeatBruno,
+        accentedSofia,
+        unaccentedRosalia,
+        inlineWithEdition,
+        spanishMultiInline,
+        bracketRemaster,
+      ];
+      const eligible = [
+        titleMention,
+        titleExactName,
+        titleWalkingWith,
+        brunoMars,
+        stayWithMe,
+        defeatBruno,
+      ];
+
+      const filtered = filterEligibleTracks([...rejected, ...eligible], constraints);
+
+      expect(filtered.eligibleTracks).toEqual(eligible);
+      expect(filtered.rejectedTracks).toEqual(rejected);
+      expect(filtered.rejectedExplicitCount).toBe(0);
+      expect(filtered.rejectedExcludedArtistCount).toBe(rejected.length);
+
+      const fitted = validateAndFit({
+        resolvedTracks: [...rejected, ...eligible],
+        constraints: createConstraints({
+          allowExplicit: true,
+          excludedArtists: ['Bruno', 'Sofia', 'Rosalía'],
+          targetTrackCount: eligible.length,
+        }),
+      });
+
+      expect(fitted.validatedTracks).toEqual(eligible);
+      expect(fitted.rejectedTracks).toEqual(rejected);
+      expect(fitted.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+
+      const allExcludedByTitle = validateAndFit({
+        resolvedTracks: [featBruno, ftBruno],
+        constraints: createConstraints({
+          allowExplicit: true,
+          excludedArtists: ['Bruno'],
+          targetTrackCount: 2,
+        }),
+      });
+
+      expect(allExcludedByTitle.validatedTracks).toEqual([]);
+      expect(allExcludedByTitle.rejectedTracks).toEqual([featBruno, ftBruno]);
+      expect(allExcludedByTitle.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 2,
+        missingDurationSec: 0,
+        reason: 'all_tracks_excluded_artist',
+      });
+    });
   });
 
   describe('CA-2: preservation of tracks without preview, cover, or ISRC', () => {

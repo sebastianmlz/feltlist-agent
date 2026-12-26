@@ -2,8 +2,8 @@ import { DEFAULT_MAX_TRACKS, DEFAULT_MIN_TRACKS, DURATION_TOLERANCE_RATIO } from
 import type { AssembledPlaylist, PlaylistGraphStateType } from '@/agent/state';
 import {
   buildTrackFallbackKey,
-  normalizeArtist,
-  splitArtistMembers,
+  extractCreditedArtists,
+  normalizeArtistKey,
 } from '@/catalog/track-normalizer';
 import {
   EVALUATOR_NAMES,
@@ -28,14 +28,6 @@ function ratio(count: number, total: number, threshold: number): EvaluatorScore 
   if (!total) return { score: 0, passed: false, details: '0/0' };
   const value = Math.min(1, count / total);
   return { score: roundScore(value), passed: value >= threshold, details: `${count}/${total}` };
-}
-
-function creditedArtists(artist: string): string[] {
-  // Separar invitados antes de normalizar, porque el catálogo descarta esos créditos.
-  return artist
-    .split(/(?:[([]\s*(?:feat(?:uring)?|ft|with)|\s+(?:feat(?:uring)?|ft))\.?\s+/iu)
-    .flatMap((name) => [normalizeArtist(name), ...splitArtistMembers(name)])
-    .filter(Boolean);
 }
 
 export function evaluateConstraintCompliance(
@@ -72,8 +64,8 @@ export function evaluateConstraintCompliance(
     );
   }
   if (excludedArtists?.length || seedArtists?.length) {
-    const artists = new Set(tracks.flatMap((track) => creditedArtists(track.artist)));
-    const matches = (name: string) => artists.has(normalizeArtist(name));
+    const artists = new Set(tracks.flatMap(extractCreditedArtists));
+    const matches = (name: string) => artists.has(normalizeArtistKey(name));
     if (excludedArtists?.length) checks.push(!excludedArtists.some(matches));
     if (seedArtists?.length) checks.push(seedArtists.some(matches));
   }
