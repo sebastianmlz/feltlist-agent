@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — (#100) Extracción compartida de artistas acreditados en artista y título y filtro en `validate_and_fit`**
+- [x] **T1 — (#100) Extracción compartida de artistas acreditados en artista y título y filtro en `validate_and_fit`**
   - `cubre:` CA-1, CA-2
   - `archivos:` `src/catalog/track-normalizer.ts`, `src/catalog/track-normalizer.spec.ts`, `src/agent/nodes/validate-and-fit.node.ts`, `src/agent/nodes/validate-and-fit.node.spec.ts`
   - `complejidad:` media

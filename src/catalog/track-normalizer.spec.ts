@@ -20,11 +20,14 @@ import type {
 } from './track-matcher.types';
 import {
   buildTrackFallbackKey,
+  extractCreditedArtists,
   extractTrackVariants,
   normalizeArtist,
+  normalizeArtistKey,
   normalizeIsrc,
   normalizeTitle,
   normalizeTrackText,
+  type CreditedTrackInput,
 } from './track-normalizer';
 
 describe('track-matcher.types', () => {
@@ -511,5 +514,138 @@ describe('extractTrackVariants', () => {
     for (const track of legitimateTracks) {
       expect(extractTrackVariants(track)).toEqual({ junk: [], conditional: [] });
     }
+  });
+});
+
+describe('normalizeArtistKey', () => {
+  it('CA-1: normalizes casing, accents, and leading "The" while preserving punctuation-only names', () => {
+    expect(normalizeArtistKey('The Beatles')).toBe('beatles');
+    expect(normalizeArtistKey('The Weeknd')).toBe('weeknd');
+    expect(normalizeArtistKey('The')).toBe('the');
+    expect(normalizeArtistKey('Sigur Rós')).toBe('sigur ros');
+    expect(normalizeArtistKey('Sofía')).toBe('sofia');
+    expect(normalizeArtistKey('Rosalía')).toBe('rosalia');
+    expect(normalizeArtistKey('!!!')).toBe('!!!');
+    expect(normalizeArtistKey('  !!!  ')).toBe('!!!');
+    expect(normalizeArtistKey('')).toBe('');
+    expect(normalizeArtistKey('   ')).toBe('');
+  });
+});
+
+describe('extractCreditedArtists', () => {
+  it('CA-1: accepts CreditedTrackInput with optional title and extracts explicit credits from title', () => {
+    const withoutTitle: CreditedTrackInput = { artist: 'Alba' };
+    expect(extractCreditedArtists(withoutTitle)).toEqual(['alba']);
+
+    expect(extractCreditedArtists({ artist: 'Alba', title: 'Luz (feat. Bruno)' })).toEqual([
+      'alba',
+      'bruno',
+    ]);
+    expect(extractCreditedArtists({ artist: 'Alba', title: 'Luz (ft. Bruno)' })).toEqual([
+      'alba',
+      'bruno',
+    ]);
+    expect(extractCreditedArtists({ artist: 'Alba', title: 'Luz [ft. Bruno]' })).toEqual([
+      'alba',
+      'bruno',
+    ]);
+    expect(extractCreditedArtists({ artist: 'Alba', title: 'Luz feat. Bruno' })).toEqual([
+      'alba',
+      'bruno',
+    ]);
+    expect(extractCreditedArtists({ artist: 'Alba', title: 'Luz featuring Bruno' })).toEqual([
+      'alba',
+      'bruno',
+    ]);
+    expect(
+      extractCreditedArtists({ artist: 'Alba', title: 'Luz (feat. Bruno) - 2020 Remaster' }),
+    ).toEqual(['alba', 'bruno']);
+    expect(
+      extractCreditedArtists({ artist: 'Alba', title: 'Luz feat. Bruno (Radio Edit)' }),
+    ).toEqual(['alba', 'bruno']);
+    expect(extractCreditedArtists({ artist: 'Alba', title: 'Luz feat. Bruno - Remix' })).toEqual([
+      'alba',
+      'bruno',
+    ]);
+    expect(
+      extractCreditedArtists({ artist: 'Kendrick Lamar', title: 'All The Stars (with SZA)' }),
+    ).toEqual(['kendrick lamar', 'sza']);
+  });
+
+  it('CA-1: extracts multiple guests and strips accents across delimiters in title', () => {
+    const sofiaAndBruno = extractCreditedArtists({
+      artist: 'Alba',
+      title: 'Luz (feat. Sofía & Bruno)',
+    });
+    expect(sofiaAndBruno).toContain('alba');
+    expect(sofiaAndBruno).toContain('sofia');
+    expect(sofiaAndBruno).toContain('bruno');
+    expect(sofiaAndBruno).toContain('sofia and bruno');
+
+    const threeGuests = extractCreditedArtists({
+      artist: 'Alba',
+      title: 'Luz (ft. Bruno, Carla & Diego)',
+    });
+    expect(threeGuests).toContain('alba');
+    expect(threeGuests).toContain('bruno');
+    expect(threeGuests).toContain('carla');
+    expect(threeGuests).toContain('diego');
+
+    const spanishConjunction = extractCreditedArtists({
+      artist: 'Alba',
+      title: 'Luz (feat. Rosalía y Bad Bunny)',
+    });
+    expect(spanishConjunction).toContain('alba');
+    expect(spanishConjunction).toContain('rosalia');
+    expect(spanishConjunction).toContain('bad bunny');
+
+    const xDelimiter = extractCreditedArtists({
+      artist: 'Alba',
+      title: 'Luz [feat. Bruno x Carla]',
+    });
+    expect(xDelimiter).toContain('alba');
+    expect(xDelimiter).toContain('bruno');
+    expect(xDelimiter).toContain('carla');
+  });
+
+  it('CA-1: ignores non-credit mentions and prevents substring false positives in title', () => {
+    const falsePositives = [
+      'Canción para Bruno',
+      'Bruno',
+      'Walking with Bruno',
+      'Me & Bruno',
+      'Defeat Bruno',
+      'Left Bruno',
+      'Soft Bruno',
+      'Feature Bruno',
+      'Stay (With Me)',
+      'Love (With Or Without You)',
+      'Dance (With You)',
+    ];
+
+    for (const title of falsePositives) {
+      expect(extractCreditedArtists({ artist: 'Alba', title })).toEqual(['alba']);
+    }
+
+    const brunoMars = extractCreditedArtists({
+      artist: 'Alba',
+      title: 'Luz (feat. Bruno Mars)',
+    });
+    expect(brunoMars).toEqual(['alba', 'bruno mars']);
+    expect(brunoMars).not.toContain('bruno');
+  });
+
+  it('CA-1: continues extracting credits, collaborations, commas, and punctuation-only names from artist', () => {
+    expect(extractCreditedArtists({ artist: 'Future & Drake' })).toContain('future');
+    expect(extractCreditedArtists({ artist: 'Future & Drake' })).toContain('drake');
+    expect(extractCreditedArtists({ artist: 'Future feat. Drake' })).toContain('drake');
+    expect(extractCreditedArtists({ artist: 'Future (ft. Drake)' })).toContain('drake');
+    expect(extractCreditedArtists({ artist: 'Future (with Drake)' })).toContain('drake');
+    expect(
+      extractCreditedArtists({ artist: 'Metro Boomin [featuring Drake & Travis Scott]' }),
+    ).toEqual(expect.arrayContaining(['metro boomin', 'drake', 'travis scott']));
+    expect(extractCreditedArtists({ artist: 'Tyler, The Creator' })).toContain('tyler the creator');
+    expect(extractCreditedArtists({ artist: '!!!' })).toEqual(['!!!']);
+    expect(extractCreditedArtists({ artist: 'Alba', title: 'Luz (feat. Alba)' })).toEqual(['alba']);
   });
 });
