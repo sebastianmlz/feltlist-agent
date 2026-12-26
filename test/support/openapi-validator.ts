@@ -83,13 +83,7 @@ function validateSchemaInternal(
     }
     const nextVisited = new Set(visitedRefs);
     nextVisited.add(schemaOrRef.$ref);
-    return validateSchemaInternal(
-      document,
-      target,
-      value,
-      path,
-      nextVisited,
-    );
+    return validateSchemaInternal(document, target, value, path, nextVisited);
   }
 
   const schema = schemaOrRef;

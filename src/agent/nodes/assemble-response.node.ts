@@ -190,11 +190,7 @@ export function assembleResponse(
       coverCollageUrls: extractCoverCollageUrls(tracks),
       totalDurationSec,
       trackCount: tracks.length,
-      fulfillment: resolvePlaylistFulfillment(
-        state.gapReport,
-        state.constraints,
-        totalDurationSec,
-      ),
+      fulfillment: resolvePlaylistFulfillment(state.gapReport, state.constraints, totalDurationSec),
       constraintsApplied: structuredClone(state.constraints) ?? {
         allowExplicit: true,
         popularityBalance: 'balanced',

@@ -29,12 +29,7 @@ export interface PlaylistGraphMetricsUpdate {
   startedAtMs?: number;
 }
 
-export const RETRY_OUTCOMES = [
-  'not_needed',
-  'succeeded',
-  'failed',
-  'skipped_budget',
-] as const;
+export const RETRY_OUTCOMES = ['not_needed', 'succeeded', 'failed', 'skipped_budget'] as const;
 export type RetryOutcome = (typeof RETRY_OUTCOMES)[number];
 
 export const PLAYLIST_FULFILLMENT_STATUSES = ['complete', 'partial'] as const;

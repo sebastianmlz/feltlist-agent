@@ -810,7 +810,9 @@ describe('assemble-response.node', () => {
         resolvedTracks: tracks,
         gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
       });
-      expect(assembleResponse(belowState, { now: () => 1_700_000_000_100 }).finalPlaylist.fulfillment).toEqual({
+      expect(
+        assembleResponse(belowState, { now: () => 1_700_000_000_100 }).finalPlaylist.fulfillment,
+      ).toEqual({
         status: 'partial',
         reason: 'duration_outside_tolerance',
         missingTracks: 0,
@@ -829,7 +831,9 @@ describe('assemble-response.node', () => {
         resolvedTracks: aboveTracks,
         gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
       });
-      expect(assembleResponse(aboveState, { now: () => 1_700_000_000_100 }).finalPlaylist.fulfillment).toEqual({
+      expect(
+        assembleResponse(aboveState, { now: () => 1_700_000_000_100 }).finalPlaylist.fulfillment,
+      ).toEqual({
         status: 'partial',
         reason: 'duration_outside_tolerance',
         missingTracks: 0,

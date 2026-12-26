@@ -2576,7 +2576,11 @@ describe('playlist.graph', () => {
     });
 
     it('CA-2: reports complete and duration_outside_tolerance in combined mode without unnecessary retries', async () => {
-      const makeRunner = (targetTrackCount: number, targetDurationSec: number, durations: number[]) => {
+      const makeRunner = (
+        targetTrackCount: number,
+        targetDurationSec: number,
+        durations: number[],
+      ) => {
         const tracks = durations.map((durationSec, idx) =>
           createTrack({
             isrc: `COMB0000000${idx + 1}`,
@@ -2604,7 +2608,9 @@ describe('playlist.graph', () => {
             })),
           }),
         );
-        const catalog = createFakeCatalog(() => Promise.resolve(createResolutionResult({ tracks })));
+        const catalog = createFakeCatalog(() =>
+          Promise.resolve(createResolutionResult({ tracks })),
+        );
         return {
           llm,
           catalog,

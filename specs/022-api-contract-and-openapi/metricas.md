@@ -14,7 +14,7 @@
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | :-: | --- |
 | Spec | | 0 | 0 | |
-| Rama | | 0 | 0 | |
+| Rama | `claude-sonnet-5-5` (`low`) | 3 | 0 | #1 falso positivo confirmado (`class-validator` usa `validator.isLength` en puntos de código Unicode, probado en E2E con emojis `😀`), #2 dependía de #1, #3 `docs/evaluacion-mvp.md` sin trackear no incluido en PR; 0 hallazgos accionables en Gate 2. |
 
 ## Observaciones del evaluador
 
