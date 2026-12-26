@@ -210,18 +210,15 @@ describe('HttpExceptionFilter', () => {
       label: 'res.headersSent is true',
       flags: { destroyed: false, writableEnded: false, headersSent: true },
     },
-  ])(
-    'CA-5: returns without writing response or logging errors when $label',
-    ({ flags }) => {
-      const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-      const { host, setHeader, status, json } = createMockHost('req-closed', flags);
+  ])('CA-5: returns without writing response or logging errors when $label', ({ flags }) => {
+    const logError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const { host, setHeader, status, json } = createMockHost('req-closed', flags);
 
-      createFilter().catch(new DOMException('Client disconnected', 'AbortError'), host);
+    createFilter().catch(new DOMException('Client disconnected', 'AbortError'), host);
 
-      expect(setHeader).not.toHaveBeenCalled();
-      expect(status).not.toHaveBeenCalled();
-      expect(json).not.toHaveBeenCalled();
-      expect(logError).not.toHaveBeenCalled();
-    },
-  );
+    expect(setHeader).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+    expect(json).not.toHaveBeenCalled();
+    expect(logError).not.toHaveBeenCalled();
+  });
 });

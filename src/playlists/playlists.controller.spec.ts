@@ -191,7 +191,9 @@ describe('PlaylistsController', () => {
       writableEnded: boolean;
     }
 
-    function createMockResponse(overrides: Partial<{ destroyed: boolean; writableEnded: boolean }> = {}): MockResponse {
+    function createMockResponse(
+      overrides: Partial<{ destroyed: boolean; writableEnded: boolean }> = {},
+    ): MockResponse {
       const res = new EventEmitter() as MockResponse;
       res.destroyed = overrides.destroyed ?? false;
       res.writableEnded = overrides.writableEnded ?? false;
