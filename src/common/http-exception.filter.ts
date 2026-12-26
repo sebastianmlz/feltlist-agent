@@ -21,9 +21,9 @@ interface MappedError {
 }
 
 function mapHttpStatusToCode(status: number): ErrorCode {
-  if (status === Number(HttpStatus.BAD_REQUEST)) return 'VALIDATION_ERROR';
   if (status === Number(HttpStatus.NOT_FOUND)) return 'NOT_FOUND';
   if (status === Number(HttpStatus.TOO_MANY_REQUESTS)) return 'RATE_LIMITED';
+  if (status >= 400 && status < 500) return 'VALIDATION_ERROR';
   return 'INTERNAL_ERROR';
 }
 

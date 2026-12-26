@@ -36,6 +36,88 @@
           "health"
         ]
       }
+    },
+    "/playlists/generate": {
+      "post": {
+        "operationId": "PlaylistsController_generate",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeneratePlaylistRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verified playlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneratePlaylistResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeDto"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "No valid tracks found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeDto"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "LLM quota exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeDto"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "LLM or catalog unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeDto"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "LLM request timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Generate a verified playlist from a mood or context prompt",
+        "tags": [
+          "playlists"
+        ]
+      }
     }
   },
   "info": {
@@ -48,6 +130,10 @@
     {
       "name": "health",
       "description": "Service health and version checks"
+    },
+    {
+      "name": "playlists",
+      "description": "Generate verified playlists from mood or context prompts"
     }
   ],
   "servers": [],
@@ -77,6 +163,337 @@
           "status",
           "version",
           "uptimeSec"
+        ]
+      },
+      "GeneratePlaylistRequestDto": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "Free-text mood, activity, or context prompt used to generate the playlist",
+            "example": "30 minutes of upbeat indie rock for a morning run, no explicit lyrics",
+            "minLength": 3,
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "prompt"
+        ]
+      },
+      "PlaylistConstraintsAppliedDto": {
+        "type": "object",
+        "properties": {
+          "targetDurationSec": {
+            "type": "number"
+          },
+          "targetTrackCount": {
+            "type": "number"
+          },
+          "allowExplicit": {
+            "type": "boolean"
+          },
+          "popularityBalance": {
+            "type": "string",
+            "enum": [
+              "hits",
+              "balanced",
+              "discovery"
+            ]
+          },
+          "moodTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "seedArtists": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "excludedArtists": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "allowExplicit",
+          "popularityBalance",
+          "moodTags"
+        ]
+      },
+      "DeezerAttributionDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "Deezer"
+            ],
+            "example": "Deezer"
+          },
+          "url": {
+            "type": "string",
+            "example": "https://www.deezer.com"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ]
+      },
+      "ItunesAttributionDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "iTunes"
+            ],
+            "example": "iTunes"
+          },
+          "notice": {
+            "type": "string",
+            "example": "provided courtesy of iTunes"
+          },
+          "url": {
+            "type": "string",
+            "example": "https://www.apple.com/itunes/"
+          }
+        },
+        "required": [
+          "name",
+          "notice",
+          "url"
+        ]
+      },
+      "PlaylistAttributionDto": {
+        "type": "object",
+        "properties": {
+          "providers": {
+            "type": "array",
+            "example": [
+              "deezer"
+            ],
+            "items": {
+              "type": "string",
+              "enum": [
+                "deezer",
+                "itunes"
+              ]
+            }
+          },
+          "deezer": {
+            "$ref": "#/components/schemas/DeezerAttributionDto"
+          },
+          "itunes": {
+            "$ref": "#/components/schemas/ItunesAttributionDto"
+          }
+        },
+        "required": [
+          "providers",
+          "deezer"
+        ]
+      },
+      "PlaylistMetricsDto": {
+        "type": "object",
+        "properties": {
+          "llmCalls": {
+            "type": "number",
+            "example": 1
+          },
+          "retryCount": {
+            "type": "number",
+            "example": 0
+          },
+          "resolvedCount": {
+            "type": "number",
+            "example": 16
+          },
+          "fallbackUsedCount": {
+            "type": "number",
+            "example": 1
+          },
+          "latencyMs": {
+            "type": "number",
+            "example": 2340
+          }
+        },
+        "required": [
+          "llmCalls",
+          "retryCount",
+          "resolvedCount",
+          "fallbackUsedCount",
+          "latencyMs"
+        ]
+      },
+      "PlaylistTrackDto": {
+        "type": "object",
+        "properties": {
+          "isrc": {
+            "type": "string",
+            "nullable": true
+          },
+          "deezerTrackId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "album": {
+            "type": "string"
+          },
+          "durationSec": {
+            "type": "number"
+          },
+          "explicit": {
+            "type": "boolean"
+          },
+          "popularityRank": {
+            "type": "number"
+          },
+          "coverUrl": {
+            "type": "string",
+            "nullable": true,
+            "format": "uri"
+          },
+          "previewUrl": {
+            "type": "string",
+            "nullable": true,
+            "format": "uri"
+          },
+          "previewSource": {
+            "type": "string",
+            "enum": [
+              "deezer",
+              "itunes",
+              "none"
+            ]
+          },
+          "externalUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "isrc",
+          "deezerTrackId",
+          "title",
+          "artist",
+          "album",
+          "durationSec",
+          "explicit",
+          "popularityRank",
+          "coverUrl",
+          "previewUrl",
+          "previewSource",
+          "externalUrl"
+        ]
+      },
+      "GeneratePlaylistResponseDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "moodSummary": {
+            "type": "string"
+          },
+          "coverCollageUrls": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "totalDurationSec": {
+            "type": "number"
+          },
+          "trackCount": {
+            "type": "number"
+          },
+          "constraintsApplied": {
+            "$ref": "#/components/schemas/PlaylistConstraintsAppliedDto"
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/PlaylistAttributionDto"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/PlaylistMetricsDto"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaylistTrackDto"
+            }
+          }
+        },
+        "required": [
+          "title",
+          "moodSummary",
+          "coverCollageUrls",
+          "totalDurationSec",
+          "trackCount",
+          "constraintsApplied",
+          "attribution",
+          "metrics",
+          "tracks"
+        ]
+      },
+      "ErrorDetailDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "VALIDATION_ERROR",
+              "LLM_QUOTA_EXCEEDED",
+              "LLM_UNAVAILABLE",
+              "CATALOG_UNAVAILABLE",
+              "INSUFFICIENT_TRACKS",
+              "RATE_LIMITED",
+              "NOT_FOUND",
+              "INTERNAL_ERROR"
+            ],
+            "example": "VALIDATION_ERROR"
+          },
+          "message": {
+            "type": "string",
+            "example": "Validation failed"
+          },
+          "requestId": {
+            "type": "string",
+            "example": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
+          },
+          "details": {
+            "type": "object",
+            "description": "Optional structured error details (e.g., validation errors or retry metadata)"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "requestId"
+        ]
+      },
+      "ErrorEnvelopeDto": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetailDto"
+          }
+        },
+        "required": [
+          "error"
         ]
       }
     }

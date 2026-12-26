@@ -7,6 +7,7 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
     .setDescription('Agentic playlist generation API built with NestJS, LangGraph and Gemini.')
     .setVersion('0.1.0')
     .addTag('health', 'Service health and version checks')
+    .addTag('playlists', 'Generate verified playlists from mood or context prompts')
     .build();
 
   return SwaggerModule.createDocument(app, config);

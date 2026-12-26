@@ -1,9 +1,13 @@
 import {
   type ArgumentsHost,
   BadRequestException,
+  HttpException,
   HttpStatus,
   Logger,
   NotFoundException,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfigService } from '@/config';
@@ -90,6 +94,70 @@ describe('HttpExceptionFilter', () => {
         code: 'NOT_FOUND',
         message: 'Route not found',
         requestId: 'req-404',
+      },
+    });
+  });
+
+  it('CA-2: maps HTTP 429 HttpException to RATE_LIMITED', () => {
+    const filter = createFilter();
+    const { host, status, json } = createMockHost('req-429');
+
+    filter.catch(new HttpException('Too many requests', HttpStatus.TOO_MANY_REQUESTS), host);
+
+    expect(status).toHaveBeenCalledWith(429);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Too many requests',
+        requestId: 'req-429',
+      },
+    });
+  });
+
+  it.each([
+    {
+      label: '413 PayloadTooLargeException',
+      exception: new PayloadTooLargeException('Payload too large'),
+      expectedStatus: HttpStatus.PAYLOAD_TOO_LARGE,
+      expectedMessage: 'Payload too large',
+    },
+    {
+      label: '415 UnsupportedMediaTypeException',
+      exception: new UnsupportedMediaTypeException('Unsupported media type'),
+      expectedStatus: HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+      expectedMessage: 'Unsupported media type',
+    },
+  ])(
+    'CA-2: maps remaining 4xx HttpExceptions ($label) to VALIDATION_ERROR',
+    ({ exception, expectedStatus, expectedMessage }) => {
+      const filter = createFilter();
+      const { host, status, json } = createMockHost('req-4xx');
+
+      filter.catch(exception, host);
+
+      expect(status).toHaveBeenCalledWith(expectedStatus);
+      expect(json).toHaveBeenCalledWith({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: expectedMessage,
+          requestId: 'req-4xx',
+        },
+      });
+    },
+  );
+
+  it('CA-4: keeps 5xx HttpExceptions mapped to INTERNAL_ERROR', () => {
+    const filter = createFilter();
+    const { host, status, json } = createMockHost('req-503');
+
+    filter.catch(new ServiceUnavailableException('Upstream unavailable'), host);
+
+    expect(status).toHaveBeenCalledWith(503);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Upstream unavailable',
+        requestId: 'req-503',
       },
     });
   });
