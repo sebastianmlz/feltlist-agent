@@ -63,6 +63,10 @@ export class AppConfigService implements OnModuleInit {
     return this.env.HTTP_TIMEOUT_MS;
   }
 
+  get requestTimeoutMs(): number {
+    return this.env.REQUEST_TIMEOUT_MS;
+  }
+
   get catalogConcurrency(): number {
     return this.env.CATALOG_CONCURRENCY;
   }

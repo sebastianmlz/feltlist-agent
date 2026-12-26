@@ -78,12 +78,15 @@ export function createResolveCatalogNode(
 ): ResolveCatalogNodeFn {
   const logger = new Logger(RESOLVE_CATALOG_NODE_NAME);
 
-  return async (state) => {
+  return async (state, config) => {
     const proposals = selectProposalsToResolve(state);
     if (proposals.length === 0) return { pendingProposals: [] };
 
+    const deadlineAtMs: unknown = config?.configurable?.deadlineAtMs;
     const batchOptions: CatalogResolveOptions = {
       ...options?.resolveOptions,
+      ...(config?.signal && { signal: config.signal }),
+      ...(typeof deadlineAtMs === 'number' && Number.isFinite(deadlineAtMs) && { deadlineAtMs }),
       ...(state.constraints !== null && { allowExplicit: state.constraints.allowExplicit }),
     };
 
@@ -92,6 +95,7 @@ export function createResolveCatalogNode(
       result = await catalogResolver.resolveBatch(proposals, batchOptions);
     } catch (error) {
       if (
+        batchOptions.signal?.aborted ||
         state.resolvedTracks.length === 0 ||
         !(error instanceof DomainException) ||
         error.code !== 'CATALOG_UNAVAILABLE'

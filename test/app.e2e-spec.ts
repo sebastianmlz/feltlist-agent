@@ -186,7 +186,13 @@ describe('AppController (e2e)', () => {
     expect(response.headers[REQUEST_ID_HEADER]).toBeTruthy();
     expect(response.body).toEqual(playlist);
     expect(runMock).toHaveBeenCalledTimes(1);
-    expect(runMock).toHaveBeenCalledWith('chill lofi for studying');
+    expect(runMock).toHaveBeenCalledWith(
+      'chill lofi for studying',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal) as AbortSignal,
+        deadlineAtMs: expect.any(Number) as number,
+      }),
+    );
   });
 
   it.each([

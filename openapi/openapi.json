@@ -103,7 +103,7 @@
             }
           },
           "504": {
-            "description": "LLM request timed out",
+            "description": "Request or upstream timed out",
             "content": {
               "application/json": {
                 "schema": {
@@ -461,6 +461,7 @@
               "CATALOG_UNAVAILABLE",
               "INSUFFICIENT_TRACKS",
               "RATE_LIMITED",
+              "REQUEST_TIMEOUT",
               "NOT_FOUND",
               "INTERNAL_ERROR"
             ],

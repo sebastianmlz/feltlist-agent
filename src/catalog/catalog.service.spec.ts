@@ -2068,4 +2068,339 @@ describe('CatalogService', () => {
       },
     );
   });
+
+  describe('CA-1 & CA-2: AbortSignal and deadlineAtMs budget propagation', () => {
+    it('CA-1: forwards options.signal into deezerOptions and itunesOptions without mutating options', async () => {
+      const controller = new AbortController();
+      const deezerOptions: DeezerSearchOptions = { limit: 3, timeoutMs: 3000 };
+      const itunesOptions: ItunesSearchOptions = { limit: 2, timeoutMs: 2500 };
+      const options = {
+        deezerOptions,
+        itunesOptions,
+        signal: controller.signal,
+      };
+      const optionsSnapshot = structuredClone({ deezerOptions, itunesOptions });
+
+      const previewlessTrack = createDeezerTrack({
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const { service, searchTracks, findFallback } = createService({
+        searchTracks: () => Promise.resolve([previewlessTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Daft Punk',
+              title: 'Instant Crush',
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch(
+        [{ artist: 'Daft Punk', title: 'Instant Crush' }],
+        options,
+      );
+
+      expect(result.tracks[0]?.previewSource).toBe('itunes');
+      expect(searchTracks).toHaveBeenCalledWith(
+        { artist: 'Daft Punk', title: 'Instant Crush' },
+        { limit: 3, timeoutMs: 3000, signal: controller.signal },
+      );
+      expect(findFallback).toHaveBeenCalledWith(
+        {
+          artist: 'Daft Punk',
+          title: 'Instant Crush',
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        },
+        { limit: 2, timeoutMs: 2500, signal: controller.signal },
+      );
+      expect(deezerOptions).toEqual(optionsSnapshot.deezerOptions);
+      expect(itunesOptions).toEqual(optionsSnapshot.itunesOptions);
+      expect('signal' in deezerOptions).toBe(false);
+      expect('signal' in itunesOptions).toBe(false);
+    });
+
+    it('CA-1: propagates AbortError immediately without calling providers or throwing 503 when options.signal is already aborted', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const { service, searchTracks, findFallback } = createService();
+
+      await expect(
+        service.resolveBatch(
+          [
+            { artist: 'Daft Punk', title: 'One More Time' },
+            { artist: 'Air', title: 'La Femme d Argent' },
+          ],
+          { signal: controller.signal },
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+
+      expect(searchTracks).not.toHaveBeenCalled();
+      expect(findFallback).not.toHaveBeenCalled();
+    });
+
+    it('CA-1: propagates AbortError instead of CATALOG_UNAVAILABLE (503) and skips iTunes when options.signal aborts during Deezer searches', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const controller = new AbortController();
+      const batch = createNumberedBatch(4);
+      const started: string[] = [];
+
+      const { service, findFallback } = createService({
+        catalogConcurrency: 1,
+        searchTracks: (query) => {
+          started.push(query.artist);
+          controller.abort();
+          return Promise.reject(new DeezerClientError('TIMEOUT', 'Request aborted'));
+        },
+      });
+
+      const caught = await service
+        .resolveBatch(
+          batch.map((item) => item.proposal),
+          { concurrency: 1, signal: controller.signal },
+        )
+        .catch((err: unknown) => err);
+
+      expect(caught).not.toBeInstanceOf(DomainException);
+      expect(caught).toMatchObject({ name: 'AbortError' });
+      expect(started).toHaveLength(1);
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it('CA-1: stops scheduling remaining iTunes fallbacks and propagates AbortError when options.signal aborts during Phase 2', async () => {
+      const controller = new AbortController();
+      const batch = createNumberedBatch(3).map((item) => ({
+        proposal: item.proposal,
+        track: { ...item.track, previewUrl: null },
+      }));
+      const trackByKey = new Map(
+        batch.map((item) => [`${item.proposal.artist}::${item.proposal.title}`, item.track]),
+      );
+      const itunesStarted: string[] = [];
+
+      const { service } = createService({
+        catalogConcurrency: 1,
+        searchTracks: (query) =>
+          Promise.resolve([trackByKey.get(`${query.artist}::${query.title}`)!]),
+        findFallback: (query) => {
+          itunesStarted.push(query.artist);
+          controller.abort();
+          return Promise.resolve(null);
+        },
+      });
+
+      const caught = await service
+        .resolveBatch(
+          batch.map((item) => item.proposal),
+          { concurrency: 1, signal: controller.signal },
+        )
+        .catch((err: unknown) => err);
+
+      expect(caught).toMatchObject({ name: 'AbortError' });
+      expect(itunesStarted).toHaveLength(1);
+    });
+
+    it('CA-2: degrades partially when some Deezer searches time out and iTunes returns null with an active signal', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const controller = new AbortController();
+      const validTrack = createDeezerTrack({
+        deezerTrackId: '701',
+        isrc: 'USFL00000701',
+        artist: 'Air',
+        title: 'Sexy Boy',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const { service, findFallback } = createService({
+        searchTracks: (query) => {
+          if (query.artist === 'Slow Artist') {
+            return Promise.reject(new DeezerClientError('TIMEOUT', 'Deezer timeout'));
+          }
+          return Promise.resolve([validTrack]);
+        },
+        findFallback: () => Promise.resolve(null),
+      });
+
+      const result = await service.resolveBatch(
+        [
+          { artist: 'Slow Artist', title: 'Timeout Track' },
+          { artist: 'Air', title: 'Sexy Boy' },
+        ],
+        { signal: controller.signal },
+      );
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: '701',
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.unresolved).toEqual([
+        { proposal: { artist: 'Slow Artist', title: 'Timeout Track' }, reason: 'deezer_error' },
+      ]);
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+    });
+
+    it('CA-2: skips iTunes fallback and logs warning when deadlineAtMs leaves less than 1000 ms', async () => {
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const previewlessTrack = createDeezerTrack({
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([previewlessTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Daft Punk',
+              title: 'Instant Crush',
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Daft Punk', title: 'Instant Crush' }], {
+        deadlineAtMs: fixedNow + 999,
+      });
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(result.tracks).toHaveLength(1);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+    });
+
+    it('CA-2: caps itunesOptions.timeoutMs to remaining budget when deadlineAtMs leaves at least 1000 ms without mutating input options', async () => {
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+      const previewlessTrack = createDeezerTrack({
+        artist: 'Daft Punk',
+        title: 'Instant Crush',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const itunesOptions: ItunesSearchOptions = { limit: 3, timeoutMs: 8000 };
+
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([previewlessTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Daft Punk',
+              title: 'Instant Crush',
+              previewUrl: ITUNES_PREVIEW_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Daft Punk', title: 'Instant Crush' }], {
+        deadlineAtMs: fixedNow + 1500,
+        itunesOptions,
+      });
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(findFallback).toHaveBeenCalledWith(
+        {
+          artist: 'Daft Punk',
+          title: 'Instant Crush',
+          previewUrl: null,
+          coverUrl: DEEZER_COVER_URL,
+        },
+        { limit: 3, timeoutMs: 1500 },
+      );
+      expect(itunesOptions.timeoutMs).toBe(8000);
+      expect(result.tracks[0]?.previewSource).toBe('itunes');
+    });
+
+    it('CA-2: caps deezerOptions.timeoutMs to remaining budget when deadlineAtMs is shorter than configured timeout without mutating input options', async () => {
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+      const track = createDeezerTrack({ artist: 'Daft Punk', title: 'Discovery' });
+      const deezerOptions: DeezerSearchOptions = { limit: 4, timeoutMs: 8000 };
+
+      const { service, searchTracks } = createService({
+        searchTracks: () => Promise.resolve([track]),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Daft Punk', title: 'Discovery' }], {
+        deadlineAtMs: fixedNow + 1500,
+        deezerOptions,
+      });
+
+      expect(searchTracks).toHaveBeenCalledWith(
+        { artist: 'Daft Punk', title: 'Discovery' },
+        { limit: 4, timeoutMs: 1500 },
+      );
+      expect(deezerOptions.timeoutMs).toBe(8000);
+      expect(result.tracks).toHaveLength(1);
+    });
+
+    it('CA-2: caps Deezer timeout to remaining budget using config.httpTimeoutMs and clamps elapsed deadlineAtMs to 1 ms', async () => {
+      const fixedNow = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+      const track = createDeezerTrack({ artist: 'Daft Punk', title: 'Discovery' });
+      const { service, searchTracks } = createService({
+        searchTracks: () => Promise.resolve([track]),
+      });
+
+      await service.resolveBatch([{ artist: 'Daft Punk', title: 'Discovery' }], {
+        deadlineAtMs: fixedNow + 2500,
+      });
+      expect(searchTracks).toHaveBeenLastCalledWith(
+        { artist: 'Daft Punk', title: 'Discovery' },
+        { timeoutMs: 2500 },
+      );
+
+      await service.resolveBatch([{ artist: 'Daft Punk', title: 'Discovery' }], {
+        deadlineAtMs: fixedNow - 500,
+      });
+      expect(searchTracks).toHaveBeenLastCalledWith(
+        { artist: 'Daft Punk', title: 'Discovery' },
+        { timeoutMs: 1 },
+      );
+
+      await service.resolveBatch([{ artist: 'Daft Punk', title: 'Discovery' }], {
+        deadlineAtMs: fixedNow + 20_000,
+        deezerOptions: { limit: 3, timeoutMs: 3000 },
+      });
+      expect(searchTracks).toHaveBeenLastCalledWith(
+        { artist: 'Daft Punk', title: 'Discovery' },
+        { limit: 3, timeoutMs: 3000 },
+      );
+    });
+  });
 });

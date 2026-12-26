@@ -1,7 +1,7 @@
 export { CatalogModule } from './catalog.module';
 export { CatalogService } from './catalog.service';
 export * from './catalog.types';
-export { mapWithConcurrency } from './concurrency';
+export { AsyncSemaphore, mapWithConcurrency, type MapWithConcurrencyOptions } from './concurrency';
 export { DeezerClient } from './deezer.client';
 export { parseDeezerSearchResponse } from './deezer.schema';
 export * from './deezer.types';

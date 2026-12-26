@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { AppConfigService } from '@/config';
+import { createRequestTimeout } from './concurrency';
 import type { FetchLike } from './deezer.types';
 import { parseItunesSearchResponse } from './itunes.schema';
 import {
@@ -90,7 +91,7 @@ export class ItunesClient {
     query: ItunesFallbackQuery,
     options: ItunesSearchOptions = {},
   ): Promise<ItunesFallbackResult | null> {
-    if (!needsItunesFallback(query)) return null;
+    if (options.signal?.aborted || !needsItunesFallback(query)) return null;
     const artist = query.artist?.trim();
     const title = query.title?.trim();
     if (!artist || !title) return null;
@@ -141,8 +142,7 @@ export class ItunesClient {
 
   private async search(term: string, options: ItunesSearchOptions): Promise<ItunesTrack[] | null> {
     const delay = positiveOrDefault(options.timeoutMs, this.config.httpTimeoutMs);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), delay);
+    const { signal, dispose } = createRequestTimeout(delay, options.signal);
     try {
       const url = new URL(`${this.baseUrl.replace(/\/+$/, '')}/search`);
       url.search = new URLSearchParams({
@@ -154,7 +154,7 @@ export class ItunesClient {
       const response = await this.fetchFn(url, {
         method: 'GET',
         headers: { Accept: 'application/json' },
-        signal: controller.signal,
+        signal,
       });
       if (!response.ok) {
         if (response.status === 429) {
@@ -170,16 +170,18 @@ export class ItunesClient {
         return null;
       }
 
-      const tracks = parseItunesSearchResponse(await response.json());
+      const payload: unknown = await response.json();
+      signal.throwIfAborted();
+      const tracks = parseItunesSearchResponse(payload);
       if (tracks === null) this.logger.warn('Invalid iTunes search response');
       return tracks;
     } catch (error) {
-      const reason = controller.signal.aborted ? 'iTunes search timed out' : 'iTunes search failed';
+      const reason = signal.aborted ? 'iTunes search timed out' : 'iTunes search failed';
       const detail = error instanceof Error ? error.message : String(error);
       this.logger.warn(`${reason}: ${detail}`);
       return null;
     } finally {
-      clearTimeout(timer);
+      dispose();
     }
   }
 }

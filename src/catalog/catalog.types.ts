@@ -5,6 +5,7 @@ import type { TrackMatchOptions, TrackProposal } from './track-matcher.types';
 export const CATALOG_DEFAULT_CONCURRENCY = 5;
 export const CATALOG_MIN_CONCURRENCY = 1;
 export const CATALOG_MAX_CONCURRENCY = 20;
+export const CATALOG_MIN_ITUNES_BUDGET_MS = 1_000;
 
 export const PREVIEW_SOURCES = ['deezer', 'itunes', 'none'] as const;
 export type PreviewSource = (typeof PREVIEW_SOURCES)[number];
@@ -96,6 +97,9 @@ export interface CatalogResolveOptions {
    * aportes explícitos de iTunes.
    */
   allowExplicit?: boolean;
+  signal?: AbortSignal;
+  /** Vencimiento global de la solicitud en milisegundos desde epoch. */
+  deadlineAtMs?: number;
 }
 
 export interface CatalogResolutionResult {

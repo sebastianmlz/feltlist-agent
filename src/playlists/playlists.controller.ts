@@ -30,7 +30,10 @@ export class PlaylistsController {
     type: ErrorEnvelopeDto,
     description: 'LLM or catalog unavailable',
   })
-  @ApiGatewayTimeoutResponse({ type: ErrorEnvelopeDto, description: 'LLM request timed out' })
+  @ApiGatewayTimeoutResponse({
+    type: ErrorEnvelopeDto,
+    description: 'Request or upstream timed out',
+  })
   generate(@Body() dto: GeneratePlaylistRequestDto): Promise<GeneratePlaylistResponseDto> {
     return this.playlistsService.generate(dto);
   }

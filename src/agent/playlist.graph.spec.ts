@@ -178,6 +178,7 @@ describe('playlist.graph', () => {
       }>();
       expectTypeOf<PlaylistGraphRunOptions>().toEqualTypeOf<{
         signal?: AbortSignal;
+        deadlineAtMs?: number;
         callbacks?: RunnableConfig['callbacks'];
         tags?: string[];
         metadata?: Record<string, unknown>;
@@ -386,9 +387,12 @@ describe('playlist.graph', () => {
         noMatchProposal,
         deezerErrorProposal,
       ];
-      expect(catalog.resolveBatch).toHaveBeenCalledWith(expectedDedupedProposals, {
-        allowExplicit: false,
-      });
+      expect(catalog.resolveBatch).toHaveBeenCalledWith(
+        expectedDedupedProposals,
+        expect.objectContaining({
+          allowExplicit: false,
+        }),
+      );
 
       const expectedTameWithReason: ResolvedCatalogTrack = {
         ...tameTrack,
@@ -984,9 +988,13 @@ describe('playlist.graph', () => {
 
       expect(llm.generateStructured).toHaveBeenCalledTimes(2);
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
-      expect(catalog.resolveBatch).toHaveBeenNthCalledWith(2, [khruangbinProposal], {
-        allowExplicit: false,
-      });
+      expect(catalog.resolveBatch).toHaveBeenNthCalledWith(
+        2,
+        [khruangbinProposal],
+        expect.objectContaining({
+          allowExplicit: false,
+        }),
+      );
       expect(capturedFillGapsPrompt).toContain('missingTracks: 1');
       expect(capturedFillGapsPrompt).toContain('allowExplicit: false');
       expect(capturedFillGapsPrompt).toContain('excludedArtists: ["Drake"]');
@@ -1584,8 +1592,11 @@ describe('playlist.graph', () => {
       controller.abort();
 
       const caught = await captureRejection(pending);
-      expect(caught).toBeInstanceOf(Error);
-      expect((caught as Error).name).toBe('AbortError');
+      expect(caught).toBeInstanceOf(DomainException);
+      const domainError = caught as DomainException;
+      expect(domainError.code).toBe('REQUEST_TIMEOUT');
+      expect(domainError.getStatus()).toBe(HttpStatus.GATEWAY_TIMEOUT);
+      expect(domainError.message).toBe('Playlist generation timed out');
       expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
     });
   });
@@ -1641,10 +1652,13 @@ describe('playlist.graph', () => {
           timeoutMs: 12_000,
         }),
       );
-      expect(catalog.resolveBatch).toHaveBeenCalledWith([proposal], {
-        concurrency: 2,
-        allowExplicit: true,
-      });
+      expect(catalog.resolveBatch).toHaveBeenCalledWith(
+        [proposal],
+        expect.objectContaining({
+          concurrency: 2,
+          allowExplicit: true,
+        }),
+      );
       expect(customSelectTracks).toHaveBeenCalledTimes(1);
       expect(finalState.metrics.startedAtMs).toBe(1_700_000_000_123);
     });
@@ -1911,9 +1925,83 @@ describe('playlist.graph', () => {
       const caught = await captureRejection(pending);
       expect(capturedSignal).toBeDefined();
       expect(capturedSignal?.aborted).toBe(true);
-      expect(caught).toBeInstanceOf(Error);
-      expect((caught as Error).name).toBe('AbortError');
+      expect(caught).toBeInstanceOf(DomainException);
+      const domainError = caught as DomainException;
+      expect(domainError.code).toBe('REQUEST_TIMEOUT');
+      expect(domainError.getStatus()).toBe(HttpStatus.GATEWAY_TIMEOUT);
+      expect(domainError.message).toBe('Playlist generation timed out');
       expect(catalog.resolveBatch).not.toHaveBeenCalled();
+    });
+
+    it('CA-1: maps already-aborted signal and native AbortError from graph.invoke to 504 REQUEST_TIMEOUT', async () => {
+      const llm = createFakeLlm(() => Promise.reject(new Error('must not be called')));
+      const catalog = createFakeCatalog(() => Promise.reject(new Error('must not be called')));
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+
+      const alreadyAborted = new AbortController();
+      alreadyAborted.abort();
+      const caughtPreAborted = await captureRejection(
+        runner.run('already aborted prompt', { signal: alreadyAborted.signal }),
+      );
+      expect(caughtPreAborted).toBeInstanceOf(DomainException);
+      expect((caughtPreAborted as DomainException).code).toBe('REQUEST_TIMEOUT');
+      expect((caughtPreAborted as DomainException).getStatus()).toBe(HttpStatus.GATEWAY_TIMEOUT);
+      expect(llm.generateStructured).not.toHaveBeenCalled();
+
+      const compiledGraph = (runner as unknown as { graph: CompiledPlaylistGraph }).graph;
+      const invokeSpy = vi.spyOn(compiledGraph, 'invoke').mockRejectedValueOnce(createAbortError());
+      const caughtInvokeAbort = await captureRejection(runner.run('abort inside pregel'));
+
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(caughtInvokeAbort).toBeInstanceOf(DomainException);
+      const domainError = caughtInvokeAbort as DomainException;
+      expect(domainError.code).toBe('REQUEST_TIMEOUT');
+      expect(domainError.getStatus()).toBe(HttpStatus.GATEWAY_TIMEOUT);
+      expect(domainError.message).toBe('Playlist generation timed out');
+    });
+
+    it('CA-1, CA-2: forwards options.deadlineAtMs via configurable.deadlineAtMs to graph.invoke and catalog node', async () => {
+      const deadlineAtMs = FIXED_NOW_MS + 25_000;
+      const track = createTrack();
+      const llm = createFakeLlm(() =>
+        Promise.resolve<PlanAndProposeOutput>({
+          title: 'Deadline Forwarded',
+          moodSummary: 'Verifies configurable deadlineAtMs propagation.',
+          constraints: {
+            targetTrackCount: 1,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['focus'],
+          },
+          proposedTracks: [createProposal()],
+        }),
+      );
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [track] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+      });
+      const compiledGraph = (runner as unknown as { graph: CompiledPlaylistGraph }).graph;
+      const invokeSpy = vi.spyOn(compiledGraph, 'invoke');
+
+      const state = await runner.run('focus music with deadline', { deadlineAtMs });
+
+      expect(state.finalPlaylist?.trackCount).toBe(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        { prompt: 'focus music with deadline', metrics: { startedAtMs: FIXED_NOW_MS } },
+        { configurable: { deadlineAtMs } },
+      );
+      expect(catalog.resolveBatch).toHaveBeenCalledWith(
+        [createProposal()],
+        expect.objectContaining({
+          allowExplicit: true,
+          deadlineAtMs,
+        }),
+      );
     });
 
     it('CA-3: passes undefined invoke options when runner.run is called without optional fields', async () => {

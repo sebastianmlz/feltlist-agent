@@ -19,10 +19,13 @@ import {
 import type { PlaylistGraphStateType, PlaylistGraphUpdateType } from '../state';
 
 export const FILL_GAPS_NODE_NAME = 'fill_gaps';
+export const FILL_GAPS_MIN_REMAINING_BUDGET_MS = 2_000;
 
 export interface FillGapsNodeOptions {
   temperature?: number;
   timeoutMs?: number;
+  now?: () => number;
+  minRemainingBudgetMs?: number;
 }
 
 export type FillGapsNodeFn = (
@@ -74,6 +77,7 @@ export function createFillGapsNode(
 ): FillGapsNodeFn {
   const logger = new Logger(FILL_GAPS_NODE_NAME);
   const { temperature, timeoutMs } = options;
+  const { now = Date.now, minRemainingBudgetMs = FILL_GAPS_MIN_REMAINING_BUDGET_MS } = options;
   const resolvedTemperature =
     typeof temperature === 'number' && Number.isFinite(temperature)
       ? Math.min(2, Math.max(0, temperature))
@@ -86,6 +90,16 @@ export function createFillGapsNode(
     }
 
     const signal = config?.signal;
+    const deadlineAtMs: unknown = config?.configurable?.deadlineAtMs;
+    if (
+      state.validatedTracks.length > 0 &&
+      typeof deadlineAtMs === 'number' &&
+      Number.isFinite(deadlineAtMs) &&
+      deadlineAtMs - now() < minRemainingBudgetMs
+    ) {
+      logger.warn('Skipping retry due to limited remaining time. Keeping first-pass tracks.');
+      return { retryCount: retryCount + 1, pendingProposals: [] };
+    }
     const prompt = buildFillGapsPrompt({ ...state, gapReport });
     const attempt = { retryCount: retryCount + 1, metrics: { llmCallsDelta: 1 } };
     let output: FillGapsOutput;

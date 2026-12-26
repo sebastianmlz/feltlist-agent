@@ -1,0 +1,39 @@
+# Requirements — 018-timeouts-and-degradation
+
+## Objetivo
+
+Garantizar que `POST /playlists/generate` permanezca responsivo cuando Gemini, Deezer o iTunes estén lentos o colgados, aplicando un presupuesto total de tiempo compartido por todos los nodos del grafo, degradación elegante ante timeouts parciales de catálogo y un límite global de concurrencia para Deezer compartido entre requests simultáneos.
+
+## Alcance
+
+- **Incluye:**
+  - Variable de entorno `REQUEST_TIMEOUT_MS` (entero `1000..120000`, default `25000`) validada con Zod en `src/config/env.schema.ts`, expuesta en `AppConfigService.requestTimeoutMs` y documentada en `.env.example`.
+  - Nuevo código de error de dominio `REQUEST_TIMEOUT` (`ERROR_CODES`, HTTP `504 Gateway Timeout`) con el envelope unificado `{ error: { code: "REQUEST_TIMEOUT", message, requestId } }` y actualización de `openapi/openapi.json` vía `pnpm openapi:export`.
+  - Presupuesto de tiempo end-to-end en `PlaylistsService.generate` mediante `AbortController` + timer de `requestTimeoutMs`, propagado como `AbortSignal` a `PlaylistGraphRunner.run` y a todos los nodos con I/O del grafo (`plan_and_propose`, `resolve_catalog` → `CatalogService` → `DeezerClient`/`ItunesClient`, y `fill_gaps`).
+  - Mapeo determinista de la carrera de `AbortSignal` en LangGraph (`AbortError` vs `DomainException`) hacia `DomainException('REQUEST_TIMEOUT', ..., 504)` para que ningún request quede colgado ni devuelva `500 INTERNAL_ERROR` por un `AbortError` sin capturar.
+  - Degradación elegante ante timeouts parciales de Deezer o timeouts de iTunes (dentro del presupuesto global), devolviendo una playlist válida HTTP `200` con las pistas disponibles (`previewUrl: null`, `previewSource: "none"` cuando falla iTunes), y omisión proactiva de trabajo opcional (fallback de iTunes y reintento `fill_gaps`) cuando el presupuesto de tiempo restante es insuficiente y ya existen pistas válidas.
+  - Límite de concurrencia **a nivel de proceso** para las búsquedas a Deezer (`AsyncSemaphore` en `DeezerClient` dimensionado por `CATALOG_CONCURRENCY`), de modo que múltiples requests HTTP simultáneos compartan el cupo de peticiones en vuelo sin exceder la cuota del proveedor y liberen/cancelen turnos limpiamente si vence su `AbortSignal`.
+  - Tests unitarios y suite E2E 100% offline (`test/resilience.e2e-spec.ts`) cubriendo timeouts globales, timeouts parciales de Deezer/iTunes y concurrencia simultánea compartida en Deezer.
+- **No incluye (para después):**
+  - Cancelación por desconexión temprana del socket HTTP del cliente (`req.on('close')`).
+  - Persistencia o coordinación distribuida del semáforo de Deezer entre múltiples réplicas (Redis); en v1.0.0 MVP el límite es a nivel de proceso Node.js.
+  - Circuit breaker avanzado para Deezer o reintentos con backoff exponencial sobre llamadas individuales.
+  - Suite E2E exhaustiva de todos los caminos funcionales del grafo (issue #17).
+
+## Criterios de aceptación
+
+- **CA-1:** Dado un presupuesto global configurado en `REQUEST_TIMEOUT_MS` (default `25000` ms) compartido entre todos los nodos del grafo, cuando Gemini, Deezer o iTunes tardan más que ese presupuesto en `POST /playlists/generate`, entonces el servidor aborta el trabajo en vuelo vía `AbortSignal` y responde HTTP `504` con header `x-request-id` y body `{ error: { code: "REQUEST_TIMEOUT", message: <string>, requestId: <string> } }` sin dejar la respuesta HTTP colgada ni escapar un `AbortError` como `500`.
+- **CA-2:** Dado un request a `POST /playlists/generate` dentro del presupuesto global `REQUEST_TIMEOUT_MS`, cuando parte de las búsquedas a Deezer expiran por timeout individual (`HTTP_TIMEOUT_MS`), cuando las llamadas de fallback a iTunes expiran por timeout, o cuando el presupuesto restante es insuficiente para trabajo opcional (fallback de iTunes o reintento `fill_gaps` teniendo ya pistas válidas), entonces el sistema omite el trabajo opcional restante, conserva las pistas resueltas disponibles (manteniendo `previewUrl: null`, `previewSource: "none"` donde faltó iTunes) y responde HTTP `200` con una playlist válida que cumple el contrato v1.0.0.
+- **CA-3:** Dada una configuración `CATALOG_CONCURRENCY = N`, cuando múltiples requests simultáneos a `POST /playlists/generate` (o múltiples lotes concurrentes sobre el mismo `DeezerClient`) consultan Deezer al mismo tiempo, entonces el total de peticiones HTTP simultáneas en vuelo hacia Deezer en todo el proceso nunca supera `N`, y cualquier llamada cancelada por `AbortSignal` mientras espera turno abandona la cola sin consumir ni fugar slots.
+- **CA-4:** Existen tests unitarios (`pnpm test`) y E2E 100% offline (`pnpm test:e2e`) que verifican el presupuesto global (`504 REQUEST_TIMEOUT`), la cancelación en vuelo por `AbortSignal`, la degradación ante timeouts parciales de Deezer e iTunes (`200 OK`) y el límite global compartido de Deezer bajo requests concurrentes, sin realizar ninguna llamada real a Gemini, Deezer o iTunes ni romper los tests existentes.
+
+## Casos límite y errores
+
+- **Carrera entre LangGraph Pregel y `GeminiLlmProvider` al disparar `AbortSignal`:** Cuando `graph.invoke(input, { signal })` recibe aborto a mitad de un nodo, LangGraph puede rechazar con un `AbortError` nativo antes de que el nodo devuelva un `DomainException`. El runner y el servicio deben traducir consistentemente ese `AbortError` a `DomainException('REQUEST_TIMEOUT', ..., 504)` sin dejar timers abiertos ni rechazos no manejados (`UnhandledPromiseRejection`).
+- **Timeout individual del LLM vs timeout global del request:** Si `GeminiLlmProvider` expira por su timeout individual (`HTTP_TIMEOUT_MS`) **antes** de que venza `REQUEST_TIMEOUT_MS`, en `plan_and_propose` se conserva `DomainException('LLM_UNAVAILABLE', ..., 504)` (y en `fill_gaps` con pistas válidas previas, degrada conservando las pistas de la primera pasada). Si lo que expiró fue `REQUEST_TIMEOUT_MS`, la respuesta es `504 REQUEST_TIMEOUT`.
+- **Aborto global durante `resolve_catalog`:** Si el `AbortSignal` global dispara durante las búsquedas de Deezer o el fallback de iTunes, `CatalogService` no debe enmascararlo como `503 CATALOG_UNAVAILABLE` ni iniciar nuevos fallbacks de iTunes; debe detener el scheduling de ítems pendientes y propagar `AbortError` para responder `504 REQUEST_TIMEOUT`.
+- **Timeout de todos los candidatos de Deezer (sin aborto global):** Si el 100% de las propuestas válidas falla en Deezer por timeout individual o error del proveedor antes de vencer `REQUEST_TIMEOUT_MS`, se mantiene `503 CATALOG_UNAVAILABLE` (en primera pasada) o degradación con pistas previas (en segunda pasada).
+- **Presupuesto restante insuficiente para trabajo opcional (`iTunes fallback` / `fill_gaps`):** Si ya se resolvieron pistas válidas en Deezer pero el tiempo restante hasta el deadline global es menor al umbral mínimo configurado (`1000` ms para fallback de iTunes, `2000` ms para reintento `fill_gaps`), el sistema omite esa fase opcional (sin llamar a iTunes ni a Gemini por segunda vez) y cierra la playlist con HTTP `200` en lugar de agotar el presupuesto global con `504`.
+- **Cuota de iTunes ante señal ya abortada:** Si `ItunesClient.findFallback` recibe un `signal` ya abortado, debe retornar `null` de inmediato **sin** consumir un slot de la ventana deslizante de 20 req/min (`reserveRequest`).
+- **Cola del semáforo de Deezer bajo timeout/aborto:** Si una llamada espera turno en el semáforo global de Deezer y su `timeoutMs` local o su `signal` externo expiran antes de obtener slot, debe removerse de la cola inmediatamente, limpiar listeners/timers y no bloquear ni fugar permisos para los demás requests concurrentes.
+- **Limpieza de timers:** El timer de `REQUEST_TIMEOUT_MS` en `PlaylistsService` y los timers locales de `DeezerClient`/`ItunesClient` deben limpiarse siempre en `finally` (también en respuestas rápidas `200` o errores `4xx/5xx`) para evitar fugas de handles abiertos en producción y en Vitest.

@@ -1,4 +1,5 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
+import { DomainException } from '@/common/errors';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { END, START, StateGraph } from '@langchain/langgraph';
 import { CatalogService } from '@/catalog';
@@ -56,6 +57,7 @@ export interface PlaylistGraphOptions {
 
 export interface PlaylistGraphRunOptions {
   signal?: AbortSignal;
+  deadlineAtMs?: number;
   callbacks?: RunnableConfig['callbacks'];
   tags?: string[];
   metadata?: Record<string, unknown>;
@@ -103,7 +105,10 @@ export function compilePlaylistGraph(
       createResolveCatalogNode(deps.catalogResolver, options?.resolveCatalog),
     )
     .addNode(VALIDATE_AND_FIT_NODE_NAME, createValidateAndFitNode(options?.validateAndFit))
-    .addNode(FILL_GAPS_NODE_NAME, createFillGapsNode(deps.llmProvider, options?.fillGaps))
+    .addNode(
+      FILL_GAPS_NODE_NAME,
+      createFillGapsNode(deps.llmProvider, { now: options?.now, ...options?.fillGaps }),
+    )
     .addNode(ASSEMBLE_RESPONSE_NODE_NAME, createAssembleResponseNode(assembleResponseOptions))
     .addEdge(START, PLAN_AND_PROPOSE_NODE_NAME)
     .addEdge(PLAN_AND_PROPOSE_NODE_NAME, RESOLVE_CATALOG_NODE_NAME)
@@ -131,14 +136,38 @@ export class PlaylistGraphRunner {
     this.graph = compilePlaylistGraph({ llmProvider, catalogResolver }, options);
   }
 
-  run(prompt: string, options?: PlaylistGraphRunOptions): Promise<PlaylistGraphStateType> {
+  async run(prompt: string, options?: PlaylistGraphRunOptions): Promise<PlaylistGraphStateType> {
     const input: PlaylistGraphUpdateType = { prompt, metrics: { startedAtMs: this.now() } };
-    const invokeOptions: PlaylistGraphRunOptions = {};
+    const invokeOptions: RunnableConfig = {};
+    if (options?.deadlineAtMs !== undefined)
+      invokeOptions.configurable = { deadlineAtMs: options.deadlineAtMs };
     if (options?.signal !== undefined) invokeOptions.signal = options.signal;
     if (options?.callbacks !== undefined) invokeOptions.callbacks = options.callbacks;
     if (options?.tags !== undefined) invokeOptions.tags = options.tags;
     if (options?.metadata !== undefined) invokeOptions.metadata = options.metadata;
     if (options?.runName !== undefined) invokeOptions.runName = options.runName;
-    return this.graph.invoke(input, Object.keys(invokeOptions).length ? invokeOptions : undefined);
+    try {
+      options?.signal?.throwIfAborted();
+      const state = await this.graph.invoke(
+        input,
+        Object.keys(invokeOptions).length ? invokeOptions : undefined,
+      );
+      options?.signal?.throwIfAborted();
+      return state;
+    } catch (error) {
+      if (
+        options?.signal?.aborted ||
+        (error instanceof Error &&
+          !(error instanceof DomainException) &&
+          error.name === 'AbortError')
+      ) {
+        throw new DomainException(
+          'REQUEST_TIMEOUT',
+          'Playlist generation timed out',
+          HttpStatus.GATEWAY_TIMEOUT,
+        );
+      }
+      throw error;
+    }
   }
 }

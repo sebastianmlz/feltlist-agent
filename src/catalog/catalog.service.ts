@@ -2,6 +2,7 @@ import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { DomainException } from '@/common/errors';
 import { AppConfigService } from '@/config';
 import {
+  CATALOG_MIN_ITUNES_BUDGET_MS,
   DEEZER_ATTRIBUTION,
   ITUNES_ATTRIBUTION,
   type CatalogResolutionResult,
@@ -10,7 +11,7 @@ import {
   type ResolvedCatalogTrack,
   type UnresolvedCatalogProposal,
 } from './catalog.types';
-import { mapWithConcurrency, normalizeConcurrency } from './concurrency';
+import { mapWithConcurrency, normalizeConcurrency, throwIfAborted } from './concurrency';
 import { DeezerClient } from './deezer.client';
 import { DeezerClientError, type DeezerTrack } from './deezer.types';
 import { ItunesClient } from './itunes.client';
@@ -59,6 +60,8 @@ export class CatalogService {
     proposals: readonly CatalogTrackProposal[],
     options: CatalogResolveOptions = {},
   ): Promise<CatalogResolutionResult> {
+    const { signal, deadlineAtMs } = options;
+    throwIfAborted(signal);
     const valid: { proposal: CatalogTrackProposal; index: number }[] = [];
     const failures: UnresolvedCatalogProposal[] = [];
     proposals.forEach((proposal, index) => {
@@ -78,21 +81,29 @@ export class CatalogService {
 
     const concurrency = normalizeConcurrency(options.concurrency, this.config.catalogConcurrency);
     const preferClean = options.allowExplicit === false;
-    const batchOptions = preferClean
-      ? {
-          ...options,
-          matchOptions: { ...options.matchOptions, preferClean: true },
-          itunesOptions: { ...options.itunesOptions, allowExplicit: false },
+    const batchOptions = { ...options };
+    if (preferClean) {
+      batchOptions.matchOptions = { ...options.matchOptions, preferClean: true };
+      batchOptions.itunesOptions = { ...options.itunesOptions, allowExplicit: false };
+    }
+    if (signal) {
+      batchOptions.deezerOptions = { ...options.deezerOptions, signal };
+      batchOptions.itunesOptions = { ...batchOptions.itunesOptions, signal };
+    }
+    const matches = await mapWithConcurrency(
+      valid,
+      concurrency,
+      async ({ proposal, index }) => {
+        const result = await this.searchDeezer(proposal, batchOptions);
+        if ('proposal' in result) {
+          failures[index] = result;
+          return null;
         }
-      : options;
-    const matches = await mapWithConcurrency(valid, concurrency, async ({ proposal, index }) => {
-      const result = await this.searchDeezer(proposal, batchOptions);
-      if ('proposal' in result) {
-        failures[index] = result;
-        return null;
-      }
-      return result;
-    });
+        return result;
+      },
+      { signal },
+    );
+    throwIfAborted(signal);
 
     // Los índices originales conservan el orden incluso si las búsquedas terminan desordenadas.
     const unresolved = failures.filter(Boolean);
@@ -110,11 +121,30 @@ export class CatalogService {
     const tracks = preferClean
       ? deduplicateTracks(matchedTracks, { preferClean: true })
       : deduplicateTracks(matchedTracks);
+    const missing = tracks.filter(
+      (track) => needsItunesFallback(track) && !(preferClean && track.explicit),
+    );
+    if (missing.length && deadlineAtMs !== undefined) {
+      const remainingMs = deadlineAtMs - Date.now();
+      if (remainingMs < CATALOG_MIN_ITUNES_BUDGET_MS) {
+        this.logger.warn('Skipping iTunes fallback due to limited remaining time.');
+        return buildResult(proposals.length, unresolved, tracks);
+      }
+      batchOptions.itunesOptions = {
+        ...batchOptions.itunesOptions,
+        timeoutMs: Math.min(
+          options.itunesOptions?.timeoutMs ?? this.config.httpTimeoutMs,
+          remainingMs,
+        ),
+      };
+    }
     const used = await mapWithConcurrency(
-      tracks.filter((track) => needsItunesFallback(track) && !(preferClean && track.explicit)),
+      missing,
       concurrency,
       (track) => this.completeTrack(track, batchOptions),
+      { signal },
     );
+    throwIfAborted(signal);
     return buildResult(proposals.length, unresolved, tracks, used.filter(Boolean).length);
   }
 
@@ -124,10 +154,19 @@ export class CatalogService {
   ): Promise<ResolvedCatalogTrack | UnresolvedCatalogProposal> {
     const { artist, title, reason } = proposal;
     const query = { artist, title };
+    let deezerOptions = options.deezerOptions;
+    if (options.deadlineAtMs !== undefined) {
+      const remainingMs = Math.max(1, options.deadlineAtMs - Date.now());
+      deezerOptions = {
+        ...deezerOptions,
+        timeoutMs: Math.min(deezerOptions?.timeoutMs ?? this.config.httpTimeoutMs, remainingMs),
+      };
+    }
     let candidates: DeezerTrack[];
     try {
-      candidates = await this.deezerClient.searchTracks(query, options.deezerOptions);
+      candidates = await this.deezerClient.searchTracks(query, deezerOptions);
     } catch (error) {
+      throwIfAborted(options.signal);
       if (!(error instanceof DeezerClientError)) throw error;
       this.logger.warn(
         `Deezer search failed for ${artist} - ${title} (${error.reason}): ${error.message}`,
@@ -172,6 +211,7 @@ export class CatalogService {
         options.itunesOptions,
       );
     } catch (error) {
+      throwIfAborted(options.signal);
       this.logger.warn(`iTunes fallback failed for ${artist} - ${title}: ${String(error)}`);
       return false;
     }

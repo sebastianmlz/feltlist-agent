@@ -149,6 +149,12 @@ function createDeferred<T>(): {
   return { promise, resolve };
 }
 
+async function flushMicrotasks(ticks = 5): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
+}
+
 function createFallbackQuery(overrides: Partial<Parameters<ItunesClient['findFallback']>[0]> = {}) {
   return {
     artist: 'Bob Marley',
@@ -1936,6 +1942,122 @@ describe('ItunesClient', () => {
       expect(catalog.ITUNES_BASE_URL_TOKEN).toBe(ITUNES_BASE_URL_TOKEN);
       expect(catalog.ITUNES_NOW_TOKEN).toBe(ITUNES_NOW_TOKEN);
       expect(catalog.ITUNES_RATE_LIMIT_OPTIONS_TOKEN).toBe(ITUNES_RATE_LIMIT_OPTIONS_TOKEN);
+    });
+  });
+
+  describe('external AbortSignal', () => {
+    it('CA-1: returns null immediately without calling fetch or consuming sliding window quota when options.signal is already aborted', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clock = createFakeClock(0);
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockImplementation(() => Promise.resolve(createItunesResponse([createRawItunesSong()])));
+      const client = new ItunesClient(createConfig(), fetchFn, ITUNES_DEFAULT_BASE_URL, clock.now, {
+        maxRequestsPerWindow: 1,
+        windowMs: 60_000,
+      });
+
+      const abortedController = new AbortController();
+      abortedController.abort();
+
+      expect(
+        await client.findFallback(createFallbackQuery(), { signal: abortedController.signal }),
+      ).toBeNull();
+      expect(fetchFn).not.toHaveBeenCalled();
+
+      // The single quota slot must still be available after the pre-aborted call.
+      expect(await client.findFallback(createFallbackQuery())).not.toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+
+      expect(await client.findFallback(createFallbackQuery())).toBeNull();
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('CA-2: cancels in-flight fetch, warns, cleans up timer and listener, and returns null when options.signal aborts mid-request', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+      const { fetchFn, getSignal } = createAbortableFetch();
+      const client = new ItunesClient(createConfig(5000), fetchFn);
+
+      const externalController = new AbortController();
+      const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+      const promise = client.findFallback(createFallbackQuery(), {
+        signal: externalController.signal,
+      });
+
+      await flushMicrotasks();
+      expect(getSignal()?.aborted).toBe(false);
+
+      externalController.abort();
+      const result = await promise;
+
+      expect(result).toBeNull();
+      expect(getSignal()?.aborted).toBe(true);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-2: cleans up external signal abort listener after a successful findFallback response', async () => {
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValue(createItunesResponse([createRawItunesSong()]));
+      const client = new ItunesClient(createConfig(5000), fetchFn);
+      const externalController = new AbortController();
+      const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+      const result = await client.findFallback(createFallbackQuery(), {
+        signal: externalController.signal,
+      });
+
+      expect(result).not.toBeNull();
+      expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    });
+
+    it('CA-2: returns null and cleans up timer and listener when options.signal aborts while reading response.json()', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+      const abortError = new DOMException('The operation was aborted', 'AbortError');
+      let capturedSignal: AbortSignal | null | undefined;
+      const fetchFn = vi.fn<FetchLike>((_input, init) => {
+        capturedSignal = init?.signal;
+        const response = createItunesResponse([]);
+        vi.spyOn(response, 'json').mockImplementation(
+          () =>
+            new Promise<unknown>((_resolve, reject) => {
+              const signal = init?.signal;
+              if (signal?.aborted) {
+                reject(abortError);
+                return;
+              }
+              signal?.addEventListener('abort', () => reject(abortError), { once: true });
+            }),
+        );
+        return Promise.resolve(response);
+      });
+      const client = new ItunesClient(createConfig(5000), fetchFn);
+      const externalController = new AbortController();
+      const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+      const promise = client.findFallback(createFallbackQuery(), {
+        signal: externalController.signal,
+      });
+
+      await flushMicrotasks();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      externalController.abort();
+      expect(await promise).toBeNull();
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 });

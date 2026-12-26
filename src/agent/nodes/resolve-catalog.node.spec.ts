@@ -967,4 +967,90 @@ describe('resolve-catalog.node', () => {
       expect(warnSpy).not.toHaveBeenCalled();
     });
   });
+
+  describe('CA-1 & CA-2: AbortSignal and deadlineAtMs forwarding', () => {
+    it('CA-1, CA-2: forwards config.signal and config.configurable.deadlineAtMs into batchOptions without mutating resolveOptions', async () => {
+      const controller = new AbortController();
+      const deadlineAtMs = 1_700_000_025_000;
+      const resolveOptions: NonNullable<ResolveCatalogNodeOptions['resolveOptions']> = {
+        concurrency: 2,
+      };
+      const optionsSnapshot = structuredClone(resolveOptions);
+      const fake = createFakeCatalogResolver(() =>
+        Promise.resolve(createResolutionResult({ tracks: [createTrack()] })),
+      );
+      const node = createResolveCatalogNode(fake.resolver, { resolveOptions });
+
+      await node(
+        createInitialState({
+          constraints: { ...DEFAULT_CONSTRAINTS, allowExplicit: false },
+          pendingProposals: [createProposal()],
+        }),
+        {
+          signal: controller.signal,
+          configurable: { deadlineAtMs },
+        },
+      );
+
+      const [, receivedOptions] = getFirstCall(fake.resolveBatch);
+      expect(receivedOptions).toEqual({
+        concurrency: 2,
+        allowExplicit: false,
+        signal: controller.signal,
+        deadlineAtMs,
+      });
+      expect(resolveOptions).toEqual(optionsSnapshot);
+      expect('signal' in resolveOptions).toBe(false);
+      expect('deadlineAtMs' in resolveOptions).toBe(false);
+    });
+
+    it('CA-2: omits deadlineAtMs when config.configurable.deadlineAtMs is missing or non-finite', async () => {
+      for (const badDeadline of [undefined, Number.NaN, Number.POSITIVE_INFINITY, '12345']) {
+        const fake = createFakeCatalogResolver(() =>
+          Promise.resolve(createResolutionResult({ tracks: [createTrack()] })),
+        );
+        const node = createResolveCatalogNode(fake.resolver);
+
+        await node(
+          createInitialState({ pendingProposals: [createProposal()] }),
+          badDeadline === undefined ? {} : { configurable: { deadlineAtMs: badDeadline } },
+        );
+
+        const [, receivedOptions] = getFirstCall(fake.resolveBatch);
+        expect('deadlineAtMs' in (receivedOptions ?? {})).toBe(false);
+      }
+    });
+
+    it('CA-1: propagates abort and CATALOG_UNAVAILABLE errors instead of degrading when config.signal is aborted', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const controller = new AbortController();
+      controller.abort();
+
+      const abortError = new DOMException('Aborted', 'AbortError');
+      const catalogError = new DomainException(
+        'CATALOG_UNAVAILABLE',
+        'Catalog unavailable',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+
+      for (const error of [abortError, catalogError]) {
+        const fake = createFakeCatalogResolver(() => Promise.reject(error));
+        const node = createResolveCatalogNode(fake.resolver);
+
+        const caught = await captureRejection(
+          node(
+            createInitialState({
+              pendingProposals: [createProposal({ artist: 'Tame Impala', title: 'Let It Happen' })],
+              resolvedTracks: [createTrack()],
+            }),
+            { signal: controller.signal },
+          ),
+        );
+
+        expect(caught).toBe(error);
+      }
+
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
 });

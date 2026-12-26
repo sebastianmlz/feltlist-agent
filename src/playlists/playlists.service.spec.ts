@@ -1,12 +1,15 @@
 import 'reflect-metadata';
 import { HttpStatus } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlaylistGraphRunner, type AssembledPlaylist, type PlaylistGraphStateType } from '@/agent';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { DomainException } from '@/common';
+import { AppConfigService, parseEnv } from '@/config';
 import type { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
 import { PlaylistsService } from './playlists.service';
+
+const TEST_REQUEST_TIMEOUT_MS = 1_500;
 
 function createAssembledPlaylist(): AssembledPlaylist {
   return {
@@ -106,6 +109,9 @@ describe('PlaylistsService', () => {
   beforeEach(async () => {
     runMock.mockReset();
 
+    const config = new AppConfigService(
+      parseEnv({ REQUEST_TIMEOUT_MS: String(TEST_REQUEST_TIMEOUT_MS) }),
+    );
     const moduleRef = await Test.createTestingModule({
       providers: [
         PlaylistsService,
@@ -113,24 +119,80 @@ describe('PlaylistsService', () => {
           provide: PlaylistGraphRunner,
           useValue: { run: runMock },
         },
+        {
+          provide: AppConfigService,
+          useValue: config,
+        },
       ],
     }).compile();
 
     service = moduleRef.get(PlaylistsService);
   });
 
-  it('CA-1: delegates dto.prompt to PlaylistGraphRunner.run and returns finalPlaylist unchanged', async () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('CA-1: delegates dto.prompt with signal and deadlineAtMs to PlaylistGraphRunner.run and returns finalPlaylist unchanged', async () => {
+    const fixedNow = 1_700_000_000_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+
     const playlist = createAssembledPlaylist();
     const dto: GeneratePlaylistRequestDto = {
       prompt: 'upbeat indie rock for a morning run',
     };
-    runMock.mockResolvedValue(createGraphState(dto.prompt, playlist));
+    runMock.mockImplementation((_prompt, options) => {
+      expect(options?.signal).toBeInstanceOf(AbortSignal);
+      expect(options?.signal?.aborted).toBe(false);
+      expect(options?.deadlineAtMs).toBe(fixedNow + TEST_REQUEST_TIMEOUT_MS);
+      return Promise.resolve(createGraphState(dto.prompt, playlist));
+    });
 
     const result = await service.generate(dto);
 
     expect(runMock).toHaveBeenCalledTimes(1);
-    expect(runMock).toHaveBeenCalledWith(dto.prompt);
+    expect(runMock).toHaveBeenCalledWith(dto.prompt, {
+      signal: expect.any(AbortSignal) as AbortSignal,
+      deadlineAtMs: fixedNow + TEST_REQUEST_TIMEOUT_MS,
+    });
     expect(result).toBe(playlist);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('CA-1: aborts signal and rejects with 504 REQUEST_TIMEOUT when requestTimeoutMs elapses before graphRunner resolves', async () => {
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    let rejectLate: ((reason?: unknown) => void) | undefined;
+
+    runMock.mockImplementation((_prompt, options) => {
+      capturedSignal = options?.signal;
+      return new Promise((_resolve, reject) => {
+        rejectLate = reject;
+      });
+    });
+
+    const dto: GeneratePlaylistRequestDto = { prompt: 'slow request prompt' };
+    const caughtPromise = service.generate(dto).catch((err: unknown) => err);
+
+    await vi.advanceTimersByTimeAsync(TEST_REQUEST_TIMEOUT_MS - 1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const caught = await caughtPromise;
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(caught).toBeInstanceOf(DomainException);
+    const domainError = caught as DomainException;
+    expect(domainError.code).toBe('REQUEST_TIMEOUT');
+    expect(domainError.getStatus()).toBe(HttpStatus.GATEWAY_TIMEOUT);
+    expect(domainError.message).toBe('Playlist generation timed out');
+    expect(vi.getTimerCount()).toBe(0);
+
+    // A late rejection from the losing promise must not trigger an unhandled rejection.
+    rejectLate?.(new Error('late downstream abort'));
+    await Promise.resolve();
   });
 
   it.each([
@@ -175,13 +237,18 @@ describe('PlaylistsService', () => {
         HttpStatus.SERVICE_UNAVAILABLE,
       ),
     },
-  ])('CA-4: rethrows DomainException unchanged ($label)', async ({ error }) => {
+  ])('CA-4: rethrows DomainException unchanged ($label) and clears timer', async ({ error }) => {
+    vi.useFakeTimers();
     const dto: GeneratePlaylistRequestDto = { prompt: 'chill lofi beats' };
     runMock.mockRejectedValue(error);
 
     await expect(service.generate(dto)).rejects.toBe(error);
     expect(runMock).toHaveBeenCalledTimes(1);
-    expect(runMock).toHaveBeenCalledWith(dto.prompt);
+    expect(runMock).toHaveBeenCalledWith(dto.prompt, {
+      signal: expect.any(AbortSignal) as AbortSignal,
+      deadlineAtMs: expect.any(Number) as number,
+    });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('CA-4: throws DomainException INTERNAL_ERROR (500) when finalPlaylist is null', async () => {

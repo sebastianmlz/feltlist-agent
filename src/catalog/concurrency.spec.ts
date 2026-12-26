@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   CATALOG_DEFAULT_CONCURRENCY,
   CATALOG_MAX_CONCURRENCY,
@@ -23,8 +23,14 @@ import type {
   UnresolvedCatalogProposal,
   UnresolvedCatalogReason,
 } from './catalog.types';
-import { mapWithConcurrency, normalizeConcurrency } from './concurrency';
+import {
+  AsyncSemaphore,
+  createRequestTimeout,
+  mapWithConcurrency,
+  normalizeConcurrency,
+} from './concurrency';
 import type { DeezerSearchOptions } from './deezer.types';
+import * as catalog from './index';
 import type { ItunesSearchOptions } from './itunes.types';
 import type { TrackMatchOptions, TrackProposal } from './track-matcher.types';
 
@@ -96,6 +102,8 @@ describe('catalog.types', () => {
       itunesOptions?: ItunesSearchOptions;
       matchOptions?: TrackMatchOptions;
       allowExplicit?: boolean;
+      signal?: AbortSignal;
+      deadlineAtMs?: number;
     }>();
 
     const proposal: CatalogTrackProposal = {
@@ -407,5 +415,383 @@ describe('mapWithConcurrency', () => {
     expect(seen).toContainEqual({ item: 'first', index: 0 });
     expect(seen).toContainEqual({ item: 'second', index: 1 });
     expect(seen).toContainEqual({ item: 'third', index: 2 });
+  });
+
+  it('CA-1: rejects immediately with AbortError without invoking worker when options.signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const worker = vi.fn((item: number) => Promise.resolve(item * 2));
+
+    await expect(
+      mapWithConcurrency([1, 2, 3], 2, worker, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(worker).not.toHaveBeenCalled();
+  });
+
+  it('CA-1: stops scheduling new items and rejects with AbortError when options.signal aborts mid-batch', async () => {
+    const items = [0, 1, 2, 3, 4];
+    const deferreds = items.map(() => createDeferred<string>());
+    const started: number[] = [];
+    const controller = new AbortController();
+
+    const pending = mapWithConcurrency(
+      items,
+      2,
+      async (_item, index) => {
+        started.push(index);
+        return deferreds[index]!.promise;
+      },
+      { signal: controller.signal },
+    );
+
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+
+    controller.abort();
+    deferreds[0]!.resolve('ok-0');
+    deferreds[1]!.resolve('ok-1');
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(started).toEqual([0, 1]);
+  });
+
+  it('CA-1: rejects with AbortError when options.signal aborts and in-flight workers reject with AbortError', async () => {
+    const items = [0, 1, 2];
+    const started: number[] = [];
+    const controller = new AbortController();
+
+    const pending = mapWithConcurrency(
+      items,
+      2,
+      async (_item, index) => {
+        started.push(index);
+        return new Promise<string>((_resolve, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      },
+      { signal: controller.signal },
+    );
+
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(started).toEqual([0, 1]);
+  });
+});
+
+describe('AsyncSemaphore', () => {
+  it('CA-3: normalizes limit to 1..20 and defaults invalid values to 5', () => {
+    expect(new AsyncSemaphore(0).limit).toBe(CATALOG_DEFAULT_CONCURRENCY);
+    expect(new AsyncSemaphore(-3).limit).toBe(CATALOG_DEFAULT_CONCURRENCY);
+    expect(new AsyncSemaphore(Number.NaN).limit).toBe(CATALOG_DEFAULT_CONCURRENCY);
+    expect(new AsyncSemaphore(99).limit).toBe(CATALOG_MAX_CONCURRENCY);
+    expect(new AsyncSemaphore(3.8).limit).toBe(3);
+
+    const semaphore = new AsyncSemaphore(3);
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+  });
+
+  it('CA-3: enforces maximum in-flight limit across concurrent run calls', async () => {
+    const semaphore = new AsyncSemaphore(3);
+    const deferreds = Array.from({ length: 9 }, () => createDeferred<number>());
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const tasks = deferreds.map((deferred, index) =>
+      semaphore.run(async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await deferred.promise;
+          return index;
+        } finally {
+          inFlight -= 1;
+        }
+      }),
+    );
+
+    await flushMicrotasks();
+    expect(inFlight).toBe(3);
+    expect(maxInFlight).toBe(3);
+    expect(semaphore.inFlight).toBe(3);
+    expect(semaphore.queued).toBe(6);
+
+    deferreds[2]!.resolve(2);
+    deferreds[1]!.resolve(1);
+    deferreds[0]!.resolve(0);
+    await flushMicrotasks();
+    expect(semaphore.inFlight).toBe(3);
+    expect(semaphore.queued).toBe(3);
+    expect(maxInFlight).toBe(3);
+
+    deferreds[5]!.resolve(5);
+    deferreds[4]!.resolve(4);
+    deferreds[3]!.resolve(3);
+    await flushMicrotasks();
+    expect(semaphore.inFlight).toBe(3);
+    expect(semaphore.queued).toBe(0);
+    expect(maxInFlight).toBe(3);
+
+    deferreds[8]!.resolve(8);
+    deferreds[7]!.resolve(7);
+    deferreds[6]!.resolve(6);
+
+    const results = await Promise.all(tasks);
+    expect(results).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(maxInFlight).toBe(3);
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+  });
+
+  it('CA-3: grants queued waiters strictly in FIFO order', async () => {
+    const semaphore = new AsyncSemaphore(1);
+    const grantOrder: string[] = [];
+
+    const releaseFirst = await semaphore.acquire();
+    grantOrder.push('first');
+
+    const secondPromise = semaphore.acquire().then((release) => {
+      grantOrder.push('second');
+      return release;
+    });
+    const thirdPromise = semaphore.acquire().then((release) => {
+      grantOrder.push('third');
+      return release;
+    });
+    const fourthPromise = semaphore.acquire().then((release) => {
+      grantOrder.push('fourth');
+      return release;
+    });
+
+    expect(semaphore.inFlight).toBe(1);
+    expect(semaphore.queued).toBe(3);
+
+    releaseFirst();
+    const releaseSecond = await secondPromise;
+    expect(grantOrder).toEqual(['first', 'second']);
+    expect(semaphore.queued).toBe(2);
+
+    releaseSecond();
+    const releaseThird = await thirdPromise;
+    expect(grantOrder).toEqual(['first', 'second', 'third']);
+    expect(semaphore.queued).toBe(1);
+
+    releaseThird();
+    const releaseFourth = await fourthPromise;
+    expect(grantOrder).toEqual(['first', 'second', 'third', 'fourth']);
+    expect(semaphore.queued).toBe(0);
+
+    releaseFourth();
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+  });
+
+  it('CA-3: makes release() idempotent without underflowing inFlight or over-granting waiters', async () => {
+    const semaphore = new AsyncSemaphore(2);
+
+    const release1 = await semaphore.acquire();
+    const release2 = await semaphore.acquire();
+
+    let thirdGranted = false;
+    let fourthGranted = false;
+
+    const thirdPromise = semaphore.acquire().then((release) => {
+      thirdGranted = true;
+      return release;
+    });
+    const fourthPromise = semaphore.acquire().then((release) => {
+      fourthGranted = true;
+      return release;
+    });
+
+    expect(semaphore.inFlight).toBe(2);
+    expect(semaphore.queued).toBe(2);
+
+    release1();
+    release1();
+    await flushMicrotasks();
+
+    expect(thirdGranted).toBe(true);
+    expect(fourthGranted).toBe(false);
+    expect(semaphore.inFlight).toBe(2);
+    expect(semaphore.queued).toBe(1);
+
+    release2();
+    release2();
+    const release3 = await thirdPromise;
+    const release4 = await fourthPromise;
+
+    expect(fourthGranted).toBe(true);
+    expect(semaphore.inFlight).toBe(2);
+    expect(semaphore.queued).toBe(0);
+
+    release3();
+    release3();
+    release4();
+    release4();
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+  });
+
+  it('CA-3: releases the slot cleanly when run callback rejects', async () => {
+    const semaphore = new AsyncSemaphore(1);
+    const boom = new Error('boom');
+
+    const failing = semaphore.run(() => Promise.reject(boom));
+    const succeeding = semaphore.run(() => Promise.resolve('recovered'));
+
+    await expect(failing).rejects.toBe(boom);
+    expect(await succeeding).toBe('recovered');
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+  });
+
+  it('CA-1: rejects immediately with AbortError when acquire or run receives an already aborted signal', async () => {
+    const semaphore = new AsyncSemaphore(1);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(semaphore.acquire(controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+
+    const fn = vi.fn(() => Promise.resolve('should-not-run'));
+    await expect(semaphore.run(fn, controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(fn).not.toHaveBeenCalled();
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+
+    const release = await semaphore.acquire();
+    await expect(semaphore.acquire(controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(semaphore.inFlight).toBe(1);
+    expect(semaphore.queued).toBe(0);
+    release();
+  });
+
+  it('CA-1: removes queued waiter on AbortSignal without leaking slots or blocking subsequent waiters', async () => {
+    const semaphore = new AsyncSemaphore(1);
+    const releaseFirst = await semaphore.acquire();
+
+    const controller = new AbortController();
+    const removeListenerSpy = vi.spyOn(controller.signal, 'removeEventListener');
+    const abortedWaiter = semaphore.acquire(controller.signal);
+
+    let nextGranted = false;
+    const nextWaiter = semaphore.acquire().then((release) => {
+      nextGranted = true;
+      return release;
+    });
+
+    expect(semaphore.inFlight).toBe(1);
+    expect(semaphore.queued).toBe(2);
+
+    controller.abort();
+
+    await expect(abortedWaiter).rejects.toMatchObject({ name: 'AbortError' });
+    expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(semaphore.inFlight).toBe(1);
+    expect(semaphore.queued).toBe(1);
+    expect(nextGranted).toBe(false);
+
+    releaseFirst();
+    const releaseNext = await nextWaiter;
+    expect(nextGranted).toBe(true);
+    expect(semaphore.inFlight).toBe(1);
+    expect(semaphore.queued).toBe(0);
+
+    releaseNext();
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+  });
+
+  it('CA-3: cleans up abort event listener when queued waiter acquires a slot normally', async () => {
+    const semaphore = new AsyncSemaphore(1);
+    const releaseFirst = await semaphore.acquire();
+
+    const controller = new AbortController();
+    const removeListenerSpy = vi.spyOn(controller.signal, 'removeEventListener');
+    const waiter = semaphore.acquire(controller.signal);
+
+    releaseFirst();
+    const releaseWaiter = await waiter;
+
+    expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    controller.abort();
+    expect(semaphore.inFlight).toBe(1);
+
+    releaseWaiter();
+    expect(semaphore.inFlight).toBe(0);
+    expect(semaphore.queued).toBe(0);
+  });
+
+  it('CA-3: re-exports AsyncSemaphore from src/catalog/index.ts', () => {
+    expect(catalog.AsyncSemaphore).toBeDefined();
+    expect(catalog.AsyncSemaphore).toBe(AsyncSemaphore);
+  });
+});
+
+describe('createRequestTimeout', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('CA-1: aborts immediately without registering setTimeout or listeners when external signal is already aborted', () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const externalController = new AbortController();
+    externalController.abort();
+    const addListenerSpy = vi.spyOn(externalController.signal, 'addEventListener');
+    const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+    const timeout = createRequestTimeout(5000, externalController.signal);
+
+    expect(timeout.signal.aborted).toBe(true);
+    expect(setTimeoutSpy).not.toHaveBeenCalled();
+    expect(addListenerSpy).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    expect(() => timeout.dispose()).not.toThrow();
+    expect(clearTimeoutSpy).not.toHaveBeenCalled();
+    expect(removeListenerSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-1: starts timer and cleans up timer and listener when external signal is not aborted', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const externalController = new AbortController();
+    const addListenerSpy = vi.spyOn(externalController.signal, 'addEventListener');
+    const removeListenerSpy = vi.spyOn(externalController.signal, 'removeEventListener');
+
+    const timeout = createRequestTimeout(1000, externalController.signal);
+
+    expect(timeout.signal.aborted).toBe(false);
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(addListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function), { once: true });
+
+    timeout.dispose();
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(timeout.signal.aborted).toBe(false);
   });
 });
