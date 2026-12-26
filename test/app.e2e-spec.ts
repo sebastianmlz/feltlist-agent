@@ -231,8 +231,11 @@ describe('AppController (e2e)', () => {
       .expect(200);
 
     expect(
-      (response.body as { metrics?: { llmCalls: number; retryCount: number; retryOutcome: string } })
-        .metrics,
+      (
+        response.body as {
+          metrics?: { llmCalls: number; retryCount: number; retryOutcome: string };
+        }
+      ).metrics,
     ).toMatchObject({
       llmCalls: 1,
       retryCount: 0,
@@ -309,7 +312,9 @@ describe('AppController (e2e)', () => {
         .send({ prompt: 'chill lofi for studying' })
         .expect(200);
 
-      expect((response.body as { fulfillment?: unknown }).fulfillment).toEqual(playlist.fulfillment);
+      expect((response.body as { fulfillment?: unknown }).fulfillment).toEqual(
+        playlist.fulfillment,
+      );
     }
   });
 
@@ -456,7 +461,7 @@ describe('AppController (e2e)', () => {
       });
     }
 
-    for (const errorStatus of ['400', '422', '429', '503', '504']) {
+    for (const errorStatus of ['400', '422', '429', '500', '503', '504']) {
       const errorResponse = generatePost?.responses[errorStatus];
       expect(errorResponse && 'content' in errorResponse).toBe(true);
       if (errorResponse && 'content' in errorResponse) {
@@ -534,6 +539,92 @@ describe('AppController (e2e)', () => {
         'durationWithinTolerance',
       ]) {
         expect(fulfillmentSchema.required).toContain(requiredField);
+      }
+    }
+
+    expect(exportedDocument).toEqual(liveDocument);
+  });
+
+  it('CA-5: OpenAPI document and exported openapi/openapi.json document 429 causes, 500, Retry-After, X-Request-Id, and polymorphic ErrorDetailDto.details', () => {
+    const liveDocument = JSON.parse(JSON.stringify(buildOpenApiDocument(app))) as OpenAPIObject;
+    const exportedPath = resolve(process.cwd(), 'openapi', 'openapi.json');
+    const exportedDocument = JSON.parse(readFileSync(exportedPath, 'utf8')) as OpenAPIObject;
+
+    const generatePost = exportedDocument.paths['/playlists/generate']?.post;
+    expect(generatePost).toBeDefined();
+
+    expect(generatePost?.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          in: 'header',
+          name: 'X-Request-Id',
+          required: false,
+        }),
+      ]),
+    );
+
+    for (const status of ['200', '400', '422', '429', '500', '503', '504'] as const) {
+      const response = generatePost?.responses[status];
+      expect(response && 'headers' in response, `response ${status} should define headers`).toBe(
+        true,
+      );
+      if (response && 'headers' in response) {
+        expect(
+          response.headers?.['X-Request-Id'],
+          `response ${status} should document X-Request-Id header`,
+        ).toBeDefined();
+      }
+      if (response && 'content' in response) {
+        const examples = response.content?.['application/json']?.examples;
+        expect(
+          Object.keys(examples ?? {}).length,
+          `response ${status} should include concrete examples`,
+        ).toBeGreaterThan(0);
+      }
+    }
+
+    const tooManyRequests = generatePost?.responses['429'];
+    expect(tooManyRequests && 'content' in tooManyRequests).toBe(true);
+    if (tooManyRequests && 'content' in tooManyRequests) {
+      expect(tooManyRequests.description).toContain('RATE_LIMITED');
+      expect(tooManyRequests.description).toContain('LLM_QUOTA_EXCEEDED');
+      expect(tooManyRequests.headers?.['Retry-After']).toBeDefined();
+
+      const examples = tooManyRequests.content?.['application/json']?.examples;
+      expect(examples?.rateLimited).toMatchObject({
+        value: { error: { code: 'RATE_LIMITED' } },
+      });
+      expect(examples?.llmQuotaExceeded).toMatchObject({
+        value: { error: { code: 'LLM_QUOTA_EXCEEDED' } },
+      });
+    }
+
+    const internalError = generatePost?.responses['500'];
+    expect(internalError && 'content' in internalError).toBe(true);
+    if (internalError && 'content' in internalError) {
+      expect(internalError.content?.['application/json']?.schema).toEqual({
+        $ref: '#/components/schemas/ErrorEnvelopeDto',
+      });
+      expect(internalError.content?.['application/json']?.examples?.internalError).toMatchObject({
+        value: { error: { code: 'INTERNAL_ERROR' } },
+      });
+    }
+
+    const errorDetailSchema = exportedDocument.components?.schemas?.ErrorDetailDto;
+    expect(isSchemaObject(errorDetailSchema)).toBe(true);
+    if (isSchemaObject(errorDetailSchema)) {
+      const detailsProperty = errorDetailSchema.properties?.details;
+      expect(isSchemaObject(detailsProperty)).toBe(true);
+      if (isSchemaObject(detailsProperty)) {
+        expect(detailsProperty.oneOf).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ type: 'object' }),
+            expect.objectContaining({
+              type: 'array',
+              items: expect.objectContaining({ type: 'string' }) as unknown,
+            }),
+          ]),
+        );
       }
     }
 

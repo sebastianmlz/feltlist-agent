@@ -21,6 +21,7 @@ import { PlaylistsService } from './playlists.service';
 const SWAGGER_API_TAGS = 'swagger/apiUseTags';
 const SWAGGER_API_OPERATION = 'swagger/apiOperation';
 const SWAGGER_API_RESPONSE = 'swagger/apiResponse';
+const SWAGGER_API_PARAMETERS = 'swagger/apiParameters';
 
 function createPlaylistResponse(): GeneratePlaylistResponseDto {
   return {
@@ -165,7 +166,7 @@ describe('PlaylistsController', () => {
     await expect(controller.generate(dto)).rejects.toBe(error);
   });
 
-  it('CA-4: declares Swagger tag playlists, operation metadata, and 200/400/422/429/503/504 responses', () => {
+  it('CA-4: declares Swagger tag playlists, operation metadata, and 200/400/422/429/500/503/504 responses', () => {
     const generateHandler = PlaylistsController.prototype.generate;
     const tags = Reflect.getMetadata(SWAGGER_API_TAGS, PlaylistsController) as string[] | undefined;
     const operation = Reflect.getMetadata(SWAGGER_API_OPERATION, generateHandler) as
@@ -177,11 +178,68 @@ describe('PlaylistsController', () => {
     expect(operation).toBeDefined();
     expect(responses?.['200']?.type).toBe(GeneratePlaylistResponseDto);
 
-    for (const status of ['400', '422', '429', '503', '504'] as const) {
+    for (const status of ['400', '422', '429', '500', '503', '504'] as const) {
       expect(responses?.[status]?.type, `response ${status} should use ErrorEnvelopeDto`).toBe(
         ErrorEnvelopeDto,
       );
     }
+  });
+
+  it('CA-5: declares X-Request-Id header, 429 RATE_LIMITED/LLM_QUOTA_EXCEEDED with Retry-After, 500 INTERNAL_ERROR, and response examples in Swagger metadata', () => {
+    const generateHandler = PlaylistsController.prototype.generate;
+    const parameters = Reflect.getMetadata(SWAGGER_API_PARAMETERS, generateHandler) as
+      Array<{ in?: string; name?: string; required?: boolean }> | undefined;
+    const headers = parameters?.filter((param) => param.in === 'header');
+    const responses = Reflect.getMetadata(SWAGGER_API_RESPONSE, generateHandler) as
+      | Record<
+          string,
+          {
+            type?: unknown;
+            description?: string;
+            headers?: Record<string, unknown>;
+            examples?: Record<string, { value?: unknown }>;
+          }
+        >
+      | undefined;
+
+    expect(headers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          in: 'header',
+          name: 'X-Request-Id',
+          required: false,
+        }),
+      ]),
+    );
+
+    for (const status of ['200', '400', '422', '429', '500', '503', '504'] as const) {
+      expect(
+        responses?.[status]?.headers?.['X-Request-Id'],
+        `response ${status} should document X-Request-Id header`,
+      ).toBeDefined();
+      expect(
+        Object.keys(responses?.[status]?.examples ?? {}).length,
+        `response ${status} should document at least one example`,
+      ).toBeGreaterThan(0);
+    }
+
+    const tooManyRequests = responses?.['429'];
+    expect(tooManyRequests?.description).toContain('RATE_LIMITED');
+    expect(tooManyRequests?.description).toContain('LLM_QUOTA_EXCEEDED');
+    expect(tooManyRequests?.headers?.['Retry-After']).toBeDefined();
+    expect(tooManyRequests?.examples?.rateLimited?.value).toMatchObject({
+      error: { code: 'RATE_LIMITED' },
+    });
+    expect(tooManyRequests?.examples?.llmQuotaExceeded?.value).toMatchObject({
+      error: { code: 'LLM_QUOTA_EXCEEDED' },
+    });
+
+    const internalError = responses?.['500'];
+    expect(internalError?.type).toBe(ErrorEnvelopeDto);
+    expect(internalError?.description).toContain('INTERNAL_ERROR');
+    expect(internalError?.examples?.internalError?.value).toMatchObject({
+      error: { code: 'INTERNAL_ERROR' },
+    });
   });
 
   it('CA-1: includes REQUEST_TIMEOUT in ERROR_CODES and documents 504 timeout response', () => {

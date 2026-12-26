@@ -29,7 +29,7 @@
     - **Tester:** añade pruebas en `assemble-response.node.spec.ts`, `playlist.graph.spec.ts`, `state.spec.ts`, `playlists.controller.spec.ts` y `test/app.e2e-spec.ts` cubriendo `resolvePlaylistFulfillment` y `assembleResponse` en éxito completo (`complete`), parcial tras reintento (`insufficient_tracks`, `insufficient_duration`, `duration_exceeds_target`), modo combinado con cantidad cumplida dentro y fuera de tolerancia `±5%` (`duration_outside_tolerance` con `missingTracks: 0`, `durationWithinTolerance: false` y `durationDeltaSec` firmado), y `422 INSUFFICIENT_TRACKS` sin pistas válidas.
     - **Implementador:** define `PLAYLIST_FULFILLMENT_STATUSES`, `FULFILLMENT_REASONS` y `PlaylistFulfillment` en `src/agent/state.ts`, implementa `resolvePlaylistFulfillment` en `src/agent/nodes/assemble-response.node.ts` usando `computeDurationBounds`, agrega `PlaylistFulfillmentDto` y el campo aditivo `fulfillment` en `GeneratePlaylistResponseDto`, y regenera `openapi/openapi.json` con `pnpm openapi:export`.
 
-- [ ] **T4 — (#116, #117) Documentar 429/500/`X-Request-Id`/`Retry-After` en OpenAPI y validar respuestas E2E contra el contrato exportado**
+- [x] **T4 — (#116, #117) Documentar 429/500/`X-Request-Id`/`Retry-After` en OpenAPI y validar respuestas E2E contra el contrato exportado**
   - `cubre:` CA-1, CA-2, CA-3, CA-4, CA-5, CA-6
   - `archivos:` `src/common/error-envelope.dto.ts`, `src/playlists/playlists.controller.ts`, `src/playlists/playlists.controller.spec.ts`, `openapi/openapi.json`, `test/support/openapi-validator.ts`, `test/openapi-contract.e2e-spec.ts`, `test/app.e2e-spec.ts`
   - `complejidad:` media
