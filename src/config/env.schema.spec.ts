@@ -30,6 +30,7 @@ describe('parseEnv', () => {
       CATALOG_CONCURRENCY: 5,
       RATE_LIMIT_TTL_MS: 60000,
       RATE_LIMIT_MAX: 10,
+      TRUST_PROXY_HOPS: 0,
       LANGSMITH_TRACING: false,
       LANGSMITH_API_KEY: '',
       LANGSMITH_PROJECT: 'feltlist-agent-evals',
@@ -60,6 +61,7 @@ describe('parseEnv', () => {
       CATALOG_CONCURRENCY: 8,
       RATE_LIMIT_TTL_MS: 30000,
       RATE_LIMIT_MAX: 25,
+      TRUST_PROXY_HOPS: 1,
       LANGSMITH_TRACING: false,
       LANGSMITH_API_KEY: '',
       LANGSMITH_PROJECT: 'feltlist-agent-evals',
@@ -179,6 +181,40 @@ describe('parseEnv', () => {
       /LANGSMITH_ENDPOINT/,
     );
   });
+
+  it('CA-3: defaults TRUST_PROXY_HOPS based on NODE_ENV when omitted or empty', () => {
+    expect(parseEnv({ NODE_ENV: 'development' }).TRUST_PROXY_HOPS).toBe(0);
+    expect(parseEnv({ NODE_ENV: 'test' }).TRUST_PROXY_HOPS).toBe(0);
+    expect(parseEnv({ NODE_ENV: 'production', GEMINI_API_KEY: 'test-key' }).TRUST_PROXY_HOPS).toBe(
+      1,
+    );
+    expect(
+      parseEnv({ NODE_ENV: 'production', GEMINI_API_KEY: 'test-key', TRUST_PROXY_HOPS: '' })
+        .TRUST_PROXY_HOPS,
+    ).toBe(1);
+    expect(parseEnv({ NODE_ENV: 'development', TRUST_PROXY_HOPS: '   ' }).TRUST_PROXY_HOPS).toBe(0);
+    expect(parseEnv({ NODE_ENV: 'test', TRUST_PROXY_HOPS: '' }).TRUST_PROXY_HOPS).toBe(0);
+  });
+
+  it('CA-3: parses explicit TRUST_PROXY_HOPS overrides including 0, 2, and upper bound 10', () => {
+    expect(
+      parseEnv({ NODE_ENV: 'production', GEMINI_API_KEY: 'test-key', TRUST_PROXY_HOPS: '0' })
+        .TRUST_PROXY_HOPS,
+    ).toBe(0);
+    expect(
+      parseEnv({ NODE_ENV: 'production', GEMINI_API_KEY: 'test-key', TRUST_PROXY_HOPS: '2' })
+        .TRUST_PROXY_HOPS,
+    ).toBe(2);
+    expect(parseEnv({ NODE_ENV: 'development', TRUST_PROXY_HOPS: '2' }).TRUST_PROXY_HOPS).toBe(2);
+    expect(parseEnv({ NODE_ENV: 'test', TRUST_PROXY_HOPS: '10' }).TRUST_PROXY_HOPS).toBe(10);
+  });
+
+  it('CA-3: rejects negative, out-of-range, non-integer, or invalid TRUST_PROXY_HOPS values', () => {
+    expect(() => parseEnv({ TRUST_PROXY_HOPS: '-1' })).toThrow(/TRUST_PROXY_HOPS/);
+    expect(() => parseEnv({ TRUST_PROXY_HOPS: '11' })).toThrow(/TRUST_PROXY_HOPS/);
+    expect(() => parseEnv({ TRUST_PROXY_HOPS: '1.5' })).toThrow(/TRUST_PROXY_HOPS/);
+    expect(() => parseEnv({ TRUST_PROXY_HOPS: 'abc' })).toThrow(/TRUST_PROXY_HOPS/);
+  });
 });
 
 describe('AppConfigService', () => {
@@ -209,6 +245,33 @@ describe('AppConfigService', () => {
     expect(service.port).toBe(4000);
     expect(service.geminiApiKey).toBe('secret-token');
     expect(service.corsOrigins).toEqual(['https://feltlist.app']);
+    expect(service.trustProxyHops).toBe(1);
+  });
+
+  it('CA-3: exposes trustProxyHops getter from parsed environment defaults and overrides', () => {
+    expect(new AppConfigService(parseEnv({})).trustProxyHops).toBe(0);
+    expect(
+      new AppConfigService(parseEnv({ NODE_ENV: 'production', GEMINI_API_KEY: 'secret-token' }))
+        .trustProxyHops,
+    ).toBe(1);
+    expect(
+      new AppConfigService(
+        parseEnv({
+          NODE_ENV: 'production',
+          GEMINI_API_KEY: 'secret-token',
+          TRUST_PROXY_HOPS: '0',
+        }),
+      ).trustProxyHops,
+    ).toBe(0);
+    expect(
+      new AppConfigService(
+        parseEnv({
+          NODE_ENV: 'production',
+          GEMINI_API_KEY: 'secret-token',
+          TRUST_PROXY_HOPS: '2',
+        }),
+      ).trustProxyHops,
+    ).toBe(2);
   });
 
   it('CA-3: exposes default LangSmith getters and returns undefined for empty endpoint', () => {

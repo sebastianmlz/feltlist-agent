@@ -14,6 +14,7 @@ import { PlaylistGraphRunner, type AssembledPlaylist, type PlaylistGraphStateTyp
 import { AppModule } from '@/app.module';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { DomainException, REQUEST_ID_HEADER } from '@/common';
+import { APP_ENV_TOKEN, parseEnv } from '@/config';
 import { buildOpenApiDocument } from '@/swagger';
 
 function createAssembledPlaylist(): AssembledPlaylist {
@@ -121,6 +122,8 @@ describe('AppController (e2e)', () => {
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
+      .overrideProvider(APP_ENV_TOKEN)
+      .useValue(parseEnv({ ...process.env, RATE_LIMIT_MAX: '100' }))
       .overrideProvider(PlaylistGraphRunner)
       .useValue({ run: runMock })
       .compile();
