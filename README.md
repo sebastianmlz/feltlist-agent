@@ -107,7 +107,7 @@ All HTTP errors (`400`, `422`, `429`, `503`, `504`) use the same JSON envelope f
 }
 ```
 
-`GET /health` returns `{ "status": "ok", "version": "0.1.0", "uptimeSec": 42 }` without calling Gemini or the catalogs.
+`GET /health` returns `{ "status": "ok", "version": "1.0.0", "uptimeSec": 42 }` without calling Gemini or the catalogs.
 
 ## Limits and timeouts
 
