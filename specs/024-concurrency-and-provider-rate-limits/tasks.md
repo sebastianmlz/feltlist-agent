@@ -13,7 +13,7 @@
     - **Tester:** amplía `src/catalog/deezer.client.spec.ts` usando `DEEZER_NOW_TOKEN` y `DEEZER_RATE_LIMIT_OPTIONS_TOKEN` para cubrir: (a) activación de cooldown ante HTTP `429` (respetando `Retry-After` en segundos o HTTP-date futura, acotado a `[min, max]`, y fallback por defecto si falta o es inválido) y ante payload de cuota Deezer (`code: 4`); (b) no activación de cooldown ante errores aislados (`500`, `502`, `503`, `404`, `API_ERROR` con `code !== 4`, `TIMEOUT`, `NETWORK_ERROR`, `INVALID_RESPONSE`); (c) rechazo inmediato `DeezerClientError('COOLDOWN_ACTIVE')` sin llamar a `fetchFn` tanto para búsquedas nuevas como para búsquedas ya encoladas en el semáforo; (d) reanudación automática al avanzar el reloj más allá del cooldown.
     - **Implementador:** crea `src/catalog/retry-after.ts` (`parseRetryAfterMs`), lo reutiliza en `ItunesClient` y `DeezerClient`, añade `COOLDOWN_ACTIVE`, `DEEZER_NOW_TOKEN`, `DEEZER_RATE_LIMIT_OPTIONS_TOKEN` y constantes de cooldown en `deezer.types.ts`, implementa el cooldown compartido con doble verificación (pre-semáforo y post-semáforo) en `DeezerClient`, re-exporta los nuevos símbolos en `src/catalog/index.ts` y conecta `DEEZER_NOW_TOKEN` al reloj virtual en `test/support/playlists-e2e.harness.ts`.
 
-- [ ] **T2 — (#104) Integración del cooldown de Deezer en `CatalogService` preservando éxitos previos entre dos lotes**
+- [x] **T2 — (#104) Integración del cooldown de Deezer en `CatalogService` preservando éxitos previos entre dos lotes**
   - `cubre:` CA-5, CA-6
   - `archivos:` `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`
   - `complejidad:` baja

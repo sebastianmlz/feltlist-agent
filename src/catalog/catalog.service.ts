@@ -226,6 +226,11 @@ export class CatalogService {
     } catch (error) {
       throwIfAborted(options.signal);
       if (!(error instanceof DeezerClientError)) throw error;
+      if (error.reason === 'COOLDOWN_ACTIVE') {
+        this.metrics?.recordDegradation({ ...dimensions, reason: 'cooldown_active' });
+        this.logDegradation('deezer', 'COOLDOWN_ACTIVE');
+        return { proposal, reason: 'deezer_error' };
+      }
       const durationMs = Date.now() - searchStartedAt;
       recordProviderResult(this.metrics, {
         ...dimensions,
