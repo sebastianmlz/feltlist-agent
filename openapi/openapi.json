@@ -170,7 +170,7 @@
         "properties": {
           "prompt": {
             "type": "string",
-            "description": "Free-text mood, activity, or context prompt used to generate the playlist",
+            "description": "Free-text mood, activity, or context prompt used to generate the playlist (3–1000 Unicode code points after trimming whitespace)",
             "example": "30 minutes of upbeat indie rock for a morning run, no explicit lyrics",
             "minLength": 3,
             "maxLength": 1000

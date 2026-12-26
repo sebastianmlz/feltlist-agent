@@ -4,7 +4,7 @@
 
 | Tarea | Issue(s) | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | --- | :-: | --- | --- |
-| T1 | #106 | | 0 | ninguno | |
+| T1 | #106 | Codex `gpt-6.3-astra` (medium) | 0 | ninguno | Tester `gemini-helium` (high), Evaluador `gemini-4-neon` (medium). `pnpm openapi:export` ejecutado. |
 | T2 | #110 | | 0 | ninguno | |
 | T3 | #102 | | 0 | ninguno | |
 | T4 | #116, #117 | | 0 | ninguno | |
@@ -20,7 +20,7 @@
 
 | Tarea | Observación | ¿Se tomó? |
 | --- | --- | :-: |
-| T1 | | — |
+| T1 | ninguna | — |
 | T2 | | — |
 | T3 | | — |
 | T4 | | — |

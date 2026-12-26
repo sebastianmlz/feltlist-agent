@@ -7,6 +7,7 @@ import {
   PLAN_AND_PROPOSE_DEFAULT_TEMPERATURE,
   PLAN_AND_PROPOSE_SCHEMA_NAME,
   buildPlanAndProposePrompt,
+  countUnicodeCodePoints,
 } from '../prompts/plan-and-propose.prompt';
 import {
   parsePlanAndProposeOutput,
@@ -51,7 +52,7 @@ export function createPlanAndProposeNode(
         HttpStatus.BAD_REQUEST,
       );
     }
-    if (prompt.length > MAX_USER_PROMPT_LENGTH) {
+    if (countUnicodeCodePoints(prompt) > MAX_USER_PROMPT_LENGTH) {
       throw new DomainException(
         'VALIDATION_ERROR',
         `Prompt must not exceed ${MAX_USER_PROMPT_LENGTH} characters`,

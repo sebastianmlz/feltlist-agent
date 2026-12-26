@@ -8,7 +8,7 @@ export const MAX_PROMPT_LENGTH = MAX_USER_PROMPT_LENGTH;
 
 export class GeneratePlaylistRequestDto {
   @ApiProperty({
-    description: 'Free-text mood, activity, or context prompt used to generate the playlist',
+    description: `Free-text mood, activity, or context prompt used to generate the playlist (${MIN_PROMPT_LENGTH}–${MAX_PROMPT_LENGTH} Unicode code points after trimming whitespace)`,
     example: '30 minutes of upbeat indie rock for a morning run, no explicit lyrics',
     minLength: MIN_PROMPT_LENGTH,
     maxLength: MAX_PROMPT_LENGTH,

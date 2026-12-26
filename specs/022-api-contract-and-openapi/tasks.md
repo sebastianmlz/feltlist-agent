@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — (#106) Unificar límite de longitud Unicode del prompt en DTO, nodo y OpenAPI**
+- [x] **T1 — (#106) Unificar límite de longitud Unicode del prompt en DTO, nodo y OpenAPI**
   - `cubre:` CA-3
   - `archivos:` `src/agent/prompts/plan-and-propose.prompt.ts`, `src/agent/nodes/plan-and-propose.node.ts`, `src/agent/nodes/plan-and-propose.node.spec.ts`, `src/playlists/dto/generate-playlist-request.dto.ts`, `openapi/openapi.json`
   - `complejidad:` baja
