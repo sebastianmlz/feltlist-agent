@@ -102,7 +102,10 @@ export function compilePlaylistGraph(
     )
     .addNode(
       RESOLVE_CATALOG_NODE_NAME,
-      createResolveCatalogNode(deps.catalogResolver, options?.resolveCatalog),
+      createResolveCatalogNode(deps.catalogResolver, {
+        now: options?.now,
+        ...options?.resolveCatalog,
+      }),
     )
     .addNode(VALIDATE_AND_FIT_NODE_NAME, createValidateAndFitNode(options?.validateAndFit))
     .addNode(

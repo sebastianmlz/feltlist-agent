@@ -164,6 +164,7 @@ describe('playlist.graph', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -2232,6 +2233,181 @@ describe('playlist.graph', () => {
 
       expect(caught).toBe(unexpectedError);
       expect(selectTracksSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CA-3 & CA-4: bounded retry budget in pass 2', () => {
+    it('CA-3, CA-4: aborts slow Gemini in fill_gaps at retryDeadlineAtMs, preserves pass 1 selection, and keeps llmCalls === 2', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(FIXED_NOW_MS);
+
+      const firstProposal = createProposal({ artist: 'Artist One', title: 'Track One' });
+      const firstTrack = createTrack({
+        isrc: 'RETRYLLM0001',
+        deezerTrackId: '81',
+        artist: 'Artist One',
+        title: 'Track One',
+      });
+
+      const controller = new AbortController();
+      let capturedFillGapsRequest: LlmStructuredRequest<unknown> | undefined;
+      let markRetryStarted: (() => void) | undefined;
+      const retryStarted = new Promise<void>((resolve) => {
+        markRetryStarted = resolve;
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          capturedFillGapsRequest = request;
+          markRetryStarted?.();
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => reject(createAbortError());
+            if (request.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            request.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Slow FillGaps Retry',
+          moodSummary: 'Preserves pass 1 tracks when fill_gaps exceeds retry budget.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog(() =>
+        Promise.resolve(createResolutionResult({ tracks: [firstTrack] })),
+      );
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => FIXED_NOW_MS,
+        fillGaps: { timeoutMs: 8_000 },
+      });
+
+      const pending = runner.run('2 indie tracks', {
+        signal: controller.signal,
+        deadlineAtMs: FIXED_NOW_MS + 2_100,
+      });
+
+      await retryStarted;
+      expect(capturedFillGapsRequest?.timeoutMs).toBe(1_100);
+      expect(capturedFillGapsRequest?.signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_099);
+      expect(capturedFillGapsRequest?.signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(capturedFillGapsRequest?.signal?.aborted).toBe(true);
+
+      const finalState = await pending;
+      expect(controller.signal.aborted).toBe(false);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(1);
+      expect(finalState.validatedTracks).toEqual([firstTrack]);
+      expect(finalState.retryCount).toBe(1);
+      expect(finalState.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.tracks).toEqual([firstTrack]);
+      expect(finalState.finalPlaylist?.trackCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('CA-3, CA-4: aborts slow catalog in resolve_catalog pass 2 at retryDeadlineAtMs, preserves pass 1 selection, and forwards options.now', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(FIXED_NOW_MS);
+
+      const firstProposal = createProposal({ artist: 'Artist One', title: 'Track One' });
+      const retryProposal = createProposal({ artist: 'Artist Two', title: 'Track Two' });
+      const firstTrack = createTrack({
+        isrc: 'RETRYCAT0001',
+        deezerTrackId: '91',
+        artist: 'Artist One',
+        title: 'Track One',
+      });
+
+      const controller = new AbortController();
+      let pass1Options: CatalogResolveOptions | undefined;
+      let pass2Options: CatalogResolveOptions | undefined;
+      let markPass2Started: (() => void) | undefined;
+      const pass2Started = new Promise<void>((resolve) => {
+        markPass2Started = resolve;
+      });
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.resolve<FillGapsOutput>({ proposedTracks: [retryProposal] });
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Slow Pass 2 Catalog',
+          moodSummary: 'Preserves pass 1 tracks when pass 2 catalog exceeds retry budget.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['indie'],
+          },
+          proposedTracks: [firstProposal],
+        });
+      });
+      const catalog = createFakeCatalog((proposals, options) => {
+        if (proposals.some((proposal) => proposal.artist === 'Artist Two')) {
+          pass2Options = options;
+          markPass2Started?.();
+          return new Promise((_resolve, reject) => {
+            const onAbort = () => reject(createAbortError());
+            if (options?.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            options?.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+        pass1Options = options;
+        return Promise.resolve(createResolutionResult({ tracks: [firstTrack] }));
+      });
+
+      // options.now va 100 ms por delante de Date.now() para verificar que compilePlaylistGraph reenvía now a resolve_catalog.
+      const graphNowMs = FIXED_NOW_MS + 100;
+      const deadlineAtMs = graphNowMs + 2_100;
+      const runner = new PlaylistGraphRunner(llm.provider, catalog.resolver, {
+        now: () => graphNowMs,
+      });
+
+      const pending = runner.run('2 indie tracks', {
+        signal: controller.signal,
+        deadlineAtMs,
+      });
+
+      await pass2Started;
+      expect(pass1Options?.deadlineAtMs).toBe(deadlineAtMs);
+      expect(pass2Options?.deadlineAtMs).toBe(deadlineAtMs - 1_000);
+      expect(pass2Options?.signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_099);
+      expect(pass2Options?.signal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pass2Options?.signal?.aborted).toBe(true);
+
+      const finalState = await pending;
+      expect(controller.signal.aborted).toBe(false);
+      expect(llm.generateStructured).toHaveBeenCalledTimes(2);
+      expect(catalog.resolveBatch).toHaveBeenCalledTimes(2);
+      expect(finalState.validatedTracks).toEqual([firstTrack]);
+      expect(finalState.retryCount).toBe(1);
+      expect(finalState.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.tracks).toEqual([firstTrack]);
+      expect(finalState.finalPlaylist?.trackCount).toBe(1);
+      expect(finalState.finalPlaylist?.metrics.llmCalls).toBe(2);
+      expect(finalState.finalPlaylist?.metrics.retryCount).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 });

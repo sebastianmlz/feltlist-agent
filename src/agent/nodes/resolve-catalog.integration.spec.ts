@@ -225,6 +225,8 @@ describe('resolve_catalog barrel exports and StateGraph offline integration', ()
       expectTypeOf<CatalogService>().toExtend<CatalogResolver>();
       expectTypeOf<ResolveCatalogNodeOptions>().toEqualTypeOf<{
         resolveOptions?: Omit<CatalogResolveOptions, 'allowExplicit'>;
+        now?: () => number;
+        retryReserveMs?: number;
       }>();
       expectTypeOf<ResolveCatalogNodeFn>().toEqualTypeOf<
         (

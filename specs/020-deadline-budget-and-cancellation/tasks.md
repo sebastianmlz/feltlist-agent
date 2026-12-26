@@ -13,7 +13,7 @@
     - **Tester:** verifica `CATALOG_ITUNES_RESERVE_MS === 500` en `src/catalog/concurrency.spec.ts`; actualiza en `src/catalog/catalog.service.spec.ts` el caso `deadlineAtMs: fixedNow + 1500` para exigir la reserva de `500` ms (`timeoutMs: 1000` + señal local de enriquecimiento) y añade unitarios para: recálculo del margen antes de cada búsqueda, concurrencia `1` con 2 fallbacks lentos omitiendo el 2.º cuando ya no cabe, corte en vuelo del enriquecimiento conservando pistas de Deezer y aportes previos (`fallbackUsedCount`/`attribution`), y preservación de `AbortError` ante aborto de la señal global externa.
     - **Implementador:** exporta `CATALOG_ITUNES_RESERVE_MS = 500` en `src/catalog/catalog.types.ts` y refactoriza Fase 2 de `CatalogService.resolveBatch` / `completeTrack` para reservar `CATALOG_ITUNES_RESERVE_MS`, recalcular el margen antes de cada consulta a iTunes, acotar cada búsqueda con señal de enriquecimiento aislada (`createRequestTimeout`) e interrumpir solo el enriquecimiento al agotarlo sin enmascarar el aborto de `options.signal`.
 
-- [ ] **T2 — (#99) Presupuesto acotado del reintento completo (`fill_gaps` + `resolve_catalog` pase 2) preservando la primera selección**
+- [x] **T2 — (#99) Presupuesto acotado del reintento completo (`fill_gaps` + `resolve_catalog` pase 2) preservando la primera selección**
   - `cubre:` CA-3, CA-4
   - `archivos:` `src/agent/nodes/retry-budget.ts`, `src/agent/nodes/fill-gaps.node.ts`, `src/agent/nodes/resolve-catalog.node.ts`, `src/agent/playlist.graph.ts`, `src/agent/index.ts`, `src/agent/nodes/fill-gaps.node.spec.ts`, `src/agent/nodes/resolve-catalog.node.spec.ts`, `src/agent/playlist.graph.spec.ts`
   - `complejidad:` media
