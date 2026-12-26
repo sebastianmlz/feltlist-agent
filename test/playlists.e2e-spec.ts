@@ -14,12 +14,14 @@ import {
   DEFAULT_MAX_TRACKS,
   DEFAULT_MIN_TRACKS,
   DURATION_TOLERANCE_RATIO,
+  FILL_GAPS_SCHEMA_NAME,
   PLAN_AND_PROPOSE_SCHEMA_NAME,
   type AssembledPlaylist,
+  type RawFillGapsOutput,
   type RawPlanAndProposeOutput,
 } from '@/agent';
-import { DEEZER_ATTRIBUTION } from '@/catalog';
-import { REQUEST_ID_HEADER } from '@/common';
+import { DEEZER_ATTRIBUTION, ITUNES_ATTRIBUTION } from '@/catalog';
+import { REQUEST_ID_HEADER, type ErrorEnvelope } from '@/common';
 import {
   createCatalogHandlers,
   createTrackSeeds,
@@ -57,6 +59,16 @@ function buildDefaultPlanOutput(
       artist: seed.artist,
       title: seed.title,
       reason: seed.reason ?? `Fits the late night focus mood (#${index + 1})`,
+    })),
+  };
+}
+
+function buildFillGapsOutput(seeds: readonly MockTrackSeed[]): RawFillGapsOutput {
+  return {
+    proposedTracks: seeds.map((seed, index) => ({
+      artist: seed.artist,
+      title: seed.title,
+      reason: seed.reason ?? `Complements the playlist mood (#${index + 1})`,
     })),
   };
 }
@@ -347,6 +359,294 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
     expect(harness.llmInvocations).toHaveLength(1);
     expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
     expect(harness.deezerRequests).toHaveLength(seeds.length);
+    expect(harness.itunesRequests).toHaveLength(0);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-5: falls back to iTunes for missing Deezer previews and preserves tracks with previewSource none when both lack previews', async () => {
+    const seeds = createTrackSeeds(12, {
+      startId: 6001,
+      prefix: 'Fallback',
+      durationSec: (index) => 195 + (index % 3) * 15,
+      missingDeezerPreviewIndices: [0, 1],
+      missingItunesPreviewIndices: [1],
+    });
+    const itunesFallbackSeed = seeds[0]!;
+    const noPreviewSeed = seeds[1]!;
+    // Simula preview vacío ("") en Deezer para la primera pista y null para la segunda.
+    itunesFallbackSeed.deezerPreview = '';
+
+    const catalog = createCatalogHandlers(seeds);
+    const planOutput = buildDefaultPlanOutput(seeds, {
+      title: 'Midnight Vinyl Crates',
+      moodSummary: 'Rare deep cuts with fallback previews from iTunes.',
+      constraints: {
+        moodTags: ['vinyl', 'rare', 'chill'],
+      },
+    });
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca5-itunes-fallback')
+      .send({ prompt: 'rare late night vinyl deep cuts with warm grooves' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca5-itunes-fallback');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.trackCount).toBe(seeds.length);
+    expect(body.tracks).toHaveLength(seeds.length);
+
+    const itunesTrack = body.tracks.find(
+      (track) => track.deezerTrackId === String(itunesFallbackSeed.id),
+    );
+    expect(itunesTrack).toBeDefined();
+    expect(itunesTrack?.previewSource).toBe('itunes');
+    expect(itunesTrack?.previewUrl).toContain(`mzaf_${itunesFallbackSeed.id}`);
+    expect(itunesTrack?.previewUrl?.endsWith('.m4a')).toBe(true);
+
+    const noneTrack = body.tracks.find(
+      (track) => track.deezerTrackId === String(noPreviewSeed.id),
+    );
+    expect(noneTrack).toBeDefined();
+    expect(noneTrack?.previewSource).toBe('none');
+    expect(noneTrack?.previewUrl).toBeNull();
+
+    const deezerTracks = body.tracks.filter(
+      (track) =>
+        track.deezerTrackId !== String(itunesFallbackSeed.id) &&
+        track.deezerTrackId !== String(noPreviewSeed.id),
+    );
+    expect(deezerTracks).toHaveLength(seeds.length - 2);
+    for (const track of deezerTracks) {
+      expect(track.previewSource).toBe('deezer');
+      expect(track.previewUrl).toBeTruthy();
+    }
+
+    expect(body.metrics.llmCalls).toBe(1);
+    expect(body.metrics.retryCount).toBe(0);
+    expect(body.metrics.fallbackUsedCount).toBeGreaterThanOrEqual(1);
+    expect(body.attribution).toEqual({
+      providers: ['deezer', 'itunes'],
+      deezer: DEEZER_ATTRIBUTION,
+      itunes: ITUNES_ATTRIBUTION,
+    });
+    expect(body.attribution.itunes?.notice).toBe('provided courtesy of iTunes');
+
+    expect(harness.llmInvocations).toHaveLength(1);
+    expect(harness.deezerRequests).toHaveLength(seeds.length);
+    expect(harness.itunesRequests).toHaveLength(2);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-6: runs fill_gaps once when the first pass leaves a gap, sends context blocks, and avoids duplicates', async () => {
+    const targetTrackCount = 10;
+    const foundFirstPass = createTrackSeeds(6, {
+      startId: 7001,
+      prefix: 'GapFound',
+      durationSec: 210,
+    });
+    const missingFirstPass = createTrackSeeds(4, {
+      startId: 7101,
+      prefix: 'GapMissing',
+      durationSec: 210,
+    });
+    const fillGapsCandidates = createTrackSeeds(6, {
+      startId: 7201,
+      prefix: 'GapRefill',
+      durationSec: 205,
+    });
+
+    // Solo las pistas existentes en Deezer se indexan; missingFirstPass devolverá vacío.
+    const catalog = createCatalogHandlers([...foundFirstPass, ...fillGapsCandidates]);
+    const planOutput = buildDefaultPlanOutput([...foundFirstPass, ...missingFirstPass], {
+      title: 'Recovered Deep Focus 10',
+      moodSummary: 'Ten verified ambient tracks completed after a single retry.',
+      constraints: {
+        targetTrackCount,
+        moodTags: ['ambient', 'focus'],
+      },
+    });
+    // Incluye un duplicado intencional de la primera pasada para validar deduplicación.
+    const fillGapsOutput = buildFillGapsOutput([foundFirstPass[0]!, ...fillGapsCandidates]);
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      if (invocation.schemaName === FILL_GAPS_SCHEMA_NAME) {
+        return fillGapsOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca6-fill-gaps')
+      .send({ prompt: '10 ambient electronic tracks for deep coding focus' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca6-fill-gaps');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.constraintsApplied.targetTrackCount).toBe(targetTrackCount);
+    expect(body.trackCount).toBe(targetTrackCount);
+    expect(body.tracks).toHaveLength(targetTrackCount);
+
+    const uniqueTrackIds = new Set(body.tracks.map((track) => track.deezerTrackId));
+    expect(uniqueTrackIds.size).toBe(targetTrackCount);
+    const nonNullIsrcs = body.tracks
+      .map((track) => track.isrc)
+      .filter((isrc): isrc is string => isrc !== null);
+    expect(new Set(nonNullIsrcs).size).toBe(nonNullIsrcs.length);
+
+    expect(body.metrics.llmCalls).toBe(2);
+    expect(body.metrics.retryCount).toBe(1);
+
+    expect(harness.llmInvocations).toHaveLength(2);
+    expect(harness.llmInvocations[0]?.schemaName).toBe(PLAN_AND_PROPOSE_SCHEMA_NAME);
+    expect(harness.llmInvocations[1]?.schemaName).toBe(FILL_GAPS_SCHEMA_NAME);
+
+    const fillGapsUserMessage = harness.llmInvocations[1]?.messages.find(
+      (message) => message.role === 'user',
+    )?.content;
+    expect(fillGapsUserMessage).toContain('<already_selected>');
+    expect(fillGapsUserMessage).toContain('</already_selected>');
+    expect(fillGapsUserMessage).toContain(`${foundFirstPass[0]!.artist} - ${foundFirstPass[0]!.title}`);
+    expect(fillGapsUserMessage).toContain('<failed_or_rejected>');
+    expect(fillGapsUserMessage).toContain('</failed_or_rejected>');
+    expect(fillGapsUserMessage).toContain(
+      `${missingFirstPass[0]!.artist} - ${missingFirstPass[0]!.title}`,
+    );
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-6: caps retries at 1 even when fill_gaps still leaves fewer tracks than requested', async () => {
+    const targetTrackCount = 10;
+    const foundFirstPass = createTrackSeeds(5, {
+      startId: 7301,
+      prefix: 'CapPassOne',
+      durationSec: 200,
+    });
+    const missingFirstPass = createTrackSeeds(5, {
+      startId: 7401,
+      prefix: 'CapMissOne',
+      durationSec: 200,
+    });
+    const foundSecondPass = createTrackSeeds(2, {
+      startId: 7501,
+      prefix: 'CapPassTwo',
+      durationSec: 200,
+    });
+    const missingSecondPass = createTrackSeeds(4, {
+      startId: 7601,
+      prefix: 'CapMissTwo',
+      durationSec: 200,
+    });
+
+    const catalog = createCatalogHandlers([...foundFirstPass, ...foundSecondPass]);
+    const planOutput = buildDefaultPlanOutput([...foundFirstPass, ...missingFirstPass], {
+      title: 'Partial Best Effort Mix',
+      moodSummary: 'Best effort playlist assembled after hitting the strict retry cap.',
+      constraints: {
+        targetTrackCount,
+        moodTags: ['indie', 'rare'],
+      },
+    });
+    const fillGapsOutput = buildFillGapsOutput([...foundSecondPass, ...missingSecondPass]);
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      if (invocation.schemaName === FILL_GAPS_SCHEMA_NAME) {
+        return fillGapsOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca6-retry-cap')
+      .send({ prompt: '10 ultra obscure indie b-sides from 1998' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca6-retry-cap');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.trackCount).toBe(foundFirstPass.length + foundSecondPass.length);
+    expect(body.tracks).toHaveLength(body.trackCount);
+    expect(body.metrics.llmCalls).toBe(2);
+    expect(body.metrics.retryCount).toBe(1);
+    expect(harness.llmInvocations).toHaveLength(2);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-7: maps Gemini 429 quota errors to the unified 429 LLM_QUOTA_EXCEEDED envelope with requestId', async () => {
+    const quotaError = Object.assign(new Error('429 RESOURCE_EXHAUSTED'), {
+      status: 429,
+      headers: { 'retry-after': '30' },
+    });
+
+    harness.setLlmHandler(() => {
+      throw quotaError;
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca7-gemini-429')
+      .send({ prompt: 'late night jazz for rainy city drives' })
+      .expect(429);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca7-gemini-429');
+
+    const body = response.body as ErrorEnvelope;
+    expect(body).toEqual({
+      error: {
+        code: 'LLM_QUOTA_EXCEEDED',
+        message: 'LLM quota exceeded',
+        requestId: 'e2e-ca7-gemini-429',
+        details: { retryAfterSec: 30 },
+      },
+    });
+
+    expect(harness.llmInvocations).toHaveLength(1);
+    expect(harness.deezerRequests).toHaveLength(0);
+    expect(harness.itunesRequests).toHaveLength(0);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-7: returns 400 VALIDATION_ERROR for invalid input without invoking LLM or catalog', async () => {
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca7-invalid-input')
+      .send({ prompt: 'hi', extraField: 'not-allowed' })
+      .expect(400);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca7-invalid-input');
+
+    const body = response.body as ErrorEnvelope;
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(body.error.message).toBe('Validation failed');
+    expect(body.error.requestId).toBe('e2e-ca7-invalid-input');
+    expect(Array.isArray(body.error.details)).toBe(true);
+    expect((body.error.details as unknown[]).length).toBeGreaterThan(0);
+
+    expect(harness.llmInvocations).toHaveLength(0);
+    expect(harness.deezerRequests).toHaveLength(0);
     expect(harness.itunesRequests).toHaveLength(0);
     expect(globalFetchSpy).not.toHaveBeenCalled();
   });

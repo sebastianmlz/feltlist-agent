@@ -17,7 +17,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: Añade los escenarios E2E de restricción de duración (30 min dentro de `±5%`), cantidad exacta (8 canciones) y filtro estricto sin contenido explícito (`allowExplicit: false` → 0 tracks explícitos) ejercitando el grafo completo y `validate_and_fit` real.
 
-- [ ] **T3 — Escenarios E2E de fallback iTunes, reintento `fill_gaps` y errores unificados**
+- [x] **T3 — Escenarios E2E de fallback iTunes, reintento `fill_gaps` y errores unificados**
   - `cubre:` CA-5, CA-6, CA-7, CA-8
   - `archivos:` `test/playlists.e2e-spec.ts`, `test/support/playlists-e2e.fixtures.ts`
   - `complejidad:` media
