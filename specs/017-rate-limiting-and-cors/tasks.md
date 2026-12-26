@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Configurar rate limiting por IP con `@nestjs/throttler` y excluir `/health`**
+- [x] **T1 — Configurar rate limiting por IP con `@nestjs/throttler` y excluir `/health`**
   - `cubre:` CA-1, CA-3
   - `archivos:` `package.json`, `src/app.module.ts`, `src/health/health.controller.ts`, `test/app.e2e-spec.ts`, `test/security.e2e-spec.ts`
   - `complejidad:` media

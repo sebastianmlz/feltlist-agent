@@ -1,17 +1,40 @@
 import { type MiddlewareConsumer, Module, type NestModule, ValidationPipe } from '@nestjs/common';
-import { APP_FILTER, APP_PIPE } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AgentModule } from './agent';
 import { AppController } from './app.controller';
 import { CatalogModule } from './catalog';
 import { HttpExceptionFilter, RequestIdMiddleware } from './common';
-import { AppConfigModule } from './config';
+import { AppConfigModule, AppConfigService } from './config';
 import { HealthModule } from './health';
 import { PlaylistsModule } from './playlists';
 
 @Module({
-  imports: [AppConfigModule, HealthModule, CatalogModule, AgentModule, PlaylistsModule],
+  imports: [
+    AppConfigModule,
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfigService],
+      useFactory: (config: AppConfigService) => ({
+        throttlers: [
+          {
+            name: 'default',
+            ttl: config.rateLimitTtlMs,
+            limit: config.rateLimitMax,
+          },
+        ],
+      }),
+    }),
+    HealthModule,
+    CatalogModule,
+    AgentModule,
+    PlaylistsModule,
+  ],
   controllers: [AppController],
   providers: [
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
     {
       provide: APP_PIPE,
       useValue: new ValidationPipe({

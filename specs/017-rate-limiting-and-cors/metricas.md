@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | --- | --- |
-| T1 | Astra medium | 0 | ninguno | |
+| T1 | Astra medium | 0 | ninguno | Evaluador aprobado (gemini-4-neon medium); nota imp: test /health hace 2 requests con limite 2 (considerar 3 en T2). |
 | T2 | Astra medium | 0 | ninguno | |
 
 ## Auditorías
