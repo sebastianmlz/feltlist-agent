@@ -21,7 +21,9 @@ function createFakeApp(instance: Record<string, unknown>) {
 }
 
 function createFakeConfig(
-  overrides: Partial<Pick<AppConfigService, 'isProduction' | 'corsOrigins' | 'trustProxyHops'>> = {},
+  overrides: Partial<
+    Pick<AppConfigService, 'isProduction' | 'corsOrigins' | 'trustProxyHops'>
+  > = {},
 ) {
   return {
     isProduction: false,

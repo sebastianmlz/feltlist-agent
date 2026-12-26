@@ -342,14 +342,8 @@ describe('Security - IP isolation in production (e2e)', () => {
   });
 
   it('CA-3: isolates rate-limit quotas per client IP via X-Forwarded-For when NODE_ENV is production', async () => {
-    await request(app.getHttpServer())
-      .get('/')
-      .set('X-Forwarded-For', '203.0.113.10')
-      .expect(200);
-    await request(app.getHttpServer())
-      .get('/')
-      .set('X-Forwarded-For', '203.0.113.10')
-      .expect(200);
+    await request(app.getHttpServer()).get('/').set('X-Forwarded-For', '203.0.113.10').expect(200);
+    await request(app.getHttpServer()).get('/').set('X-Forwarded-For', '203.0.113.10').expect(200);
 
     const limitedClientA = await request(app.getHttpServer())
       .get('/')
@@ -361,14 +355,8 @@ describe('Security - IP isolation in production (e2e)', () => {
       },
     });
 
-    await request(app.getHttpServer())
-      .get('/')
-      .set('X-Forwarded-For', '203.0.113.20')
-      .expect(200);
-    await request(app.getHttpServer())
-      .get('/')
-      .set('X-Forwarded-For', '203.0.113.20')
-      .expect(200);
+    await request(app.getHttpServer()).get('/').set('X-Forwarded-For', '203.0.113.20').expect(200);
+    await request(app.getHttpServer()).get('/').set('X-Forwarded-For', '203.0.113.20').expect(200);
   });
 });
 

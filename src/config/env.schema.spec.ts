@@ -192,9 +192,7 @@ describe('parseEnv', () => {
       parseEnv({ NODE_ENV: 'production', GEMINI_API_KEY: 'test-key', TRUST_PROXY_HOPS: '' })
         .TRUST_PROXY_HOPS,
     ).toBe(1);
-    expect(
-      parseEnv({ NODE_ENV: 'development', TRUST_PROXY_HOPS: '   ' }).TRUST_PROXY_HOPS,
-    ).toBe(0);
+    expect(parseEnv({ NODE_ENV: 'development', TRUST_PROXY_HOPS: '   ' }).TRUST_PROXY_HOPS).toBe(0);
     expect(parseEnv({ NODE_ENV: 'test', TRUST_PROXY_HOPS: '' }).TRUST_PROXY_HOPS).toBe(0);
   });
 
