@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — (#105) Benchmark offline reproducible de `duration-popularity-fit` (p95, memoria y demora del event loop)**
+- [x] **T1 — (#105) Benchmark offline reproducible de `duration-popularity-fit` (p95, memoria y demora del event loop)**
   - `cubre:` CA-1, CA-5
   - `archivos:` `src/agent/nodes/duration-popularity-fit.bench.ts`, `src/agent/nodes/duration-popularity-fit.bench.cli.ts`, `src/agent/nodes/duration-popularity-fit.bench.spec.ts`, `package.json`
   - `complejidad:` media
