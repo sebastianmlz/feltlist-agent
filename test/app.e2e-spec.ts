@@ -10,7 +10,14 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PlaylistGraphRunner, type AssembledPlaylist, type PlaylistGraphStateType } from '@/agent';
+import {
+  FULFILLMENT_REASONS,
+  PLAYLIST_FULFILLMENT_STATUSES,
+  PlaylistGraphRunner,
+  RETRY_OUTCOMES,
+  type AssembledPlaylist,
+  type PlaylistGraphStateType,
+} from '@/agent';
 import { AppModule } from '@/app.module';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
 import { DomainException, REQUEST_ID_HEADER } from '@/common';
@@ -27,6 +34,14 @@ function createAssembledPlaylist(): AssembledPlaylist {
     ],
     totalDurationSec: 390,
     trackCount: 2,
+    fulfillment: {
+      status: 'partial',
+      reason: 'insufficient_duration',
+      missingTracks: 0,
+      missingDurationSec: 1410,
+      durationDeltaSec: -1410,
+      durationWithinTolerance: false,
+    },
     constraintsApplied: {
       targetDurationSec: 1800,
       allowExplicit: false,
@@ -40,6 +55,7 @@ function createAssembledPlaylist(): AssembledPlaylist {
     metrics: {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: 2,
       fallbackUsedCount: 0,
       latencyMs: 1120,
@@ -99,6 +115,7 @@ function createGraphState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: finalPlaylist?.metrics.retryOutcome ?? 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,
@@ -193,6 +210,112 @@ describe('AppController (e2e)', () => {
         deadlineAtMs: expect.any(Number) as number,
       }),
     );
+  });
+
+  it('CA-4: POST /playlists/generate exposes metrics.retryOutcome in 200 response', async () => {
+    const base = createAssembledPlaylist();
+    const playlist: AssembledPlaylist = {
+      ...base,
+      metrics: {
+        ...base.metrics,
+        llmCalls: 1,
+        retryCount: 0,
+        retryOutcome: 'skipped_budget',
+      },
+    };
+    runMock.mockResolvedValue(createGraphState('chill lofi for studying', playlist));
+
+    const response = await request(app.getHttpServer())
+      .post('/playlists/generate')
+      .send({ prompt: 'chill lofi for studying' })
+      .expect(200);
+
+    expect(
+      (
+        response.body as {
+          metrics?: { llmCalls: number; retryCount: number; retryOutcome: string };
+        }
+      ).metrics,
+    ).toMatchObject({
+      llmCalls: 1,
+      retryCount: 0,
+      retryOutcome: 'skipped_budget',
+    });
+  });
+
+  it('CA-1 & CA-2: POST /playlists/generate exposes fulfillment for complete, partial, and combined duration_outside_tolerance responses', async () => {
+    const base = createAssembledPlaylist();
+    const cases: Array<{ label: string; playlist: AssembledPlaylist }> = [
+      {
+        label: 'complete',
+        playlist: {
+          ...base,
+          totalDurationSec: 1800,
+          fulfillment: {
+            status: 'complete',
+            reason: null,
+            missingTracks: 0,
+            missingDurationSec: 0,
+            durationDeltaSec: 0,
+            durationWithinTolerance: true,
+          },
+        },
+      },
+      {
+        label: 'partial insufficient_tracks',
+        playlist: {
+          ...base,
+          constraintsApplied: {
+            targetTrackCount: 3,
+            allowExplicit: false,
+            popularityBalance: 'balanced',
+            moodTags: ['lofi'],
+          },
+          fulfillment: {
+            status: 'partial',
+            reason: 'insufficient_tracks',
+            missingTracks: 1,
+            missingDurationSec: 0,
+            durationDeltaSec: null,
+            durationWithinTolerance: null,
+          },
+        },
+      },
+      {
+        label: 'combined duration_outside_tolerance',
+        playlist: {
+          ...base,
+          constraintsApplied: {
+            targetTrackCount: 2,
+            targetDurationSec: 600,
+            allowExplicit: false,
+            popularityBalance: 'balanced',
+            moodTags: ['lofi'],
+          },
+          totalDurationSec: 390,
+          fulfillment: {
+            status: 'partial',
+            reason: 'duration_outside_tolerance',
+            missingTracks: 0,
+            missingDurationSec: 210,
+            durationDeltaSec: -210,
+            durationWithinTolerance: false,
+          },
+        },
+      },
+    ];
+
+    for (const { playlist } of cases) {
+      runMock.mockResolvedValueOnce(createGraphState('chill lofi for studying', playlist));
+      const response = await request(app.getHttpServer())
+        .post('/playlists/generate')
+        .send({ prompt: 'chill lofi for studying' })
+        .expect(200);
+
+      expect((response.body as { fulfillment?: unknown }).fulfillment).toEqual(
+        playlist.fulfillment,
+      );
+    }
   });
 
   it.each([
@@ -338,7 +461,7 @@ describe('AppController (e2e)', () => {
       });
     }
 
-    for (const errorStatus of ['400', '422', '429', '503', '504']) {
+    for (const errorStatus of ['400', '422', '429', '500', '503', '504']) {
       const errorResponse = generatePost?.responses[errorStatus];
       expect(errorResponse && 'content' in errorResponse).toBe(true);
       if (errorResponse && 'content' in errorResponse) {
@@ -358,6 +481,150 @@ describe('AppController (e2e)', () => {
           expect(property.type).toBe('string');
           expect(property.nullable).toBe(true);
         }
+      }
+    }
+
+    const metricsSchema = liveDocument.components?.schemas?.PlaylistMetricsDto;
+    expect(isSchemaObject(metricsSchema)).toBe(true);
+    if (isSchemaObject(metricsSchema)) {
+      const retryCountProperty = metricsSchema.properties?.retryCount;
+      expect(isSchemaObject(retryCountProperty)).toBe(true);
+      if (isSchemaObject(retryCountProperty)) {
+        expect(retryCountProperty.type).toBe('number');
+        expect(typeof retryCountProperty.description).toBe('string');
+        expect((retryCountProperty.description ?? '').length).toBeGreaterThan(0);
+      }
+
+      const retryOutcomeProperty = metricsSchema.properties?.retryOutcome;
+      expect(isSchemaObject(retryOutcomeProperty)).toBe(true);
+      if (isSchemaObject(retryOutcomeProperty)) {
+        expect(retryOutcomeProperty.type).toBe('string');
+        expect(retryOutcomeProperty.enum).toEqual([...RETRY_OUTCOMES]);
+        expect(retryOutcomeProperty.example).toBe('not_needed');
+      }
+      expect(metricsSchema.required).toContain('retryOutcome');
+    }
+
+    const responseSchema = liveDocument.components?.schemas?.GeneratePlaylistResponseDto;
+    expect(isSchemaObject(responseSchema)).toBe(true);
+    if (isSchemaObject(responseSchema)) {
+      expect(responseSchema.properties?.fulfillment).toEqual({
+        $ref: '#/components/schemas/PlaylistFulfillmentDto',
+      });
+      expect(responseSchema.required).toContain('fulfillment');
+    }
+
+    const fulfillmentSchema = liveDocument.components?.schemas?.PlaylistFulfillmentDto;
+    expect(isSchemaObject(fulfillmentSchema)).toBe(true);
+    if (isSchemaObject(fulfillmentSchema)) {
+      const statusProperty = fulfillmentSchema.properties?.status;
+      expect(isSchemaObject(statusProperty)).toBe(true);
+      if (isSchemaObject(statusProperty)) {
+        expect(statusProperty.enum).toEqual([...PLAYLIST_FULFILLMENT_STATUSES]);
+      }
+
+      const reasonProperty = fulfillmentSchema.properties?.reason;
+      expect(isSchemaObject(reasonProperty)).toBe(true);
+      if (isSchemaObject(reasonProperty)) {
+        expect(reasonProperty.nullable).toBe(true);
+        expect(reasonProperty.enum).toEqual([...FULFILLMENT_REASONS]);
+      }
+
+      for (const requiredField of [
+        'status',
+        'reason',
+        'missingTracks',
+        'missingDurationSec',
+        'durationDeltaSec',
+        'durationWithinTolerance',
+      ]) {
+        expect(fulfillmentSchema.required).toContain(requiredField);
+      }
+    }
+
+    expect(exportedDocument).toEqual(liveDocument);
+  });
+
+  it('CA-5: OpenAPI document and exported openapi/openapi.json document 429 causes, 500, Retry-After, X-Request-Id, and polymorphic ErrorDetailDto.details', () => {
+    const liveDocument = JSON.parse(JSON.stringify(buildOpenApiDocument(app))) as OpenAPIObject;
+    const exportedPath = resolve(process.cwd(), 'openapi', 'openapi.json');
+    const exportedDocument = JSON.parse(readFileSync(exportedPath, 'utf8')) as OpenAPIObject;
+
+    const generatePost = exportedDocument.paths['/playlists/generate']?.post;
+    expect(generatePost).toBeDefined();
+
+    expect(generatePost?.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          in: 'header',
+          name: 'X-Request-Id',
+          required: false,
+        }),
+      ]),
+    );
+
+    for (const status of ['200', '400', '422', '429', '500', '503', '504'] as const) {
+      const response = generatePost?.responses[status];
+      expect(response && 'headers' in response, `response ${status} should define headers`).toBe(
+        true,
+      );
+      if (response && 'headers' in response) {
+        expect(
+          response.headers?.['X-Request-Id'],
+          `response ${status} should document X-Request-Id header`,
+        ).toBeDefined();
+      }
+      if (response && 'content' in response) {
+        const examples = response.content?.['application/json']?.examples;
+        expect(
+          Object.keys(examples ?? {}).length,
+          `response ${status} should include concrete examples`,
+        ).toBeGreaterThan(0);
+      }
+    }
+
+    const tooManyRequests = generatePost?.responses['429'];
+    expect(tooManyRequests && 'content' in tooManyRequests).toBe(true);
+    if (tooManyRequests && 'content' in tooManyRequests) {
+      expect(tooManyRequests.description).toContain('RATE_LIMITED');
+      expect(tooManyRequests.description).toContain('LLM_QUOTA_EXCEEDED');
+      expect(tooManyRequests.headers?.['Retry-After']).toBeDefined();
+
+      const examples = tooManyRequests.content?.['application/json']?.examples;
+      expect(examples?.rateLimited).toMatchObject({
+        value: { error: { code: 'RATE_LIMITED' } },
+      });
+      expect(examples?.llmQuotaExceeded).toMatchObject({
+        value: { error: { code: 'LLM_QUOTA_EXCEEDED' } },
+      });
+    }
+
+    const internalError = generatePost?.responses['500'];
+    expect(internalError && 'content' in internalError).toBe(true);
+    if (internalError && 'content' in internalError) {
+      expect(internalError.content?.['application/json']?.schema).toEqual({
+        $ref: '#/components/schemas/ErrorEnvelopeDto',
+      });
+      expect(internalError.content?.['application/json']?.examples?.internalError).toMatchObject({
+        value: { error: { code: 'INTERNAL_ERROR' } },
+      });
+    }
+
+    const errorDetailSchema = exportedDocument.components?.schemas?.ErrorDetailDto;
+    expect(isSchemaObject(errorDetailSchema)).toBe(true);
+    if (isSchemaObject(errorDetailSchema)) {
+      const detailsProperty = errorDetailSchema.properties?.details;
+      expect(isSchemaObject(detailsProperty)).toBe(true);
+      if (isSchemaObject(detailsProperty)) {
+        expect(detailsProperty.oneOf).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ type: 'object' }),
+            expect.objectContaining({
+              type: 'array',
+              items: expect.objectContaining({ type: 'string' }) as unknown,
+            }),
+          ]),
+        );
       }
     }
 

@@ -1,10 +1,17 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  FULFILLMENT_REASONS,
+  PLAYLIST_FULFILLMENT_STATUSES,
   POPULARITY_BALANCES,
+  RETRY_OUTCOMES,
   type AssembledPlaylist,
+  type FulfillmentReason,
   type ParsedConstraints,
+  type PlaylistFulfillment,
+  type PlaylistFulfillmentStatus,
   type PlaylistResponseMetrics,
   type PopularityBalance,
+  type RetryOutcome,
 } from '@/agent';
 import {
   CATALOG_PROVIDERS,
@@ -117,8 +124,21 @@ export class PlaylistMetricsDto implements PlaylistResponseMetrics {
   @ApiProperty({ type: Number, example: 1 })
   llmCalls!: number;
 
-  @ApiProperty({ type: Number, example: 0 })
+  @ApiProperty({
+    type: Number,
+    example: 0,
+    description:
+      'Number of LLM retry attempts actually executed by fill_gaps (0 or 1). Skipped retries due to insufficient time budget do not increment this counter.',
+  })
   retryCount!: number;
+
+  @ApiProperty({
+    enum: RETRY_OUTCOMES,
+    example: 'not_needed',
+    description:
+      'Observable outcome of the retry step: not_needed when pass 1 met constraints, skipped_budget when fill_gaps was skipped due to insufficient remaining time, failed when a retry attempt failed or timed out while keeping pass 1 tracks, or succeeded when fill_gaps returned valid proposals.',
+  })
+  retryOutcome!: RetryOutcome;
 
   @ApiProperty({ type: Number, example: 16 })
   resolvedCount!: number;
@@ -128,6 +148,26 @@ export class PlaylistMetricsDto implements PlaylistResponseMetrics {
 
   @ApiProperty({ type: Number, example: 2340 })
   latencyMs!: number;
+}
+
+export class PlaylistFulfillmentDto implements PlaylistFulfillment {
+  @ApiProperty({ enum: PLAYLIST_FULFILLMENT_STATUSES, example: 'complete' })
+  status!: PlaylistFulfillmentStatus;
+
+  @ApiProperty({ type: String, nullable: true, enum: FULFILLMENT_REASONS, example: null })
+  reason!: FulfillmentReason | null;
+
+  @ApiProperty({ type: Number, example: 0 })
+  missingTracks!: number;
+
+  @ApiProperty({ type: Number, example: 0 })
+  missingDurationSec!: number;
+
+  @ApiProperty({ type: Number, nullable: true, example: null })
+  durationDeltaSec!: number | null;
+
+  @ApiProperty({ type: Boolean, nullable: true, example: null })
+  durationWithinTolerance!: boolean | null;
 }
 
 export class GeneratePlaylistResponseDto implements AssembledPlaylist {
@@ -145,6 +185,9 @@ export class GeneratePlaylistResponseDto implements AssembledPlaylist {
 
   @ApiProperty()
   trackCount!: number;
+
+  @ApiProperty({ type: () => PlaylistFulfillmentDto })
+  fulfillment!: PlaylistFulfillmentDto;
 
   @ApiProperty({ type: () => PlaylistConstraintsAppliedDto })
   constraintsApplied!: PlaylistConstraintsAppliedDto;

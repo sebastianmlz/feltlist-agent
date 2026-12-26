@@ -21,6 +21,14 @@ function createAssembledPlaylist(): AssembledPlaylist {
     ],
     totalDurationSec: 420,
     trackCount: 2,
+    fulfillment: {
+      status: 'partial',
+      reason: 'insufficient_duration',
+      missingTracks: 0,
+      missingDurationSec: 1380,
+      durationDeltaSec: -1380,
+      durationWithinTolerance: false,
+    },
     constraintsApplied: {
       targetDurationSec: 1800,
       allowExplicit: false,
@@ -34,6 +42,7 @@ function createAssembledPlaylist(): AssembledPlaylist {
     metrics: {
       llmCalls: 1,
       retryCount: 0,
+      retryOutcome: 'not_needed',
       resolvedCount: 2,
       fallbackUsedCount: 0,
       latencyMs: 1250,
@@ -93,6 +102,7 @@ function createGraphState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: finalPlaylist?.metrics.retryOutcome ?? 'not_needed',
     metrics: {
       llmCalls: 1,
       fallbackUsedCount: 0,

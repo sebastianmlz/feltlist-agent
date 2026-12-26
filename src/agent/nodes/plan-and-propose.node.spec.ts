@@ -11,6 +11,7 @@ import {
   buildPlanAndProposeSystemPrompt,
   buildPlanAndProposeUserPrompt,
   calculateBufferedCandidateCount,
+  countUnicodeCodePoints,
 } from '../prompts/plan-and-propose.prompt';
 import {
   MAX_TRACK_REASON_LENGTH,
@@ -154,6 +155,7 @@ function createInitialState(
     rejectedTracks: [],
     gapReport: null,
     retryCount: 0,
+    retryOutcome: 'not_needed',
     metrics: {
       llmCalls: 0,
       fallbackUsedCount: 0,
@@ -720,6 +722,69 @@ describe('plan-and-propose.node', () => {
           buildPlanAndProposeUserPrompt(validPrompt.trim()),
         );
       }
+    });
+  });
+
+  describe('CA-3: Unicode code point prompt validation', () => {
+    it('CA-3: counts Unicode code points accurately for empty, ASCII, accented, and astral emoji strings', () => {
+      expect(countUnicodeCodePoints('')).toBe(0);
+      expect(countUnicodeCodePoints('indie rock')).toBe(10);
+      expect(countUnicodeCodePoints('música café ñ')).toBe(13);
+      expect(countUnicodeCodePoints('😀')).toBe(1);
+      expect(countUnicodeCodePoints('  😀café  ')).toBe(9);
+      const mixed1000 = `${'😀'.repeat(501)}café${'a'.repeat(495)}`;
+      expect(mixed1000.length).toBe(1501);
+      expect(countUnicodeCodePoints(mixed1000)).toBe(1000);
+    });
+
+    it.each([
+      {
+        codePoints: MAX_USER_PROMPT_LENGTH - 1,
+        trimmed: `${'😀'.repeat(501)}café${'a'.repeat(494)}`,
+        expectedUtf16Length: 1500,
+      },
+      {
+        codePoints: MAX_USER_PROMPT_LENGTH,
+        trimmed: `${'😀'.repeat(501)}café${'a'.repeat(495)}`,
+        expectedUtf16Length: 1501,
+      },
+    ])(
+      'CA-3: accepts mixed Unicode prompt of $codePoints code points after trim even when UTF-16 length > 1000',
+      async ({ codePoints, trimmed, expectedUtf16Length }) => {
+        const rawPrompt = `  ${trimmed}  `;
+        expect(Array.from(trimmed).length).toBe(codePoints);
+        expect(trimmed.length).toBe(expectedUtf16Length);
+        expect(trimmed.length).toBeGreaterThan(MAX_USER_PROMPT_LENGTH);
+
+        const fake = createFakeLlmProvider({ rawResponse: createValidRawPlan() });
+        const node = createPlanAndProposeNode(fake.provider);
+
+        await node(createInitialState(rawPrompt));
+
+        expect(fake.generateStructured).toHaveBeenCalledTimes(1);
+        expect(fake.requests[0]!.userPrompt).toBe(buildPlanAndProposeUserPrompt(trimmed));
+      },
+    );
+
+    it('CA-3: rejects mixed Unicode prompt of 1001 code points after trim with VALIDATION_ERROR (400) and zero LLM calls', async () => {
+      const trimmed = `${'😀'.repeat(501)}café${'a'.repeat(496)}`;
+      const rawPrompt = `  ${trimmed}  `;
+      expect(Array.from(trimmed).length).toBe(MAX_USER_PROMPT_LENGTH + 1);
+      expect(trimmed.length).toBe(1502);
+
+      const fake = createFakeLlmProvider({ rawResponse: createValidRawPlan() });
+      const node = createPlanAndProposeNode(fake.provider);
+
+      const error = await captureRejection(node(createInitialState(rawPrompt)));
+
+      expect(error).toBeInstanceOf(DomainException);
+      const domainError = error as DomainException;
+      expect(domainError.code).toBe('VALIDATION_ERROR');
+      expect(domainError.getStatus()).toBe(HttpStatus.BAD_REQUEST);
+      expect(domainError.message).toBe(
+        `Prompt must not exceed ${MAX_USER_PROMPT_LENGTH} characters`,
+      );
+      expect(fake.generateStructured).not.toHaveBeenCalled();
     });
   });
 
