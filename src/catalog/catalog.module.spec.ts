@@ -63,7 +63,7 @@ interface RawItunesTrack {
   artistName: string;
   collectionName: string;
   trackTimeMillis: number;
-  trackExplicitness: 'explicit' | 'notExplicit' | 'cleaned';
+  trackExplicitness: 'explicit' | 'notExplicit' | 'cleaned' | 'unknown' | null;
   previewUrl: string | null;
   artworkUrl100: string | null;
   trackViewUrl: string;
@@ -1199,5 +1199,266 @@ describe('CatalogModule & catalog barrel', () => {
         expect('itunes' in result.attribution).toBe(false);
       },
     );
+
+    it('CA-3, CA-4: enforces confirmed clean iTunes previews while permitting untagged cover fallback offline with allowExplicit false', async () => {
+      const cleanedPreview =
+        'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/10/10/10/mzaf_cleaned.plus.aac.p.m4a';
+      const notExplicitPreview =
+        'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/20/20/20/mzaf_not_explicit.plus.aac.p.m4a';
+      const nullPreview =
+        'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/30/30/30/mzaf_null.plus.aac.p.m4a';
+      const unknownPreview =
+        'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/40/40/40/mzaf_unknown.plus.aac.p.m4a';
+      const coverOnlyArtwork100 =
+        'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/50/50/50/source/100x100bb.jpg';
+      const coverOnlyArtwork600 =
+        'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/50/50/50/source/600x600bb.jpg';
+
+      const deezerFetch = vi.fn<FetchLike>((input) => {
+        const q = toRequestUrl(input).searchParams.get('q') ?? '';
+        const byQuery: Record<string, RawDeezerTrack> = {
+          'Alpha Track Clean': createRawDeezerTrack({
+            id: 8001,
+            isrc: 'USCL26000001',
+            artist: { name: 'Alpha' },
+            title: 'Track Clean',
+            explicit_lyrics: false,
+            preview: null,
+            link: 'https://www.deezer.com/track/8001',
+          }),
+          'Beta Track NotExplicit': createRawDeezerTrack({
+            id: 8002,
+            isrc: 'USCL26000002',
+            artist: { name: 'Beta' },
+            title: 'Track NotExplicit',
+            explicit_lyrics: false,
+            preview: null,
+            link: 'https://www.deezer.com/track/8002',
+          }),
+          'Gamma Track Null': createRawDeezerTrack({
+            id: 8003,
+            isrc: 'USCL26000003',
+            artist: { name: 'Gamma' },
+            title: 'Track Null',
+            explicit_lyrics: false,
+            preview: null,
+            link: 'https://www.deezer.com/track/8003',
+          }),
+          'Delta Track Unknown': createRawDeezerTrack({
+            id: 8004,
+            isrc: 'USCL26000004',
+            artist: { name: 'Delta' },
+            title: 'Track Unknown',
+            explicit_lyrics: false,
+            preview: null,
+            link: 'https://www.deezer.com/track/8004',
+          }),
+          'Epsilon Track MissingCover': createRawDeezerTrack({
+            id: 8005,
+            isrc: 'USCL26000005',
+            artist: { name: 'Epsilon' },
+            title: 'Track MissingCover',
+            album: {
+              title: 'Discovery',
+              cover_xl: null,
+              cover_big: null,
+              cover_medium: null,
+            },
+            explicit_lyrics: false,
+            preview: null,
+            link: 'https://www.deezer.com/track/8005',
+          }),
+        };
+
+        const raw = byQuery[q];
+        if (!raw) throw new Error(`Unexpected Deezer query: ${q}`);
+        return Promise.resolve(jsonResponse({ data: [raw], total: 1 }));
+      });
+
+      const itunesFetch = vi.fn<FetchLike>((input) => {
+        const term = toRequestUrl(input).searchParams.get('term') ?? '';
+        const byTerm: Record<string, RawItunesTrack> = {
+          'Alpha Track Clean': createRawItunesTrack({
+            trackId: 9001,
+            artistName: 'Alpha',
+            trackName: 'Track Clean',
+            trackExplicitness: 'cleaned',
+            previewUrl: cleanedPreview,
+          }),
+          'Beta Track NotExplicit': createRawItunesTrack({
+            trackId: 9002,
+            artistName: 'Beta',
+            trackName: 'Track NotExplicit',
+            trackExplicitness: 'notExplicit',
+            previewUrl: notExplicitPreview,
+          }),
+          'Gamma Track Null': createRawItunesTrack({
+            trackId: 9003,
+            artistName: 'Gamma',
+            trackName: 'Track Null',
+            trackExplicitness: null,
+            previewUrl: nullPreview,
+          }),
+          'Delta Track Unknown': createRawItunesTrack({
+            trackId: 9004,
+            artistName: 'Delta',
+            trackName: 'Track Unknown',
+            trackExplicitness: 'unknown',
+            previewUrl: unknownPreview,
+          }),
+          'Epsilon Track MissingCover': createRawItunesTrack({
+            trackId: 9005,
+            artistName: 'Epsilon',
+            trackName: 'Track MissingCover',
+            trackExplicitness: null,
+            previewUrl: nullPreview,
+            artworkUrl100: coverOnlyArtwork100,
+          }),
+        };
+
+        const raw = byTerm[term];
+        if (!raw) throw new Error(`Unexpected iTunes term: ${term}`);
+        return Promise.resolve(jsonResponse({ resultCount: 1, results: [raw] }));
+      });
+
+      const OfflineFetchModule = createOfflineFetchModule({ deezerFetch, itunesFetch });
+      moduleRef = await Test.createTestingModule({
+        imports: [AppConfigModule, OfflineFetchModule, CatalogModule],
+      })
+        .overrideProvider(APP_ENV_TOKEN)
+        .useValue(parseEnv({ NODE_ENV: 'test', CATALOG_CONCURRENCY: '1' }))
+        .compile();
+
+      const service = moduleRef.get(CatalogService);
+      const result = await service.resolveBatch(
+        [
+          { artist: 'Alpha', title: 'Track Clean' },
+          { artist: 'Beta', title: 'Track NotExplicit' },
+          { artist: 'Gamma', title: 'Track Null' },
+          { artist: 'Delta', title: 'Track Unknown' },
+          { artist: 'Epsilon', title: 'Track MissingCover' },
+        ],
+        { concurrency: 1, allowExplicit: false },
+      );
+
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+      expect(deezerFetch).toHaveBeenCalledTimes(5);
+      expect(itunesFetch).toHaveBeenCalledTimes(5);
+      expect(result.tracks).toHaveLength(5);
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: '8001',
+        previewUrl: cleanedPreview,
+        previewSource: 'itunes',
+      });
+      expect(result.tracks[1]).toMatchObject({
+        deezerTrackId: '8002',
+        previewUrl: notExplicitPreview,
+        previewSource: 'itunes',
+      });
+      expect(result.tracks[2]).toMatchObject({
+        deezerTrackId: '8003',
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      expect(result.tracks[3]).toMatchObject({
+        deezerTrackId: '8004',
+        previewUrl: null,
+        previewSource: 'none',
+      });
+      expect(result.tracks[4]).toMatchObject({
+        deezerTrackId: '8005',
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: coverOnlyArtwork600,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 5,
+        resolvedCount: 5,
+        fallbackUsedCount: 3,
+        missingPreviewCount: 3,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+
+    it('CA-3: omits iTunes attribution and fallbackUsedCount offline when only null/unknown iTunes previews exist and covers are present', async () => {
+      const deezerFetch = vi.fn<FetchLike>((input) => {
+        const q = toRequestUrl(input).searchParams.get('q') ?? '';
+        const isNull = q === 'Gamma Track Null';
+        return Promise.resolve(
+          jsonResponse({
+            data: [
+              createRawDeezerTrack({
+                id: isNull ? 8101 : 8102,
+                isrc: isNull ? 'USCL26000101' : 'USCL26000102',
+                artist: { name: isNull ? 'Gamma' : 'Delta' },
+                title: isNull ? 'Track Null' : 'Track Unknown',
+                explicit_lyrics: false,
+                preview: null,
+                link: `https://www.deezer.com/track/${isNull ? 8101 : 8102}`,
+              }),
+            ],
+            total: 1,
+          }),
+        );
+      });
+
+      const itunesFetch = vi.fn<FetchLike>((input) => {
+        const term = toRequestUrl(input).searchParams.get('term') ?? '';
+        const isNull = term === 'Gamma Track Null';
+        return Promise.resolve(
+          jsonResponse({
+            resultCount: 1,
+            results: [
+              createRawItunesTrack({
+                trackId: isNull ? 9101 : 9102,
+                artistName: isNull ? 'Gamma' : 'Delta',
+                trackName: isNull ? 'Track Null' : 'Track Unknown',
+                trackExplicitness: isNull ? null : 'unknown',
+                previewUrl:
+                  'https://audio-ssl.mzstatic.com/itunes-assets/AudioPreview115/v4/99/99/99/mzaf_untagged.plus.aac.p.m4a',
+              }),
+            ],
+          }),
+        );
+      });
+
+      const OfflineFetchModule = createOfflineFetchModule({ deezerFetch, itunesFetch });
+      moduleRef = await Test.createTestingModule({
+        imports: [AppConfigModule, OfflineFetchModule, CatalogModule],
+      })
+        .overrideProvider(APP_ENV_TOKEN)
+        .useValue(parseEnv({ NODE_ENV: 'test', CATALOG_CONCURRENCY: '1' }))
+        .compile();
+
+      const service = moduleRef.get(CatalogService);
+      const result = await service.resolveBatch(
+        [
+          { artist: 'Gamma', title: 'Track Null' },
+          { artist: 'Delta', title: 'Track Unknown' },
+        ],
+        { concurrency: 1, allowExplicit: false },
+      );
+
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+      expect(result.tracks).toHaveLength(2);
+      expect(result.tracks.every((t) => t.previewUrl === null && t.previewSource === 'none')).toBe(
+        true,
+      );
+      expect(result.stats).toEqual({
+        proposedCount: 2,
+        resolvedCount: 2,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 2,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
   });
 });

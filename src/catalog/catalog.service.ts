@@ -270,7 +270,9 @@ export class CatalogService {
       return false;
     }
     if (!fallback || (options.allowExplicit === false && fallback.explicit === true)) return false;
-    track.previewUrl ??= normalizeUrl(fallback.previewUrl);
+    if (options.allowExplicit !== false || fallback.explicit === false) {
+      track.previewUrl ??= normalizeUrl(fallback.previewUrl);
+    }
     track.coverUrl ??= normalizeUrl(fallback.coverUrl);
     if (!previewUrl && track.previewUrl) track.previewSource = 'itunes';
     return track.previewUrl !== previewUrl || track.coverUrl !== coverUrl;

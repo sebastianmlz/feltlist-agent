@@ -2025,55 +2025,180 @@ describe('CatalogService', () => {
       expect('itunes' in result.attribution).toBe(false);
     });
 
-    it.each([
-      { label: 'explicit=false', explicit: false },
-      { label: 'explicit=null', explicit: null },
-    ])(
-      'CA-4: applies iTunes fallback with $label when allowExplicit is false',
-      async ({ explicit }) => {
-        const cleanNoPreview = createDeezerTrack({
-          ...humbleClean,
-          previewUrl: null,
-          coverUrl: DEEZER_COVER_URL,
-        });
-        const { service } = createService({
-          searchTracks: () => Promise.resolve([cleanNoPreview]),
-          findFallback: () =>
-            Promise.resolve(
-              createItunesFallback({
-                artist: 'Kendrick Lamar',
-                title: 'HUMBLE. (Clean)',
-                explicit,
-                previewUrl: CLEAN_ITUNES_PREVIEW,
-              }),
-            ),
-        });
+    it('CA-3: applies iTunes previewUrl fallback with explicit=false when allowExplicit is false', async () => {
+      const cleanNoPreview = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanNoPreview]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE. (Clean)',
+              explicit: false,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
+            }),
+          ),
+      });
 
-        const result = await service.resolveBatch(
-          [{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }],
-          { allowExplicit: false },
-        );
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
 
-        expect(result.tracks[0]).toMatchObject({
-          deezerTrackId: 'humble-cln',
-          explicit: false,
-          previewUrl: CLEAN_ITUNES_PREVIEW,
-          previewSource: 'itunes',
-          coverUrl: DEEZER_COVER_URL,
-        });
-        expect(result.stats).toEqual({
-          proposedCount: 1,
-          resolvedCount: 1,
-          fallbackUsedCount: 1,
-          missingPreviewCount: 0,
-        });
-        expect(result.attribution).toEqual({
-          providers: ['deezer', 'itunes'],
-          deezer: DEEZER_ATTRIBUTION,
-          itunes: ITUNES_ATTRIBUTION,
-        });
-      },
-    );
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: CLEAN_ITUNES_PREVIEW,
+        previewSource: 'itunes',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+
+    it('CA-3: rejects iTunes previewUrl with explicit=null when allowExplicit is false and coverUrl is already present', async () => {
+      const cleanNoPreview = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanNoPreview]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE. (Clean)',
+              explicit: null,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
+
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 0,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it('CA-4: ignores previewUrl but applies missing coverUrl from an explicit=null iTunes fallback when allowExplicit is false', async () => {
+      const cleanMissingBoth = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: null,
+        coverUrl: null,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanMissingBoth]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE. (Clean)',
+              explicit: null,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
+
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: ITUNES_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 1,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
+
+    it('CA-4: keeps Deezer previewUrl and applies missing coverUrl from an explicit=null iTunes fallback when allowExplicit is false', async () => {
+      const cleanMissingCover = createDeezerTrack({
+        ...humbleClean,
+        previewUrl: HUMBLE_CLEAN_PREVIEW,
+        coverUrl: null,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([cleanMissingCover]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              artist: 'Kendrick Lamar',
+              title: 'HUMBLE. (Clean)',
+              explicit: null,
+              previewUrl: CLEAN_ITUNES_PREVIEW,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([{ artist: 'Kendrick Lamar', title: 'HUMBLE.' }], {
+        allowExplicit: false,
+      });
+
+      expect(result.tracks[0]).toMatchObject({
+        deezerTrackId: 'humble-cln',
+        explicit: false,
+        previewUrl: HUMBLE_CLEAN_PREVIEW,
+        previewSource: 'deezer',
+        coverUrl: ITUNES_COVER_URL,
+      });
+      expect(result.stats).toEqual({
+        proposedCount: 1,
+        resolvedCount: 1,
+        fallbackUsedCount: 1,
+        missingPreviewCount: 0,
+      });
+      expect(result.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+    });
   });
 
   describe('CA-1 & CA-2: AbortSignal and deadlineAtMs budget propagation', () => {

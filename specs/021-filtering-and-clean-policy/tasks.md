@@ -21,7 +21,7 @@
     - **Tester:** añade pruebas en `src/evals/evaluators.spec.ts` cubriendo `excludedArtists` con `feat.`, `ft.`, varios invitados, acentos y falso positivo en `track.title` (además de `seedArtists` acreditado en título); añade un test en `src/agent/playlist.graph.spec.ts` con dobles locales de LLM y catálogo verificando que si el pase 1 rechaza un track con invitado excluido en título y el reintento `fill_gaps` propone otro track con el mismo invitado en título (`ft.`), `finalPlaylist.tracks` no reintroduce al invitado.
     - **Implementador:** reemplaza `creditedArtists` privado en `src/evals/evaluators.ts` por `extractCreditedArtists(track)` y `normalizeArtistKey` importados desde `@/catalog/track-normalizer`.
 
-- [ ] **T3 — (#101) Exigir clasificación limpia conocida para previews de iTunes en playlists limpias (`ItunesClient` y `CatalogService`)**
+- [x] **T3 — (#101) Exigir clasificación limpia conocida para previews de iTunes en playlists limpias (`ItunesClient` y `CatalogService`)**
   - `cubre:` CA-3, CA-4
   - `archivos:` `src/catalog/itunes.client.ts`, `src/catalog/itunes.client.spec.ts`, `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`, `src/catalog/catalog.module.spec.ts`
   - `complejidad:` media

@@ -6,7 +6,7 @@
 | --- | --- | --- | :-: | --- | --- |
 | T1 | #100 | Codex `gpt-6.3-astra` (medium) | 0 | ninguno | Tester: `gemini-helium` (high); Evaluador: `gemini-4-neon` (medium) |
 | T2 | #100 | Codex `gpt-6.3-astra` (medium) | 0 | ninguno | Tester: `gemini-helium` (high); Evaluador: `gemini-4-neon` (medium) |
-| T3 | #101 | | 0 | ninguno | |
+| T3 | #101 | Codex `gpt-6.3-astra` (medium) | 0 | ninguno | Tester: `gemini-helium` (high); Evaluador: `gemini-4-neon` (medium) |
 
 ## Auditorías
 
@@ -21,3 +21,4 @@
 | --- | --- | :-: |
 | T1 | `src/catalog/track-normalizer.ts`: `stripCredits` exige bloque final para `with` mientras `collectCredits` usa `hasOnlyEditionSuffix`; propuesta: alinear `stripCredits` si se requiere matching con sufijos de edición tras `with`. | No |
 | T2 | ninguna | — |
+| T3 | ninguna | — |
