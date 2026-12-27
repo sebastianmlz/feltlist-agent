@@ -327,6 +327,45 @@ describe('eval-compare.cli', () => {
     expect(() => parseCompareCliArgs(['   ', 'b.json'])).toThrow(/baseline|candidate|path|empty/i);
     expect(() => parseCompareCliArgs(['a.json', ''])).toThrow(/baseline|candidate|path|empty/i);
   });
+
+  it('CA-6: parseCompareCliArgs supports --include-incompatible before or after paths and rejects invalid usage', () => {
+    expect(
+      parseCompareCliArgs([
+        '--include-incompatible',
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+      ]),
+    ).toEqual({
+      baselinePath: '.evals/baseline.json',
+      candidatePath: '.evals/candidate.json',
+      includeIncompatible: true,
+    });
+
+    expect(
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--include-incompatible',
+      ]),
+    ).toEqual({
+      baselinePath: '.evals/baseline.json',
+      candidatePath: '.evals/candidate.json',
+      includeIncompatible: true,
+    });
+
+    expect(() => parseCompareCliArgs(['--include-incompatible'])).toThrow(
+      /baseline|candidate|usage|arguments/i,
+    );
+    expect(() => parseCompareCliArgs(['--include-incompatible', '.evals/baseline.json'])).toThrow(
+      /baseline|candidate|usage|arguments/i,
+    );
+    expect(() =>
+      parseCompareCliArgs(['--include-incompatible', 'a.json', 'b.json', 'c.json']),
+    ).toThrow(/baseline|candidate|usage|arguments/i);
+    expect(() => parseCompareCliArgs(['--unknown', 'a.json', 'b.json'])).toThrow(
+      /unknown|usage|arguments/i,
+    );
+  });
 });
 
 describe('evals barrel (src/evals/index.ts)', () => {

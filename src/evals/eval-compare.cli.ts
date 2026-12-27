@@ -3,11 +3,21 @@ import { compareEvalReports, formatComparisonReport, parseEvalReport } from './e
 import type { EvalRunReport } from './eval.types';
 
 export function parseCompareCliArgs(argv: readonly string[]) {
-  const [baselinePath, candidatePath] = argv;
-  if (argv.length !== 2 || !baselinePath?.trim() || !candidatePath?.trim()) {
-    throw new Error('Usage: pnpm eval:compare <baseline.json> <candidate.json>');
+  const flag = '--include-incompatible';
+  const includeIncompatible = argv.includes(flag);
+  const paths = argv.filter((arg) => arg !== flag);
+  const [baselinePath, candidatePath] = paths;
+  if (
+    argv.length !== (includeIncompatible ? 3 : 2) ||
+    !baselinePath?.trim() ||
+    !candidatePath?.trim() ||
+    paths.some((path) => path.startsWith('-'))
+  ) {
+    throw new Error(
+      'Usage: pnpm eval:compare <baseline.json> <candidate.json> [--include-incompatible]',
+    );
   }
-  return { baselinePath, candidatePath };
+  return { baselinePath, candidatePath, ...(includeIncompatible && { includeIncompatible }) };
 }
 
 export function readEvalReport(path: string): EvalRunReport {
@@ -19,10 +29,13 @@ export function readEvalReport(path: string): EvalRunReport {
 }
 
 function main(): void {
-  const { baselinePath, candidatePath } = parseCompareCliArgs(process.argv.slice(2));
+  const { baselinePath, candidatePath, includeIncompatible } = parseCompareCliArgs(
+    process.argv.slice(2),
+  );
   const comparison = compareEvalReports(
     readEvalReport(baselinePath),
     readEvalReport(candidatePath),
+    { includeIncompatible },
   );
   console.log(formatComparisonReport(comparison));
 }

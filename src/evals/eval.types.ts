@@ -37,6 +37,7 @@ export type CaseEvaluatorScores = Record<EvaluatorName, EvaluatorScore>;
 
 export interface EvalCaseResult {
   caseId: string;
+  caseFingerprint?: string;
   prompt: string;
   language: EvalLanguage;
   status: 'ok' | 'error';

@@ -12,7 +12,12 @@ import type { LlmProvider } from '@/agent/llm.types';
 import type { PlaylistGraphRunOptions } from '@/agent/playlist.graph';
 import type { PlaylistGraphStateType } from '@/agent/state';
 import { DomainException } from '@/common/errors';
-import { EVAL_DATASET_VERSION, PLAYLIST_EVAL_DATASET, selectEvalCases } from './dataset';
+import {
+  computeEvalCaseFingerprint,
+  EVAL_DATASET_VERSION,
+  PLAYLIST_EVAL_DATASET,
+  selectEvalCases,
+} from './dataset';
 import type { EvalCaseResult, EvalRunReport, PlaylistEvalCase } from './eval.types';
 import { aggregateEvalScores, evaluatePlaylistCase } from './evaluators';
 
@@ -131,6 +136,7 @@ async function executeCase(
   const { scores, overallScore } = evaluatePlaylistCase(evalCase, state, { llmCalls });
   return {
     caseId: evalCase.id,
+    caseFingerprint: computeEvalCaseFingerprint(evalCase),
     prompt: evalCase.prompt,
     language: evalCase.language,
     ...outcome,

@@ -1,6 +1,26 @@
+import { createHash } from 'node:crypto';
 import type { PlaylistEvalCase } from './eval.types';
 
 export const EVAL_DATASET_VERSION = '1.0.0';
+
+export function computeEvalCaseFingerprint({
+  id,
+  prompt,
+  language,
+  expected,
+}: Pick<PlaylistEvalCase, 'id' | 'prompt' | 'language' | 'expected'>): string {
+  // JSON.stringify omite propiedades undefined y recorre los objetos anidados.
+  const canonical = JSON.stringify({ id, prompt, language, expected }, (_, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, record[key]]),
+    );
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
 
 export const PLAYLIST_EVAL_DATASET: readonly PlaylistEvalCase[] = [
   {
