@@ -886,6 +886,23 @@ describe('evaluateLlmBudget', () => {
     expect(evaluateLlmBudget(-1)).toMatchObject({ score: 0, passed: false });
     expect(evaluateLlmBudget(Number.NaN)).toMatchObject({ score: 0, passed: false });
   });
+
+  it('CA-2: distinguishes unknown (null) LLM calls from zero calls', () => {
+    const unknown = evaluateLlmBudget(null);
+    const zero = evaluateLlmBudget(0);
+
+    expect(unknown).toEqual({
+      score: 0,
+      passed: false,
+      details: 'unknown calls (provider telemetry unavailable)',
+    });
+    expect(zero).toEqual({
+      score: 0,
+      passed: false,
+      details: '0 calls (out of budget)',
+    });
+    expect(unknown).not.toEqual(zero);
+  });
 });
 
 describe('evaluatePlaylistCase and aggregateEvalScores', () => {
@@ -911,6 +928,36 @@ describe('evaluatePlaylistCase and aggregateEvalScores', () => {
       expect(result.scores[name].score).toBe(0);
       expect(result.scores[name].passed).toBe(false);
     }
+  });
+
+  it('CA-2: reports unknown llmBudget when state is null without override and respects explicit llmCalls override', () => {
+    const evalCase = createEvalCase({ targetTrackCount: 10 });
+
+    expect(evaluatePlaylistCase(evalCase, null).scores.llmBudget).toEqual({
+      score: 0,
+      passed: false,
+      details: 'unknown calls (provider telemetry unavailable)',
+    });
+    expect(evaluatePlaylistCase(evalCase, null, { llmCalls: null }).scores.llmBudget).toEqual({
+      score: 0,
+      passed: false,
+      details: 'unknown calls (provider telemetry unavailable)',
+    });
+    expect(evaluatePlaylistCase(evalCase, null, { llmCalls: 0 }).scores.llmBudget).toEqual({
+      score: 0,
+      passed: false,
+      details: '0 calls (out of budget)',
+    });
+    expect(evaluatePlaylistCase(evalCase, null, { llmCalls: 1 }).scores.llmBudget).toEqual({
+      score: 1,
+      passed: true,
+      details: '1 call (optimal)',
+    });
+    expect(evaluatePlaylistCase(evalCase, null, { llmCalls: 2 }).scores.llmBudget).toEqual({
+      score: 0.5,
+      passed: true,
+      details: '2 calls (1 retry)',
+    });
   });
 
   it('CA-4: computes all 5 scores and arithmetic mean overallScore for a valid state', () => {

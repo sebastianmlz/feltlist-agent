@@ -1,24 +1,30 @@
 # Tasks — 026-evals-reliability-and-parity
 
-- Issue: #108, #119, #121
+- Issues: #108, #119, #121
 - Rama: feat/026-evals-reliability-and-parity
 
 ## Tareas
 
-- [ ] **T1 — Contabilizar llamadas Gemini en el límite del proveedor ante fallos de evals (#108)**
-  - `cubre:` CA-1, CA-2
-  - `archivos:` `src/agent/playlist.graph.ts`, `src/evals/eval.types.ts`, `src/evals/evaluators.ts`, `src/evals/eval-runner.ts`, `src/evals/eval-compare.ts`, `src/evals/eval-playlists.cli.ts`, `src/evals/evaluators.spec.ts`, `src/evals/eval-runner.spec.ts`, `src/evals/eval-cli.spec.ts`
+- [x] **T1 — (#108) Contabilización de intentos de Gemini en el límite del proveedor para corridas fallidas**
+  - `cubre:` CA-1, CA-2, CA-7
+  - `archivos:` `src/evals/eval.types.ts`, `src/evals/evaluators.ts`, `src/evals/eval-runner.ts`, `src/evals/eval-compare.ts`, `src/evals/eval-playlists.cli.ts`, `src/evals/eval-runner.spec.ts`, `src/evals/evaluators.spec.ts`, `src/evals/eval-cli.spec.ts`
   - `complejidad:` media
-  - Qué cambia y por qué: instrumenta `PlaylistGraphRunner` con `AsyncLocalStorage` en el límite de `LlmProvider.generateStructured` (`tracksLlmAttempts = true`, `onLlmAttempt`) para contar intentos reales incluso cuando el grafo lanza; distingue `null` (desconocido) de `0` en `metrics.llmCalls`, `totalLlmCalls`, `unknownLlmCallsCount`, `evaluateLlmBudget` y `formatEvalSummary`, actualizando `evalReportSchema` con compatibilidad retroactiva.
+  - Qué cambia y por qué:
+    - **Tester:** añade pruebas en `src/evals/eval-runner.spec.ts`, `src/evals/evaluators.spec.ts` y `src/evals/eval-cli.spec.ts` cubriendo: (a) `createTrackingLlmProvider` + `PlaylistGraphRunner` con dobles locales simulando fallo antes de Gemini (`llmCalls: 0`), fallo tras `1` llamada a Gemini (`llmCalls: 1`) y fallo tras `2` llamadas (`llmCalls: 2`), verificando `metrics.llmCalls`, `unknownLlmCallCases: 0` y `totalLlmCalls` del informe; (b) fallo sin `llmCallTracker` registrando `metrics.llmCalls: null`, `unknownLlmCallCases` correcto y `scores.llmBudget` indicando consumo desconocido; (c) `evaluateLlmBudget(null)` distinto de `evaluateLlmBudget(0)`; (d) `parseEvalReport` aceptando `llmCalls: null` y reportes legacy v1; (e) `formatEvalSummary` indicando `unknown` cuando `unknownLlmCallCases > 0`.
+    - **Implementador:** actualiza `EvalCaseResult.metrics.llmCalls` a `number | null` y añade `unknownLlmCallCases?: number` en `EvalRunReport` (`eval.types.ts`) y `evalReportSchema` (`eval-compare.ts`); actualiza `evaluateLlmBudget` y `evaluatePlaylistCase` (`evaluators.ts`); implementa `createTrackingLlmProvider` y `llmCallTracker` en `eval-runner.ts` (reseteando al inicio de cada caso e incrementando antes de `await`ar al proveedor); conecta el rastreador en `eval-playlists.cli.ts` construyendo `PlaylistGraphRunner` con el `LlmProvider` envuelto y actualiza `formatEvalSummary`.
 
-- [ ] **T2 — Compartir plazo global (`deadlineAtMs` + `AbortSignal` / `REQUEST_TIMEOUT`) entre HTTP y evals (#119)**
-  - `cubre:` CA-3, CA-4
-  - `archivos:` `src/agent/graph-deadline.ts`, `src/agent/index.ts`, `src/playlists/playlists.service.ts`, `src/evals/eval.types.ts`, `src/evals/eval-runner.ts`, `src/evals/eval-compare.ts`, `src/evals/eval-playlists.cli.ts`, `src/evals/eval-runner.spec.ts`, `src/evals/eval-cli.spec.ts`
+- [ ] **T2 — (#119) Plazo global compartido entre `PlaylistsService` y `eval-runner` con paridad verificada**
+  - `cubre:` CA-3, CA-4, CA-7
+  - `archivos:` `src/agent/graph-deadline.ts`, `src/agent/index.ts`, `src/playlists/playlists.service.ts`, `src/evals/eval.types.ts`, `src/evals/eval-runner.ts`, `src/evals/eval-compare.ts`, `src/evals/eval-playlists.cli.ts`, `src/evals/eval-deadline-parity.spec.ts`, `src/evals/eval-runner.spec.ts`, `src/evals/eval-cli.spec.ts`
   - `complejidad:` media
-  - Qué cambia y por qué: extrae `runGraphWithDeadline` compartido entre `PlaylistsService` y `runPlaylistEvalSuite` preservando trazas y desconexión HTTP; registra `deadlineMs: number | null` en `EvalRunReport`, agrega `--deadline-ms` y `--no-deadline` al CLI y añade pruebas de paridad HTTP vs eval con reloj controlado (éxito, `skipped_budget`, `REQUEST_TIMEOUT` y continuación de la suite).
+  - Qué cambia y por qué:
+    - **Tester:** crea `src/evals/eval-deadline-parity.spec.ts` cubriendo: (a) `runPlaylistGraphWithDeadline` en modo enforced (pasa `signal`, `deadlineAtMs` y preserva `callbacks`, `tags`, `metadata`, `runName`), modo `unlimited` (`timeoutMs: null`) y cancelación externa; (b) pruebas con reloj controlado (`vi.useFakeTimers()` + `now` compartido) comparando `PlaylistsService.generate` y `runPlaylistEvalSuite` sobre el mismo grafo/dobles para éxito, omisión de reintento por presupuesto (`retryOutcome: 'skipped_budget'`) y timeout global (`REQUEST_TIMEOUT` 504); (c) continuidad de la suite tras timeout (el caso siguiente corre y termina `'ok'`, y el caso expirado conserva las llamadas a Gemini contabilizadas); (d) registro de `deadlineMode` y `requestTimeoutMs` en `EvalRunReport`. Actualiza en `src/evals/eval-runner.spec.ts` las 2 aserciones existentes sobre argumentos de `executor.run` para reflejar el plazo por defecto y añade en `src/evals/eval-cli.spec.ts` pruebas para `--timeout-ms`, `--no-timeout` y `formatEvalSummary`.
+    - **Implementador:** extrae `DEFAULT_REQUEST_TIMEOUT_MS` y `runPlaylistGraphWithDeadline` en `src/agent/graph-deadline.ts` (re-exportado desde `src/agent/index.ts`); refactoriza `PlaylistsService.runWithTimeoutAndCancellation` para delegar en el helper sin romper `playlists.service.spec.ts`; integra `runPlaylistGraphWithDeadline` en `executeCase` (`eval-runner.ts`) con `requestTimeoutMs` (default `DEFAULT_REQUEST_TIMEOUT_MS`, explícito `null` para modo `'unlimited'`), persiste `deadlineMode` y `requestTimeoutMs` en `EvalRunReport` y `evalReportSchema`, y añade `--timeout-ms` / `--no-timeout` + resumen de plazo en `eval-playlists.cli.ts` pasando `config.requestTimeoutMs` por defecto.
 
-- [ ] **T3 — Huella determinista por caso y detección de definiciones incompatibles en comparación (#121)**
-  - `cubre:` CA-5, CA-6
-  - `archivos:` `src/evals/dataset.ts`, `src/evals/eval.types.ts`, `src/evals/eval-runner.ts`, `src/evals/eval-compare.ts`, `src/evals/eval-compare.cli.ts`, `src/evals/evaluators.spec.ts`, `src/evals/eval-runner.spec.ts`, `src/evals/eval-cli.spec.ts`
+- [ ] **T3 — (#121) Huella de definición por caso y advertencias de incompatibilidad en `eval:compare`**
+  - `cubre:` CA-5, CA-6, CA-7
+  - `archivos:` `src/evals/dataset.ts`, `src/evals/eval.types.ts`, `src/evals/eval-runner.ts`, `src/evals/eval-compare.ts`, `src/evals/eval-compare.cli.ts`, `src/evals/eval-compare.spec.ts`, `src/evals/eval-cli.spec.ts`
   - `complejidad:` media
-  - Qué cambia y por qué: añade `computeEvalCaseFingerprint` (SHA-256 canónico) en `EvalCaseResult.definitionFingerprint`, actualiza `compareEvalReports` y `formatComparisonReport` para advertir sobre versiones de dataset distintas y casos modificados/no verificables excluyendo incompatibles del promedio por defecto, y expone `--include-incompatible` en `eval-compare.cli.ts`.
+  - Qué cambia y por qué:
+    - **Tester:** crea `src/evals/eval-compare.spec.ts` cubriendo: (a) determinismo e insensibilidad al orden de claves de `computeEvalCaseFingerprint` y sensibilidad a cambios en `prompt`, `language` o `expected`; (b) mismo `caseId` con expectativas distintas (excluye el caso del promedio por defecto, emite advertencia y lo incluye solo con `{ includeIncompatible: true }`); (c) versiones distintas pero compatibles (`datasetVersion` `'1.0.0'` vs `'1.1.0'` con misma `caseFingerprint` en casos comunes: emite advertencia de versión y sí incluye los casos compatibles en el promedio); (d) reportes legacy sin `caseFingerprint` entre versiones distintas (`missing_fingerprint_version_mismatch`); (e) cero casos comunes y todos los casos comunes incompatibles (advertencia explícita y `formatComparisonReport` sin deltas agregados engañosos). Añade pruebas de `--include-incompatible` en `src/evals/eval-cli.spec.ts`.
+    - **Implementador:** implementa `computeEvalCaseFingerprint` en `src/evals/dataset.ts` (SHA-256 sobre JSON canónico de `{ id, prompt, language, expected }`), guarda `caseFingerprint` en `EvalCaseResult` desde `eval-runner.ts`, añade `caseFingerprint` opcional a `evalReportSchema`, extiende `compareEvalReports` y `formatComparisonReport` (`eval-compare.ts`) con detección de incompatibilidades, `warnings`, exclusión por defecto y soporte `includeIncompatible`, y añade `--include-incompatible` en `eval-compare.cli.ts`. Verifica en verde `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:e2e` y `pnpm build`.

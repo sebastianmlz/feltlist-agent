@@ -44,7 +44,7 @@ export interface EvalCaseResult {
   errorMessage?: string;
   latencyMs: number;
   metrics: {
-    llmCalls: number;
+    llmCalls: number | null;
     retryCount: number;
     proposedCount: number;
     resolvedCount: number;
@@ -71,6 +71,7 @@ export interface EvalRunReport {
   successCount: number;
   errorCount: number;
   totalLlmCalls: number;
+  unknownLlmCallCases?: number;
   averageScores: EvaluatorSummaryScores;
   overallScore: number;
   cases: EvalCaseResult[];

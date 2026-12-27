@@ -3,16 +3,16 @@
 ## Tareas
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
-| --- | --- | :-: | :-: | --- |
-| T1 | pendiente | 0 | ninguno | #108 conteo Gemini en fallos |
-| T2 | pendiente | 0 | ninguno | #119 paridad de deadline HTTP vs evals |
-| T3 | pendiente | 0 | ninguno | #121 huella de casos y alertas en compare |
+| --- | --- | :-: | --- | --- |
+| T1 | codex gpt-6.3-astra (medium) | 0 | Tester a gemini-4-neon (medium) por TS18047 en eval-runner.spec.ts:269 | #108 contabilidad de llamadas Gemini en fallos; aprobado |
+| T2 | pendiente | 0 | ninguno | #119 paridad de plazo global HTTP ↔ evals |
+| T3 | pendiente | 0 | ninguno | #121 huella por caso y advertencias en eval:compare |
 
 ## Auditorías
 
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | :-: | --- |
-| Spec | pendiente | 0 | 0 | |
+| Spec | — | 0 | 0 | Opcional según flujo SDD |
 | Rama | pendiente | 0 | 0 | |
 
 ## Observaciones del evaluador

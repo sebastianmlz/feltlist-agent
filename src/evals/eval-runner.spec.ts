@@ -5,8 +5,15 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import type { MockInstance } from 'vitest';
 import { DEEZER_ATTRIBUTION, type ResolvedCatalogTrack } from '@/catalog';
 import { DomainException } from '@/common/errors';
-import type { PlaylistGraphRunOptions } from '@/agent/playlist.graph';
-import type { ParsedConstraints, ProposedTrack } from '@/agent/schemas';
+import { PlaylistGraphRunner, type PlaylistGraphRunOptions } from '@/agent/playlist.graph';
+import type { LlmProvider } from '@/agent/llm.types';
+import type { CatalogResolver } from '@/agent/nodes/resolve-catalog.node';
+import type {
+  FillGapsOutput,
+  ParsedConstraints,
+  PlanAndProposeOutput,
+  ProposedTrack,
+} from '@/agent/schemas';
 import type { AssembledPlaylist, PlaylistGraphStateType } from '@/agent/state';
 import { EVAL_DATASET_VERSION } from './dataset';
 import {
@@ -19,12 +26,15 @@ import {
 import {
   DEFAULT_EVAL_DELAY_MS,
   createLangSmithTracer,
+  createTrackingLlmProvider,
   runPlaylistEvalSuite,
   type EvalGraphExecutor,
+  type EvalLlmCallTracker,
   type EvalTracerFactory,
   type EvalTracerFactoryInput,
   type EvalTracingConfig,
   type RunPlaylistEvalSuiteOptions,
+  type TrackedLlmProvider,
 } from './eval-runner';
 import {
   compareEvalReports,
@@ -256,7 +266,7 @@ function createReport(
     caseCount: cases.length,
     successCount: cases.filter((c) => c.status === 'ok').length,
     errorCount: cases.filter((c) => c.status === 'error').length,
-    totalLlmCalls: cases.reduce((sum, c) => sum + c.metrics.llmCalls, 0),
+    totalLlmCalls: cases.reduce((sum, c) => sum + (c.metrics.llmCalls ?? 0), 0),
     averageScores,
     overallScore: meanOf(cases.map((c) => c.overallScore)),
     cases,
@@ -621,6 +631,265 @@ describe('eval-runner', () => {
     expect(tracer).toBeInstanceOf(LangChainTracer);
     expect((tracer as LangChainTracer).projectName).toBe('feltlist-agent-evals');
   });
+
+  it('CA-1: createTrackingLlmProvider counts in-flight attempts before awaiting provider and resets cleanly', async () => {
+    expectTypeOf<TrackedLlmProvider>().toExtend<EvalLlmCallTracker & { provider: LlmProvider }>();
+
+    let resolvePending!: (value: unknown) => void;
+    let calls = 0;
+    const baseProvider: LlmProvider = {
+      generateStructured: <T>() => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<T>((resolve) => {
+            resolvePending = resolve as (value: unknown) => void;
+          });
+        }
+        return Promise.reject(new Error('Provider failure'));
+      },
+    };
+
+    const tracked = createTrackingLlmProvider(baseProvider);
+    expect(tracked.getCallCount()).toBe(0);
+
+    const request = {
+      userPrompt: 'Calm instrumental',
+      schema: { parse: (raw: unknown) => raw } as never,
+    };
+
+    const firstAttempt = tracked.provider.generateStructured(request);
+    // Increment must happen synchronously before awaiting the underlying provider promise.
+    expect(tracked.getCallCount()).toBe(1);
+    resolvePending({ ok: true });
+    await expect(firstAttempt).resolves.toEqual({ ok: true });
+    expect(tracked.getCallCount()).toBe(1);
+
+    await expect(tracked.provider.generateStructured(request)).rejects.toThrow('Provider failure');
+    expect(tracked.getCallCount()).toBe(2);
+
+    tracked.reset();
+    expect(tracked.getCallCount()).toBe(0);
+  });
+
+  it('CA-1: tracks exact Gemini attempt counts across pre-LLM (0), 1-call, and 2-call failures with PlaylistGraphRunner', async () => {
+    const cases = [
+      createEvalCase('fail-before-llm', { prompt: '   ' }),
+      createEvalCase('fail-after-1-call', { prompt: 'fail catalog pass 1' }),
+      createEvalCase('fail-after-2-calls', { prompt: 'fail catalog pass 2' }),
+      createEvalCase('healthy-1-call', { prompt: 'healthy single track' }),
+    ];
+
+    const planOutputFor = (userPrompt: string): PlanAndProposeOutput => ({
+      title: 'Tracked Playlist',
+      moodSummary: 'Mood summary for tracking test.',
+      constraints: {
+        targetTrackCount: userPrompt.includes('healthy single track') ? 1 : 10,
+        allowExplicit: true,
+        popularityBalance: 'balanced',
+        moodTags: ['focus'],
+      },
+      proposedTracks: [
+        { artist: 'Synthetic Artist 1', title: 'Synthetic Track 1', reason: 'Matches prompt.' },
+      ],
+    });
+
+    const fillGapsOutput: FillGapsOutput = {
+      proposedTracks: [
+        { artist: 'Synthetic Artist 2', title: 'Synthetic Track 2', reason: 'Fills gap.' },
+      ],
+    };
+
+    const llmDouble: LlmProvider = {
+      generateStructured: <T>(request: { userPrompt: string; schemaName?: string }) => {
+        if (request.schemaName === 'FillGapsOutput') {
+          return Promise.resolve(fillGapsOutput as T);
+        }
+        return Promise.resolve(planOutputFor(request.userPrompt) as T);
+      },
+    };
+
+    const tracked = createTrackingLlmProvider(llmDouble);
+    let resolveBatchCallsForPass2 = 0;
+
+    const catalogDouble: CatalogResolver = {
+      resolveBatch: (proposals) => {
+        const first = proposals[0];
+        if (first?.title === 'Synthetic Track 2') {
+          resolveBatchCallsForPass2 += 1;
+          return Promise.reject(new Error('Catalog failed after fill_gaps'));
+        }
+        if (currentCaseId === 'fail-after-1-call') {
+          return Promise.reject(new Error('Catalog failed after plan_and_propose'));
+        }
+        const track = createTrack(1);
+        return Promise.resolve({
+          tracks: [track],
+          unresolved: [],
+          stats: {
+            proposedCount: proposals.length,
+            resolvedCount: 1,
+            fallbackUsedCount: 0,
+            missingPreviewCount: 0,
+          },
+          attribution: { providers: ['deezer'], deezer: DEEZER_ATTRIBUTION },
+        });
+      },
+    };
+
+    const runner = new PlaylistGraphRunner(tracked.provider, catalogDouble);
+    let currentCaseId = '';
+    const executor: EvalGraphExecutor = {
+      run: (prompt, options) => {
+        if (prompt.includes('pass 1')) currentCaseId = 'fail-after-1-call';
+        else if (prompt.includes('pass 2')) currentCaseId = 'fail-after-2-calls';
+        else if (prompt.includes('healthy')) currentCaseId = 'healthy-1-call';
+        else currentCaseId = 'fail-before-llm';
+        return runner.run(prompt, options);
+      },
+    };
+
+    const report = await runPlaylistEvalSuite(executor, {
+      cases,
+      model: 'gemini-2.5-flash',
+      delayMs: 0,
+      sleep: () => Promise.resolve(),
+      llmCallTracker: tracked,
+    });
+
+    expect(resolveBatchCallsForPass2).toBe(1);
+    expect(report.caseCount).toBe(4);
+    expect(report.successCount).toBe(1);
+    expect(report.errorCount).toBe(3);
+    expect(report.unknownLlmCallCases).toBe(0);
+    expect(report.totalLlmCalls).toBe(4);
+
+    const [beforeLlm, afterOne, afterTwo, healthy] = report.cases;
+    expect(beforeLlm).toMatchObject({
+      caseId: 'fail-before-llm',
+      status: 'error',
+      errorCode: 'VALIDATION_ERROR',
+      metrics: { llmCalls: 0 },
+      scores: {
+        llmBudget: { score: 0, passed: false, details: '0 calls (out of budget)' },
+      },
+    });
+    expect(afterOne).toMatchObject({
+      caseId: 'fail-after-1-call',
+      status: 'error',
+      errorMessage: 'Catalog failed after plan_and_propose',
+      metrics: { llmCalls: 1 },
+      scores: {
+        llmBudget: { score: 1, passed: true, details: '1 call (optimal)' },
+      },
+    });
+    expect(afterTwo).toMatchObject({
+      caseId: 'fail-after-2-calls',
+      status: 'error',
+      errorMessage: 'Catalog failed after fill_gaps',
+      metrics: { llmCalls: 2 },
+      scores: {
+        llmBudget: { score: 0.5, passed: true, details: '2 calls (1 retry)' },
+      },
+    });
+    expect(healthy).toMatchObject({
+      caseId: 'healthy-1-call',
+      status: 'ok',
+      metrics: { llmCalls: 1 },
+      scores: {
+        llmBudget: { score: 1, passed: true, details: '1 call (optimal)' },
+      },
+    });
+  });
+
+  it('CA-1: resets llmCallTracker before each case so failures never contaminate subsequent cases', async () => {
+    const events: string[] = [];
+    let count = 99;
+    const tracker: EvalLlmCallTracker = {
+      reset: vi.fn(() => {
+        events.push('reset');
+        count = 0;
+      }),
+      getCallCount: vi.fn(() => {
+        events.push(`get:${count}`);
+        return count;
+      }),
+    };
+
+    const run = vi.fn<EvalGraphExecutor['run']>((prompt) => {
+      if (prompt.includes('first')) {
+        events.push('run:first');
+        count = 2;
+        return Promise.reject(new Error('first failed'));
+      }
+      events.push('run:second');
+      count = 1;
+      return Promise.resolve(createGraphState());
+    });
+
+    const report = await runPlaylistEvalSuite(
+      { run },
+      {
+        cases: [createEvalCase('first'), createEvalCase('second')],
+        model: 'gemini-2.5-flash',
+        delayMs: 0,
+        sleep: () => Promise.resolve(),
+        llmCallTracker: tracker,
+      },
+    );
+
+    expect(events).toEqual(['reset', 'run:first', 'get:2', 'reset', 'run:second', 'get:1']);
+    expect(report.cases[0]?.metrics.llmCalls).toBe(2);
+    expect(report.cases[1]?.metrics.llmCalls).toBe(1);
+    expect(report.totalLlmCalls).toBe(3);
+    expect(report.unknownLlmCallCases).toBe(0);
+  });
+
+  it('CA-2: records llmCalls as null and increments unknownLlmCallCases when a case fails without llmCallTracker', async () => {
+    const cases = [createEvalCase('fail-1'), createEvalCase('fail-2'), createEvalCase('healthy')];
+    const run = vi.fn<EvalGraphExecutor['run']>((prompt) => {
+      if (prompt.includes('fail-1')) {
+        return Promise.reject(
+          new DomainException(
+            'INSUFFICIENT_TRACKS',
+            'Could not assemble a playlist',
+            HttpStatus.UNPROCESSABLE_ENTITY,
+          ),
+        );
+      }
+      if (prompt.includes('fail-2')) {
+        return Promise.reject(new TypeError('socket hang up'));
+      }
+      return Promise.resolve(createGraphState());
+    });
+
+    const report = await runPlaylistEvalSuite(
+      { run },
+      {
+        cases,
+        model: 'gemini-2.5-flash',
+        delayMs: 0,
+        sleep: () => Promise.resolve(),
+      },
+    );
+
+    expect(report.unknownLlmCallCases).toBe(2);
+    expect(report.totalLlmCalls).toBe(1);
+
+    const [fail1, fail2, healthy] = report.cases;
+    expect(fail1?.metrics.llmCalls).toBeNull();
+    expect(fail1?.scores.llmBudget).toEqual({
+      score: 0,
+      passed: false,
+      details: 'unknown calls (provider telemetry unavailable)',
+    });
+    expect(fail2?.metrics.llmCalls).toBeNull();
+    expect(fail2?.scores.llmBudget).toEqual({
+      score: 0,
+      passed: false,
+      details: 'unknown calls (provider telemetry unavailable)',
+    });
+    expect(healthy?.metrics.llmCalls).toBe(1);
+  });
 });
 
 describe('eval-compare', () => {
@@ -655,6 +924,67 @@ describe('eval-compare', () => {
     expect(() => parseEvalReport({})).toThrow();
     expect(() => parseEvalReport({ ...valid, schemaVersion: 2 })).toThrow();
     expect(() => parseEvalReport({ ...valid, cases: 'not-an-array' })).toThrow();
+  });
+
+  it('CA-2: parseEvalReport accepts llmCalls: null and legacy v1 reports without unknownLlmCallCases', () => {
+    const legacyCase = createCaseResult('legacy-ok', {
+      constraintCompliance: 1,
+      resolutionRate: 1,
+      noDuplicates: 1,
+      previewCoverage: 1,
+      llmBudget: 1,
+    });
+    const legacyReport: Record<string, unknown> = { ...createReport([legacyCase]) };
+    delete legacyReport.unknownLlmCallCases;
+    delete legacyReport.deadlineMode;
+    delete legacyReport.requestTimeoutMs;
+
+    expect(evalReportSchema.safeParse(legacyReport).success).toBe(true);
+    expect(parseEvalReport(legacyReport)).toEqual(legacyReport);
+
+    const unknownCase = {
+      ...createCaseResult(
+        'unknown-fail',
+        {
+          constraintCompliance: 0,
+          resolutionRate: 0,
+          noDuplicates: 0,
+          previewCoverage: 0,
+          llmBudget: 0,
+        },
+        'error',
+      ),
+      metrics: {
+        llmCalls: null,
+        retryCount: 0,
+        proposedCount: 0,
+        resolvedCount: 0,
+        trackCount: 0,
+        totalDurationSec: 0,
+        fallbackUsedCount: 0,
+      },
+    };
+    const reportWithNull = {
+      ...createReport([legacyCase]),
+      caseCount: 2,
+      successCount: 1,
+      errorCount: 1,
+      totalLlmCalls: 1,
+      unknownLlmCallCases: 1,
+      cases: [legacyCase, unknownCase],
+    };
+
+    expect(evalReportSchema.safeParse(reportWithNull).success).toBe(true);
+    expect(parseEvalReport(reportWithNull).cases[1]?.metrics.llmCalls).toBeNull();
+
+    const invalidNegativeUnknown = { ...reportWithNull, unknownLlmCallCases: -1 };
+    expect(evalReportSchema.safeParse(invalidNegativeUnknown).success).toBe(false);
+
+    const invalidStringLlmCalls = {
+      ...reportWithNull,
+      cases: [{ ...unknownCase, metrics: { ...unknownCase.metrics, llmCalls: 'unknown' } }],
+    };
+    expect(evalReportSchema.safeParse(invalidStringLlmCalls).success).toBe(false);
   });
 
   it('CA-2 & CA-4: compares matching reports with positive, negative, and zero deltas', () => {

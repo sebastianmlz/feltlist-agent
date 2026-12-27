@@ -221,6 +221,20 @@ describe('eval-playlists.cli', () => {
     expect(summary).not.toContain('undefined');
   });
 
+  it('CA-2: formatEvalSummary indicates unknown LLM call cases when unknownLlmCallCases > 0', () => {
+    const withUnknown = createSampleReport({ totalLlmCalls: 1, unknownLlmCallCases: 2 });
+    expect(formatEvalSummary(withUnknown)).toContain('LLM calls: 1 (+2 unknown)');
+
+    const withZeroUnknown = createSampleReport({ totalLlmCalls: 2, unknownLlmCallCases: 0 });
+    const zeroSummary = formatEvalSummary(withZeroUnknown);
+    expect(zeroSummary).toContain('LLM calls: 2');
+    expect(zeroSummary).not.toContain('unknown');
+
+    const legacySummary = formatEvalSummary(createSampleReport({ totalLlmCalls: 1 }));
+    expect(legacySummary).toContain('LLM calls: 1');
+    expect(legacySummary).not.toContain('unknown');
+  });
+
   it('CA-1: resolveEvalExitCode returns 1 when all executed cases failed', () => {
     const report = createSampleReport({ caseCount: 2, successCount: 0, errorCount: 2 });
 

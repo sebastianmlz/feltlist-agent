@@ -38,7 +38,7 @@ const caseSchema = z.object({
   errorMessage: z.string().optional(),
   latencyMs: z.number().nonnegative(),
   metrics: z.object({
-    llmCalls: count,
+    llmCalls: count.nullable(),
     retryCount: count,
     proposedCount: count,
     resolvedCount: count,
@@ -63,6 +63,7 @@ export const evalReportSchema = z.object({
   successCount: count,
   errorCount: count,
   totalLlmCalls: count,
+  unknownLlmCallCases: count.optional(),
   averageScores: z.record(evaluator, score),
   overallScore: score,
   cases: z

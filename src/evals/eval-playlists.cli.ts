@@ -3,12 +3,16 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { NestFactory } from '@nestjs/core';
+import { GeminiBudgetService } from '@/agent/gemini-budget.service';
+import { LLM_PROVIDER_TOKEN, type LlmProvider } from '@/agent/llm.types';
 import { PlaylistGraphRunner } from '@/agent/playlist.graph';
 import { AppModule } from '@/app.module';
+import { CatalogService } from '@/catalog';
+import { PIPELINE_METRICS_TOKEN, type PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import { AppConfigService } from '@/config';
 import { compareEvalReports, formatComparisonReport } from './eval-compare';
 import { readEvalReport, runCli } from './eval-compare.cli';
-import { DEFAULT_EVAL_DELAY_MS, runPlaylistEvalSuite } from './eval-runner';
+import { createTrackingLlmProvider, DEFAULT_EVAL_DELAY_MS, runPlaylistEvalSuite } from './eval-runner';
 import { EVALUATOR_NAMES, type EvalRunReport } from './eval.types';
 
 function parseInteger(flag: string, value: string, min: number): number {
@@ -50,11 +54,13 @@ export function parseEvalCliArgs(argv: readonly string[]) {
 }
 
 export function formatEvalSummary(report: EvalRunReport): string {
+  const unknown = report.unknownLlmCallCases ?? 0;
+  const suffix = unknown > 0 ? ` (+${unknown} unknown)` : '';
   const row = (name: string, score: number) => `  ${name.padEnd(20)} ${score.toFixed(4)}`;
   return [
     `Run: ${report.runId} | ${report.timestamp}`,
     `Model: ${report.model} | tag=${report.tag ?? '-'} | datasetVersion=${report.datasetVersion}`,
-    `Cases: ${report.caseCount} | errors: ${report.errorCount} | LLM calls: ${report.totalLlmCalls}`,
+    `Cases: ${report.caseCount} | errors: ${report.errorCount} | LLM calls: ${report.totalLlmCalls}${suffix}`,
     ...EVALUATOR_NAMES.map((name) => row(name, report.averageScores[name])),
     row('overall', report.overallScore),
     ...report.cases.map(({ caseId, status, overallScore, errorCode, errorMessage }) =>
@@ -82,8 +88,17 @@ async function main(): Promise<void> {
     const config = app.get(AppConfigService);
     if (!config.geminiApiKey.length)
       throw new Error('GEMINI_API_KEY is required for playlist evals');
-    const report = await runPlaylistEvalSuite(app.get(PlaylistGraphRunner), {
+    const tracked = createTrackingLlmProvider(app.get<LlmProvider>(LLM_PROVIDER_TOKEN));
+    const runner = new PlaylistGraphRunner(
+      tracked.provider,
+      app.get(CatalogService),
+      undefined,
+      app.get<PipelineMetricsRecorder>(PIPELINE_METRICS_TOKEN, { strict: false }),
+      app.get(GeminiBudgetService, { strict: false }),
+    );
+    const report = await runPlaylistEvalSuite(runner, {
       ...options,
+      llmCallTracker: tracked,
       model: config.geminiModel,
       tracing: { enabled: config.langsmithTracing, projectName: config.langsmithProject },
     });
