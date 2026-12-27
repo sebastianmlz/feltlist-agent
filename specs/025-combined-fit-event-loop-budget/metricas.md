@@ -22,8 +22,8 @@
 
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | :-: | --- |
-| Spec | Sonnet 5.5 low | 0 | 0 | |
-| Rama | Sonnet 5.5 low | 0 | 0 | |
+| Spec | omitida (ahorro de cuota) | 0 | 0 | Auditoría única al final de la rama |
+| Rama | claude-sonnet-5-5 (low) | 3 | 0 | 2 medias, 1 baja, 0 bloqueantes; Aud #2 ya documentado en tabla de benchmark y Aud #3 ya cubierto por `fulfillment.duration_outside_tolerance` (PR #128). |
 
 ## Observaciones del evaluador
 
