@@ -18,6 +18,7 @@
     "eval:playlists": "nest build && node dist/evals/eval-playlists.cli.js",
     "eval:compare": "nest build && node dist/evals/eval-compare.cli.js",
     "smoke:catalog": "nest build && node dist/catalog/smoke-catalog.cli.js",
+    "bench:fit": "nest build && node dist/agent/nodes/duration-popularity-fit.bench.cli.js",
     "openapi:export": "nest build && node dist/openapi-export.js"
   },
   "dependencies": {
