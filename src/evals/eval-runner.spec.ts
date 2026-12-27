@@ -410,9 +410,18 @@ describe('eval-runner', () => {
     expect(sleep).toHaveBeenCalledWith(250);
     expect(createTracer).not.toHaveBeenCalled();
     expect(flushCallbacks).not.toHaveBeenCalled();
-    expect(run).toHaveBeenNthCalledWith(1, 'Synthetic prompt for case-a');
-    expect(run).toHaveBeenNthCalledWith(2, 'Synthetic prompt for case-b');
-    expect(run).toHaveBeenNthCalledWith(3, 'Synthetic prompt for case-c');
+    expect(run).toHaveBeenNthCalledWith(1, 'Synthetic prompt for case-a', {
+      signal: expect.any(AbortSignal) as AbortSignal,
+      deadlineAtMs: expect.any(Number) as number,
+    });
+    expect(run).toHaveBeenNthCalledWith(2, 'Synthetic prompt for case-b', {
+      signal: expect.any(AbortSignal) as AbortSignal,
+      deadlineAtMs: expect.any(Number) as number,
+    });
+    expect(run).toHaveBeenNthCalledWith(3, 'Synthetic prompt for case-c', {
+      signal: expect.any(AbortSignal) as AbortSignal,
+      deadlineAtMs: expect.any(Number) as number,
+    });
 
     expect(report.schemaVersion).toBe(1);
     expect(report.runId).toBe('run-123');
@@ -521,6 +530,8 @@ describe('eval-runner', () => {
         synthetic: true,
       },
       runName: 'eval:focus-en',
+      signal: expect.any(AbortSignal) as AbortSignal,
+      deadlineAtMs: expect.any(Number) as number,
     });
     expect(flushCallbacks).toHaveBeenCalledTimes(1);
   });

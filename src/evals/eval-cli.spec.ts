@@ -131,6 +131,24 @@ describe('eval-playlists.cli', () => {
     expect(parsed.tag).toBeUndefined();
     expect(parsed.outPath).toBeUndefined();
     expect(parsed.baselinePath).toBeUndefined();
+    expect(parsed.requestTimeoutMs).toBeUndefined();
+  });
+
+  it('CA-3: parseEvalCliArgs supports --timeout-ms and --no-timeout and rejects conflicts or invalid values', () => {
+    expect(parseEvalCliArgs(['--timeout-ms', '15000']).requestTimeoutMs).toBe(15_000);
+    expect(parseEvalCliArgs(['--no-timeout']).requestTimeoutMs).toBeNull();
+
+    expect(() => parseEvalCliArgs(['--timeout-ms', '5000', '--no-timeout'])).toThrow(
+      /timeout/i,
+    );
+    expect(() => parseEvalCliArgs(['--timeout-ms'])).toThrow(/--timeout-ms/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '   '])).toThrow(/--timeout-ms/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '0'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '999'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '-5'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '12.5'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', 'fast'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '2147483648'])).toThrow(/timeout/i);
   });
 
   it('CA-1 & CA-2: parseEvalCliArgs parses all supported flags together including zero delay', () => {
@@ -233,6 +251,25 @@ describe('eval-playlists.cli', () => {
     const legacySummary = formatEvalSummary(createSampleReport({ totalLlmCalls: 1 }));
     expect(legacySummary).toContain('LLM calls: 1');
     expect(legacySummary).not.toContain('unknown');
+  });
+
+  it('CA-3: formatEvalSummary displays enforced and unlimited deadline configuration without undefined', () => {
+    const enforcedSummary = formatEvalSummary(
+      createSampleReport({ deadlineMode: 'enforced', requestTimeoutMs: 25_000 }),
+    );
+    expect(enforcedSummary).toMatch(/deadline|timeout/i);
+    expect(enforcedSummary).toContain('25000ms');
+    expect(enforcedSummary).not.toContain('undefined');
+
+    const unlimitedSummary = formatEvalSummary(
+      createSampleReport({ deadlineMode: 'unlimited', requestTimeoutMs: null }),
+    );
+    expect(unlimitedSummary).toMatch(/deadline|timeout/i);
+    expect(unlimitedSummary).toMatch(/unlimited/i);
+    expect(unlimitedSummary).not.toContain('undefined');
+
+    const legacySummary = formatEvalSummary(createSampleReport());
+    expect(legacySummary).not.toContain('undefined');
   });
 
   it('CA-1: resolveEvalExitCode returns 1 when all executed cases failed', () => {

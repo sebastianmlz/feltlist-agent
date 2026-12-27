@@ -64,6 +64,8 @@ export const evalReportSchema = z.object({
   errorCount: count,
   totalLlmCalls: count,
   unknownLlmCallCases: count.optional(),
+  deadlineMode: z.enum(['enforced', 'unlimited']).optional(),
+  requestTimeoutMs: z.int().min(1).max(2_147_483_647).nullable().optional(),
   averageScores: z.record(evaluator, score),
   overallScore: score,
   cases: z

@@ -72,6 +72,8 @@ export interface EvalRunReport {
   errorCount: number;
   totalLlmCalls: number;
   unknownLlmCallCases?: number;
+  deadlineMode?: 'enforced' | 'unlimited';
+  requestTimeoutMs?: number | null;
   averageScores: EvaluatorSummaryScores;
   overallScore: number;
   cases: EvalCaseResult[];

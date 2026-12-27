@@ -12,7 +12,11 @@ import { PIPELINE_METRICS_TOKEN, type PipelineMetricsRecorder } from '@/common/p
 import { AppConfigService } from '@/config';
 import { compareEvalReports, formatComparisonReport } from './eval-compare';
 import { readEvalReport, runCli } from './eval-compare.cli';
-import { createTrackingLlmProvider, DEFAULT_EVAL_DELAY_MS, runPlaylistEvalSuite } from './eval-runner';
+import {
+  createTrackingLlmProvider,
+  DEFAULT_EVAL_DELAY_MS,
+  runPlaylistEvalSuite,
+} from './eval-runner';
 import { EVALUATOR_NAMES, type EvalRunReport } from './eval.types';
 
 function parseInteger(flag: string, value: string, min: number): number {
@@ -30,13 +34,25 @@ export function parseEvalCliArgs(argv: readonly string[]) {
       case: { type: 'string' },
       limit: { type: 'string' },
       'delay-ms': { type: 'string' },
+      'timeout-ms': { type: 'string' },
+      'no-timeout': { type: 'boolean' },
       tag: { type: 'string' },
       out: { type: 'string' },
       baseline: { type: 'string' },
     },
   });
   for (const [name, value] of Object.entries(values)) {
-    if (!value.trim()) throw new Error(`--${name} requires a non-empty value`);
+    if (typeof value === 'string' && !value.trim())
+      throw new Error(`--${name} requires a non-empty value`);
+  }
+  if (values['no-timeout'] && values['timeout-ms'] !== undefined) {
+    throw new Error('--timeout-ms and --no-timeout are mutually exclusive');
+  }
+  let requestTimeoutMs: number | null | undefined;
+  if (values['no-timeout']) requestTimeoutMs = null;
+  if (values['timeout-ms'] !== undefined) {
+    requestTimeoutMs = parseInteger('--timeout-ms', values['timeout-ms'], 1000);
+    if (requestTimeoutMs > 2_147_483_647) throw new Error('--timeout-ms must be <= 2147483647');
   }
   const delayMs = values['delay-ms']
     ? parseInteger('--delay-ms', values['delay-ms'], 0)
@@ -47,6 +63,7 @@ export function parseEvalCliArgs(argv: readonly string[]) {
     caseId: values.case,
     limit: values.limit ? parseInteger('--limit', values.limit, 1) : undefined,
     delayMs,
+    requestTimeoutMs,
     tag: values.tag,
     outPath: values.out,
     baselinePath: values.baseline,
@@ -60,6 +77,11 @@ export function formatEvalSummary(report: EvalRunReport): string {
   return [
     `Run: ${report.runId} | ${report.timestamp}`,
     `Model: ${report.model} | tag=${report.tag ?? '-'} | datasetVersion=${report.datasetVersion}`,
+    ...(report.requestTimeoutMs === undefined
+      ? []
+      : [
+          `Deadline: ${report.requestTimeoutMs === null ? 'unlimited' : `${report.requestTimeoutMs}ms`}`,
+        ]),
     `Cases: ${report.caseCount} | errors: ${report.errorCount} | LLM calls: ${report.totalLlmCalls}${suffix}`,
     ...EVALUATOR_NAMES.map((name) => row(name, report.averageScores[name])),
     row('overall', report.overallScore),
@@ -78,7 +100,9 @@ export function resolveEvalExitCode(
 }
 
 async function main(): Promise<void> {
-  const { outPath, baselinePath, ...options } = parseEvalCliArgs(process.argv.slice(2));
+  const { outPath, baselinePath, requestTimeoutMs, ...options } = parseEvalCliArgs(
+    process.argv.slice(2),
+  );
   const baseline = baselinePath ? readEvalReport(baselinePath) : undefined;
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: false,
@@ -98,6 +122,7 @@ async function main(): Promise<void> {
     );
     const report = await runPlaylistEvalSuite(runner, {
       ...options,
+      requestTimeoutMs: requestTimeoutMs === undefined ? config.requestTimeoutMs : requestTimeoutMs,
       llmCallTracker: tracked,
       model: config.geminiModel,
       tracing: { enabled: config.langsmithTracing, projectName: config.langsmithProject },
