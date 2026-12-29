@@ -727,7 +727,10 @@
         "properties": {
           "isrc": {
             "type": "string",
-            "nullable": true
+            "nullable": true,
+            "pattern": "^[A-Z]{2}[A-Z0-9]{3}\\d{7}$",
+            "example": "USUG11000432",
+            "description": "Normalized ISO 3901 ISRC identifier (12 characters without separators), or null when unavailable or invalid."
           },
           "deezerTrackId": {
             "type": "string"

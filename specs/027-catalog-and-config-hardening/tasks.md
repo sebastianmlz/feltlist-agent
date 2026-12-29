@@ -11,7 +11,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: separar `data: []` de `data` no vacío con todos los elementos inválidos (`DeezerClientError('INVALID_RESPONSE')`) mediante `parseDeezerSearchResponseWithStats`; conservar pistas válidas en lotes mixtos contabilizando `discardedCount` en `PipelineMetricsRecorder` (`invalid_output`) y log estructurado (`count`) sin volcar payloads; comprobar `CATALOG_UNAVAILABLE` y 1 sola llamada a Gemini cuando todo el proveedor falla por formato.
 
-- [ ] **T2 — Validate ISO 3901 ISRC before deduplication and align DTO & evaluator (`#112`)**
+- [x] **T2 — Validate ISO 3901 ISRC before deduplication and align DTO & evaluator (`#112`)**
   - `cubre:` CA-2
   - `archivos:` `src/catalog/track-normalizer.ts`, `src/catalog/deezer.schema.ts`, `src/agent/nodes/assemble-response.node.ts`, `src/playlists/dto/generate-playlist-response.dto.ts`, `openapi/openapi.json`, `src/catalog/track-normalizer.spec.ts`, `src/catalog/track-matcher.spec.ts`, `src/catalog/deezer.schema.spec.ts`, `src/evals/evaluators.spec.ts`
   - `complejidad:` baja

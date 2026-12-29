@@ -4,6 +4,7 @@ import {
   CATALOG_PROVIDERS,
   DEEZER_ATTRIBUTION,
   ITUNES_ATTRIBUTION,
+  normalizeIsrc,
   type CatalogAttribution,
   type ResolvedCatalogTrack,
 } from '@/catalog';
@@ -179,7 +180,10 @@ export function assembleResponse(
     );
   }
 
-  const tracks = state.validatedTracks.map((track) => ({ ...track }));
+  const tracks = state.validatedTracks.map((track) => ({
+    ...track,
+    isrc: normalizeIsrc(track.isrc),
+  }));
   const totalDurationSec = tracks.reduce(
     (sum, track) => sum + nonNegativeInteger(track.durationSec),
     0,

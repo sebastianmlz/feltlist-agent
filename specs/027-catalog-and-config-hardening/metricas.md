@@ -5,7 +5,7 @@
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | :-: | --- |
 | T1 | Codex Astra medium | 0 | ninguno | `#111`, aprobado en intento 1 (E2E `combined-fit-event-loop`: 651ms > 200ms por contención CPU host) |
-| T2 | Codex Astra medium | 0 | ninguno | `#112` |
+| T2 | Codex Astra medium | 0 | Tester Neon medium (4 fixtures legacy) | `#112`, aprobado en intento 1 (E2E `combined-fit-event-loop`: 609.9ms > 200ms por contención CPU host) |
 | T3 | Codex Astra medium | 0 | ninguno | `#113` |
 | T4 | Codex Astra medium | 0 | ninguno | `#114` |
 
@@ -20,3 +20,5 @@
 
 | Tarea | Observación | ¿Se tomó? |
 | --- | --- | :-: |
+| T2 | Agregar un test directo en `assemble-response.node.spec.ts` para normalización defensiva de ISRC inválido. | no |
+| T2 | Ajuste necesario de 7 ISRCs sintéticos en `src/agent/playlist.graph.spec.ts` fuera de la lista inicial de `tasks.md`. | sí |

@@ -1738,28 +1738,28 @@ describe('playlist.graph', () => {
       });
 
       const validOneTrack = createTrack({
-        isrc: 'NOBRUNO00001',
+        isrc: 'USNBR2400001',
         deezerTrackId: '301',
         artist: 'Clara',
         title: 'Brisa de Tarde',
         reason: validOneProposal.reason,
       });
       const brunoPass1Track = createTrack({
-        isrc: 'NOBRUNO00002',
+        isrc: 'USNBR2400002',
         deezerTrackId: '302',
         artist: 'Alba',
         title: 'Luz (feat. Bruno)',
         reason: brunoPass1Proposal.reason,
       });
       const brunoPass2Track = createTrack({
-        isrc: 'NOBRUNO00003',
+        isrc: 'USNBR2400003',
         deezerTrackId: '303',
         artist: 'Elena',
         title: 'Noche (ft. Bruno)',
         reason: brunoPass2Proposal.reason,
       });
       const validTwoTrack = createTrack({
-        isrc: 'NOBRUNO00004',
+        isrc: 'USNBR2400004',
         deezerTrackId: '304',
         artist: 'Nora',
         title: 'Costa Calma',
@@ -2459,7 +2459,7 @@ describe('playlist.graph', () => {
 
       const firstProposal = createProposal({ artist: 'Artist One', title: 'Track One' });
       const firstTrack = createTrack({
-        isrc: 'RETRYLLM0001',
+        isrc: 'USRLM2400001',
         deezerTrackId: '81',
         artist: 'Artist One',
         title: 'Track One',
@@ -2870,7 +2870,7 @@ describe('playlist.graph', () => {
       const firstProposal = createProposal({ artist: 'Artist One', title: 'Track One' });
       const retryProposal = createProposal({ artist: 'Artist Two', title: 'Track Two' });
       const firstTrack = createTrack({
-        isrc: 'RETRYCAT0001',
+        isrc: 'USRCT2400001',
         deezerTrackId: '91',
         artist: 'Artist One',
         title: 'Track One',
@@ -3675,7 +3675,7 @@ describe('playlist.graph', () => {
       const budget = createBudget(1, 60_000, () => FIXED_NOW_MS);
       const pass1Proposal = createProposal({ artist: 'Pass One', title: 'Track One' });
       const pass1Track = createTrack({
-        isrc: 'SKIPBUDG001',
+        isrc: 'USSKB2400001',
         deezerTrackId: '910',
         artist: 'Pass One',
         title: 'Track One',

@@ -178,6 +178,45 @@ describe('parseDeezerSearchResponse', () => {
     ]);
   });
 
+  it('CA-2: normalizes valid ISO 3901 ISRCs with lowercase or separators during Deezer ingestion', () => {
+    const result = parseDeezerSearchResponseWithStats({
+      data: [
+        createRawTrack({ id: 1, isrc: 'us-rc1-76-07839' }),
+        createRawTrack({ id: 2, isrc: 'GB DUW 00 00059' }),
+        createRawTrack({ id: 3, isrc: '  frz01-09-00010  ' }),
+      ],
+    });
+
+    expect(result.discardedCount).toBe(0);
+    expect(result.tracks.map((track) => ({ id: track.deezerTrackId, isrc: track.isrc }))).toEqual([
+      { id: '1', isrc: 'USRC17607839' },
+      { id: '2', isrc: 'GBDUW0000059' },
+      { id: '3', isrc: 'FRZ010900010' },
+    ]);
+  });
+
+  it('CA-2: converts placeholder and invalid ISO 3901 ISRCs to null while keeping the tracks and discardedCount 0', () => {
+    const invalidIsrcs = [
+      'N/A',
+      'UNKNOWN',
+      'NONE',
+      '000000000000',
+      'US-123',
+      'USRC1760783X',
+      '---',
+    ];
+
+    const result = parseDeezerSearchResponseWithStats({
+      data: invalidIsrcs.map((isrc, index) => createRawTrack({ id: index + 1, isrc })),
+    });
+
+    expect(result.discardedCount).toBe(0);
+    expect(result.tracks).toHaveLength(invalidIsrcs.length);
+    expect(result.tracks.map((track) => ({ id: track.deezerTrackId, isrc: track.isrc }))).toEqual(
+      invalidIsrcs.map((_, index) => ({ id: String(index + 1), isrc: null })),
+    );
+  });
+
   it('CA-2: selects coverUrl with strict priority cover_xl > cover_big > cover_medium > null', () => {
     const tracks = parseDeezerSearchResponse({
       data: [

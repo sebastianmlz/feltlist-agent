@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DEEZER_QUOTA_ERROR_CODE, DeezerClientError, type DeezerTrack } from './deezer.types';
+import { normalizeIsrc } from './track-normalizer';
 
 const deezerApiErrorPayloadSchema = z.object({
   error: z.object({
@@ -28,7 +29,7 @@ const nonnegativeInteger = z.number().int().nonnegative();
 
 const deezerRawTrackSchema = z.object({
   id: z.union([z.number().int().positive(), z.string().regex(/^0*[1-9]\d*$/)]),
-  isrc: z.string().trim().nullish(),
+  isrc: z.string().nullable().catch(null),
   title: requiredText,
   artist: z.object({ name: requiredText }),
   album: z
@@ -82,7 +83,7 @@ export function parseDeezerSearchResponseWithStats(payload: unknown): DeezerSear
     const { album } = track;
     tracks.push({
       deezerTrackId: String(track.id),
-      isrc: track.isrc || null,
+      isrc: normalizeIsrc(track.isrc),
       title: track.title,
       artist: track.artist.name,
       album: album?.title ?? '',
