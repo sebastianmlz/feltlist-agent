@@ -13,6 +13,7 @@ import {
   CATALOG_MIN_ITUNES_BUDGET_MS,
   DEEZER_ATTRIBUTION,
   ITUNES_ATTRIBUTION,
+  hasKnownDuration,
   type CatalogResolutionResult,
   type CatalogResolveOptions,
   type CatalogTrackProposal,
@@ -245,7 +246,7 @@ export class CatalogService {
       return { proposal, reason: 'deezer_error' };
     }
     const durationMs = Date.now() - searchStartedAt;
-    const unmatched = (reason: 'not_found' | 'no_match') => {
+    const unmatched = (reason: 'not_found' | 'no_match' | 'unknown_duration') => {
       recordProviderResult(this.metrics, {
         ...dimensions,
         outcome: 'degraded',
@@ -258,11 +259,21 @@ export class CatalogService {
     let match: TrackMatchResult<DeezerTrack> | null = null;
     const matchStartedAt = Date.now();
     try {
-      match = selectBestTrackMatch(
-        query,
-        filterRequestedVersion(query, candidates),
-        options.matchOptions,
-      );
+      const versions = filterRequestedVersion(query, candidates);
+      const verified = versions.filter(hasKnownDuration);
+      match = selectBestTrackMatch(query, verified, options.matchOptions);
+      if (
+        !match &&
+        verified.length < versions.length &&
+        selectBestTrackMatch(
+          query,
+          versions.filter((track) => !hasKnownDuration(track)),
+          options.matchOptions,
+        )
+      ) {
+        this.logDegradation('deezer', 'UNKNOWN_DURATION', { durationMs });
+        return unmatched('unknown_duration');
+      }
     } catch {
       this.logDegradation('deezer', 'MATCH_ERROR', {
         durationMs: Date.now() - matchStartedAt,

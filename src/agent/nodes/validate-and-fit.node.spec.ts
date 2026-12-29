@@ -1,6 +1,11 @@
+import { Logger } from '@nestjs/common';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { ResolvedCatalogTrack } from '@/catalog';
-import type { PipelineMetricsRecorder } from '@/common/pipeline-metrics';
+import {
+  PipelineMetricsRegistry,
+  type PipelineMetricsRecorder,
+} from '@/common/pipeline-metrics';
+import { runWithRequestContext } from '@/common/request-context';
 import {
   DEFAULT_MAX_TRACKS,
   DEFAULT_MIN_TRACKS,
@@ -233,19 +238,24 @@ describe('validate-and-fit.node', () => {
   describe('CA-1 & CA-5: exports and type contracts', () => {
     it('CA-1: exports VALIDATE_AND_FIT_NODE_NAME, GAP_REASONS, and matches LangGraph contracts', () => {
       expect(VALIDATE_AND_FIT_NODE_NAME).toBe('validate_and_fit');
-      expect(GAP_REASONS).toEqual([
-        'all_tracks_explicit',
-        'all_tracks_excluded_artist',
-        'all_tracks_filtered',
-        'no_resolved_tracks',
-        'insufficient_tracks',
-        'insufficient_duration',
-        'duration_exceeds_target',
-      ]);
+      expect(GAP_REASONS).toHaveLength(8);
+      expect(new Set(GAP_REASONS)).toEqual(
+        new Set([
+          'all_tracks_explicit',
+          'all_tracks_excluded_artist',
+          'all_tracks_unknown_duration',
+          'all_tracks_filtered',
+          'no_resolved_tracks',
+          'insufficient_tracks',
+          'insufficient_duration',
+          'duration_exceeds_target',
+        ]),
+      );
 
       expectTypeOf<GapReason>().toEqualTypeOf<
         | 'all_tracks_explicit'
         | 'all_tracks_excluded_artist'
+        | 'all_tracks_unknown_duration'
         | 'all_tracks_filtered'
         | 'no_resolved_tracks'
         | 'insufficient_tracks'
@@ -253,9 +263,22 @@ describe('validate-and-fit.node', () => {
         | 'duration_exceeds_target'
       >();
 
-      expectTypeOf<FilterRejectionSummary>().toEqualTypeOf<
-        Pick<FilterTracksResult, 'rejectedExplicitCount' | 'rejectedExcludedArtistCount'>
-      >();
+      expectTypeOf<FilterTracksResult['rejectedUnknownDurationCount']>().toEqualTypeOf<number>();
+
+      expectTypeOf<FilterRejectionSummary>().toExtend<{
+        rejectedExplicitCount: number;
+        rejectedExcludedArtistCount: number;
+        rejectedUnknownDurationCount?: number;
+      }>();
+      expectTypeOf<{
+        rejectedExplicitCount: number;
+        rejectedExcludedArtistCount: number;
+      }>().toExtend<FilterRejectionSummary>();
+      expectTypeOf<{
+        rejectedExplicitCount: number;
+        rejectedExcludedArtistCount: number;
+        rejectedUnknownDurationCount: number;
+      }>().toExtend<FilterRejectionSummary>();
 
       expectTypeOf<TrackSelectorFn>().toEqualTypeOf<
         (
@@ -1323,6 +1346,7 @@ describe('validate-and-fit.node', () => {
         {
           rejectedExplicitCount: 1,
           rejectedExcludedArtistCount: 1,
+          rejectedUnknownDurationCount: 0,
         },
       );
       expect(result).toEqual({
@@ -1330,6 +1354,274 @@ describe('validate-and-fit.node', () => {
         rejectedTracks: [FIXTURE_KENDRICK_EXPLICIT, FIXTURE_DRAKE],
         gapReport: customGapReport,
       });
+    });
+  });
+
+  describe('CA-3: zero-duration (unknown_duration) track rejection', () => {
+    it('CA-3: rejects tracks with durationSec <= 0 or non-finite values in filterEligibleTracks', () => {
+      const zeroTrack = createTrack({
+        isrc: 'ZZDUR0000001',
+        deezerTrackId: '95001',
+        title: 'Zero Duration',
+        durationSec: 0,
+      });
+      const negativeTrack = createTrack({
+        isrc: 'ZZDUR0000002',
+        deezerTrackId: '95002',
+        title: 'Negative Duration',
+        durationSec: -120,
+      });
+      const nanTrack = createTrack({
+        isrc: 'ZZDUR0000003',
+        deezerTrackId: '95003',
+        title: 'NaN Duration',
+        durationSec: Number.NaN,
+      });
+      const infiniteTrack = createTrack({
+        isrc: 'ZZDUR0000004',
+        deezerTrackId: '95004',
+        title: 'Infinite Duration',
+        durationSec: Number.POSITIVE_INFINITY,
+      });
+
+      const filtered = filterEligibleTracks(
+        [FIXTURE_DAFT_PUNK, zeroTrack, negativeTrack, FIXTURE_TAME_IMPALA, nanTrack, infiniteTrack],
+        createConstraints({ allowExplicit: true }),
+      );
+
+      expect(filtered.eligibleTracks).toEqual([FIXTURE_DAFT_PUNK, FIXTURE_TAME_IMPALA]);
+      expect(filtered.rejectedTracks).toEqual([zeroTrack, negativeTrack, nanTrack, infiniteTrack]);
+      expect(filtered.rejectedExplicitCount).toBe(0);
+      expect(filtered.rejectedExcludedArtistCount).toBe(0);
+      expect(filtered.rejectedUnknownDurationCount).toBe(4);
+    });
+
+    it('CA-3: counts each applicable reason once when a zero-duration track is also explicit or excluded', () => {
+      const tripleInfraction = createTrack({
+        isrc: 'ZZDUR0000010',
+        deezerTrackId: '95010',
+        artist: 'Drake',
+        title: 'Triple Infraction',
+        durationSec: 0,
+        explicit: true,
+      });
+
+      const filtered = filterEligibleTracks(
+        [FIXTURE_DAFT_PUNK, tripleInfraction],
+        createConstraints({
+          allowExplicit: false,
+          excludedArtists: ['Drake'],
+        }),
+      );
+
+      expect(filtered.eligibleTracks).toEqual([FIXTURE_DAFT_PUNK]);
+      expect(filtered.rejectedTracks).toEqual([tripleInfraction]);
+      expect(filtered.rejectedExplicitCount).toBe(1);
+      expect(filtered.rejectedExcludedArtistCount).toBe(1);
+      expect(filtered.rejectedUnknownDurationCount).toBe(1);
+
+      const onlyTriple = validateAndFit({
+        resolvedTracks: [tripleInfraction],
+        constraints: createConstraints({
+          allowExplicit: false,
+          excludedArtists: ['Drake'],
+          targetTrackCount: 1,
+        }),
+      });
+      expect(onlyTriple.validatedTracks).toEqual([]);
+      expect(onlyTriple.rejectedTracks).toEqual([tripleInfraction]);
+      expect(onlyTriple.gapReport.reason).toBe('all_tracks_filtered');
+    });
+
+    it('CA-3: returns all_tracks_unknown_duration when every resolved track has durationSec <= 0', () => {
+      const allZero = [
+        createTrack({ isrc: 'ZZDUR0000021', deezerTrackId: '95021', durationSec: 0 }),
+        createTrack({ isrc: 'ZZDUR0000022', deezerTrackId: '95022', durationSec: -10 }),
+      ];
+
+      const countMode = validateAndFit({
+        resolvedTracks: allZero,
+        constraints: createConstraints({ targetTrackCount: 5 }),
+      });
+      expect(countMode.validatedTracks).toEqual([]);
+      expect(countMode.rejectedTracks).toEqual(allZero);
+      expect(countMode.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 5,
+        missingDurationSec: 0,
+        reason: 'all_tracks_unknown_duration',
+      });
+
+      const defaultMode = validateAndFit({
+        resolvedTracks: allZero,
+        constraints: createConstraints(),
+      });
+      expect(defaultMode.validatedTracks).toEqual([]);
+      expect(defaultMode.rejectedTracks).toEqual(allZero);
+      expect(defaultMode.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: DEFAULT_MIN_TRACKS,
+        missingDurationSec: 0,
+        reason: 'all_tracks_unknown_duration',
+      });
+
+      const durationMode = validateAndFit({
+        resolvedTracks: allZero,
+        constraints: createConstraints({ targetDurationSec: 1800 }),
+      });
+      expect(durationMode.validatedTracks).toEqual([]);
+      expect(durationMode.rejectedTracks).toEqual(allZero);
+      expect(durationMode.gapReport).toEqual({
+        satisfied: false,
+        missingTracks: 0,
+        missingDurationSec: 1800,
+        reason: 'all_tracks_unknown_duration',
+      });
+    });
+
+    it('CA-3: reports all_tracks_filtered when zero-duration coexists with explicit or excluded-artist rejections', () => {
+      const zeroTrack = createTrack({
+        isrc: 'ZZDUR0000031',
+        deezerTrackId: '95031',
+        durationSec: 0,
+      });
+
+      const withExplicit = validateAndFit({
+        resolvedTracks: [zeroTrack, FIXTURE_KENDRICK_EXPLICIT],
+        constraints: createConstraints({ allowExplicit: false, targetTrackCount: 2 }),
+      });
+      expect(withExplicit.validatedTracks).toEqual([]);
+      expect(withExplicit.gapReport.reason).toBe('all_tracks_filtered');
+
+      const withExcluded = validateAndFit({
+        resolvedTracks: [zeroTrack, FIXTURE_DRAKE],
+        constraints: createConstraints({ excludedArtists: ['Drake'], targetTrackCount: 2 }),
+      });
+      expect(withExcluded.validatedTracks).toEqual([]);
+      expect(withExcluded.gapReport.reason).toBe('all_tracks_filtered');
+    });
+
+    it('CA-3: defensively excludes zero-duration tracks in direct selectTracksByCount calls', () => {
+      const zeroTrack = createTrack({
+        isrc: 'ZZDUR0000041',
+        deezerTrackId: '95041',
+        durationSec: 0,
+      });
+      const validPool = buildTrackPool(3);
+
+      const countResult = selectTracksByCount(
+        [zeroTrack, ...validPool],
+        createConstraints({ targetTrackCount: 3 }),
+      );
+      expect(countResult.selectedTracks).toEqual(validPool);
+      expect(countResult.gapReport).toEqual({
+        satisfied: true,
+        missingTracks: 0,
+        missingDurationSec: 0,
+      });
+
+      const allZeroResult = selectTracksByCount(
+        [zeroTrack],
+        createConstraints({ targetTrackCount: 2 }),
+      );
+      expect(allZeroResult).toEqual({
+        selectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 2,
+          missingDurationSec: 0,
+          reason: 'all_tracks_unknown_duration',
+        },
+      });
+
+      const emptyWithSummary = selectTracksByCount([], createConstraints({ targetTrackCount: 2 }), {
+        rejectedExplicitCount: 0,
+        rejectedExcludedArtistCount: 0,
+        rejectedUnknownDurationCount: 3,
+      });
+      expect(emptyWithSummary.gapReport.reason).toBe('all_tracks_unknown_duration');
+
+      const emptyWithMixedSummary = selectTracksByCount(
+        [],
+        createConstraints({ targetTrackCount: 2 }),
+        {
+          rejectedExplicitCount: 1,
+          rejectedExcludedArtistCount: 0,
+          rejectedUnknownDurationCount: 2,
+        },
+      );
+      expect(emptyWithMixedSummary.gapReport.reason).toBe('all_tracks_filtered');
+    });
+
+    it('CA-3: records unknown_duration degradation metric and structured log when createValidateAndFitNode rejects zero-duration tracks', () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const metrics = new PipelineMetricsRegistry();
+      const node = createValidateAndFitNode({ metrics });
+      const zeroA = createTrack({ isrc: 'ZZDUR0000051', deezerTrackId: '95051', durationSec: 0 });
+      const zeroB = createTrack({ isrc: 'ZZDUR0000052', deezerTrackId: '95052', durationSec: -5 });
+
+      const result = runWithRequestContext({ requestId: 'req-ca3-vaf' }, () =>
+        node({
+          resolvedTracks: [zeroA, FIXTURE_DAFT_PUNK, zeroB],
+          constraints: createConstraints({ targetTrackCount: 1 }),
+        }),
+      );
+
+      expect(result.validatedTracks).toEqual([FIXTURE_DAFT_PUNK]);
+      expect(result.rejectedTracks).toEqual([zeroA, zeroB]);
+      expect(metrics.snapshot().degradations).toEqual([
+        {
+          stage: 'validate_and_fit',
+          provider: 'deezer',
+          reason: 'unknown_duration',
+          count: 2,
+        },
+      ]);
+
+      const parsedLogs = warnSpy.mock.calls.map(
+        (call) => JSON.parse(String(call[0])) as Record<string, unknown>,
+      );
+      expect(parsedLogs).toContainEqual(
+        expect.objectContaining({
+          stage: 'validate_and_fit',
+          provider: 'deezer',
+          code: 'UNKNOWN_DURATION',
+          count: 2,
+          requestId: 'req-ca3-vaf',
+        }),
+      );
+    });
+
+    it('CA-3: omits unknown_duration degradation and marks stage degraded when all tracks are zero-duration', () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const metrics = new PipelineMetricsRegistry();
+      const node = createValidateAndFitNode({ metrics });
+
+      node({
+        resolvedTracks: [FIXTURE_DAFT_PUNK],
+        constraints: createConstraints({ targetTrackCount: 1 }),
+      });
+
+      expect(metrics.snapshot().degradations).toEqual([]);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      const allZeroResult = node({
+        resolvedTracks: [
+          createTrack({ isrc: 'ZZDUR0000061', deezerTrackId: '95061', durationSec: 0 }),
+        ],
+        constraints: createConstraints({ targetTrackCount: 1 }),
+      });
+
+      expect(allZeroResult.gapReport.reason).toBe('all_tracks_unknown_duration');
+      expect(metrics.snapshot().stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stage: 'validate_and_fit',
+            outcome: 'degraded',
+            count: 1,
+          }),
+        ]),
+      );
     });
   });
 });

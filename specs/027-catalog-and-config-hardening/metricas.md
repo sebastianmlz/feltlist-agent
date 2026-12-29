@@ -6,7 +6,7 @@
 | --- | --- | :-: | :-: | --- |
 | T1 | Codex Astra medium | 0 | ninguno | `#111`, aprobado en intento 1 (E2E `combined-fit-event-loop`: 651ms > 200ms por contención CPU host) |
 | T2 | Codex Astra medium | 0 | Tester Neon medium (4 fixtures legacy) | `#112`, aprobado en intento 1 (E2E `combined-fit-event-loop`: 609.9ms > 200ms por contención CPU host) |
-| T3 | Codex Astra medium | 0 | ninguno | `#113` |
+| T3 | Codex Astra medium | 0 | Tester Neon medium (4 specs externas previas a CA-3) | `#113`, aprobado en intento 1 (E2E `combined-fit-event-loop`: 470.5ms > 200ms por contención CPU host) |
 | T4 | Codex Astra medium | 0 | ninguno | `#114` |
 
 ## Auditorías

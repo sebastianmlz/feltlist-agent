@@ -69,6 +69,7 @@ describe('catalog.types', () => {
       'invalid_proposal',
       'not_found',
       'no_match',
+      'unknown_duration',
       'deezer_error',
     ]);
     expect(DEEZER_ATTRIBUTION).toEqual({
@@ -86,7 +87,7 @@ describe('catalog.types', () => {
     expectTypeOf<PreviewSource>().toEqualTypeOf<'deezer' | 'itunes' | 'none'>();
     expectTypeOf<CatalogProvider>().toEqualTypeOf<'deezer' | 'itunes'>();
     expectTypeOf<UnresolvedCatalogReason>().toEqualTypeOf<
-      'invalid_proposal' | 'not_found' | 'no_match' | 'deezer_error'
+      'invalid_proposal' | 'not_found' | 'no_match' | 'unknown_duration' | 'deezer_error'
     >();
     expectTypeOf<CatalogDeezerAttribution>().toEqualTypeOf<{
       name: 'Deezer';

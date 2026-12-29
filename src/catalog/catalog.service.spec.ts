@@ -2,13 +2,18 @@ import { HttpStatus, Logger, type Provider } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DomainException } from '@/common/errors';
-import { PIPELINE_METRICS_TOKEN, PipelineMetricsRegistry } from '@/common/pipeline-metrics';
+import {
+  DEGRADATION_REASONS,
+  PIPELINE_METRICS_TOKEN,
+  PipelineMetricsRegistry,
+} from '@/common/pipeline-metrics';
 import { runWithRequestContext } from '@/common/request-context';
 import { AppConfigService, parseEnv } from '@/config';
 import { CatalogService } from './catalog.service';
 import {
   DEEZER_ATTRIBUTION,
   ITUNES_ATTRIBUTION,
+  UNRESOLVED_CATALOG_REASONS,
   type CatalogResolveOptions,
   type CatalogTrackProposal,
   type ResolvedCatalogTrack,
@@ -4349,6 +4354,305 @@ describe('CatalogService', () => {
           const raw = typeof call[0] === 'string' ? call[0] : '';
           expect(raw).not.toContain('RAW_ALL_INVALID_SENTINEL');
         }
+      } finally {
+        await close();
+      }
+    });
+  });
+
+  describe('CA-3: zero-duration catalog track rejection', () => {
+    function createJsonResponse(body: unknown, status = 200): Response {
+      return new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    function toRawTrack(track: DeezerTrack): Record<string, unknown> {
+      return {
+        id: Number(track.deezerTrackId),
+        isrc: track.isrc,
+        title: track.title,
+        artist: { name: track.artist },
+        album: {
+          title: track.album,
+          cover_xl: track.coverUrl,
+        },
+        duration: track.durationSec,
+        rank: track.rank,
+        explicit_lyrics: track.explicit,
+        preview: track.previewUrl ?? '',
+        link: track.externalUrl,
+      };
+    }
+
+    async function createZeroDurationSetup(fetchFn: FetchLike) {
+      const metrics = new PipelineMetricsRegistry();
+      const mockFetch = vi.fn(fetchFn);
+      const findFallback = vi.fn(() => Promise.resolve(null));
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          CatalogService,
+          DeezerClient,
+          { provide: ItunesClient, useValue: { findFallback } },
+          { provide: AppConfigService, useValue: createConfig(2) },
+          { provide: DEEZER_FETCH_TOKEN, useValue: mockFetch },
+          { provide: PIPELINE_METRICS_TOKEN, useValue: metrics },
+        ],
+      }).compile();
+
+      return {
+        service: moduleRef.get(CatalogService),
+        metrics,
+        findFallback,
+        close: () => moduleRef.close(),
+      };
+    }
+
+    it('CA-3: declares unknown_duration in UNRESOLVED_CATALOG_REASONS and DEGRADATION_REASONS', () => {
+      expect(UNRESOLVED_CATALOG_REASONS).toContain('unknown_duration');
+      expect(DEGRADATION_REASONS).toContain('unknown_duration');
+    });
+
+    it('CA-3: ignores zero-duration Deezer candidates when a positive-duration candidate matches the proposal', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const zeroDurationHigherRank = createDeezerTrack({
+        deezerTrackId: '810001',
+        isrc: 'USFL26081001',
+        artist: 'Daft Punk',
+        title: 'Harder, Better, Faster, Stronger',
+        durationSec: 0,
+        rank: 999999,
+      });
+      const validDurationLowerRank = createDeezerTrack({
+        deezerTrackId: '810002',
+        isrc: 'USFL26081002',
+        artist: 'Daft Punk',
+        title: 'Harder, Better, Faster, Stronger',
+        durationSec: 224,
+        rank: 500000,
+      });
+      const { service, metrics, findFallback, close } = await createZeroDurationSetup(() =>
+        Promise.resolve(
+          createJsonResponse({
+            data: [toRawTrack(zeroDurationHigherRank), toRawTrack(validDurationLowerRank)],
+          }),
+        ),
+      );
+
+      try {
+        const result = await service.resolveBatch([
+          { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+        ]);
+
+        expect(result.tracks).toHaveLength(1);
+        expect(result.tracks[0]?.deezerTrackId).toBe('810002');
+        expect(result.tracks[0]?.durationSec).toBe(224);
+        expect(result.unresolved).toEqual([]);
+        expect(findFallback).not.toHaveBeenCalled();
+        expect(metrics.snapshot().degradations.some((d) => d.reason === 'unknown_duration')).toBe(
+          false,
+        );
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-3: marks proposal as unknown_duration and records metric and structured log when only zero-duration candidates match', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const zeroDurationTrack = createDeezerTrack({
+        deezerTrackId: '810003',
+        isrc: 'USFL26081003',
+        artist: 'Ghost Artist',
+        title: 'Zero Length Track',
+        durationSec: 0,
+        previewUrl: null,
+      });
+      const { service, metrics, findFallback, close } = await createZeroDurationSetup(() =>
+        Promise.resolve(
+          createJsonResponse({
+            data: [toRawTrack(zeroDurationTrack)],
+          }),
+        ),
+      );
+
+      try {
+        const proposal: CatalogTrackProposal = {
+          artist: 'Ghost Artist',
+          title: 'Zero Length Track',
+        };
+        const result = await runWithRequestContext({ requestId: 'req-ca3-zero' }, () =>
+          service.resolveBatch([proposal]),
+        );
+
+        expect(result.tracks).toEqual([]);
+        expect(result.unresolved).toEqual([{ proposal, reason: 'unknown_duration' }]);
+        expect(findFallback).not.toHaveBeenCalled();
+
+        const snapshot = metrics.snapshot();
+        expect(snapshot.degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            reason: 'unknown_duration',
+            count: 1,
+          },
+        ]);
+        expect(snapshot.providers).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'resolve_catalog',
+              provider: 'deezer',
+              outcome: 'degraded',
+              reason: 'unknown_duration',
+              count: 1,
+            }),
+          ]),
+        );
+
+        const parsedLogs = warnSpy.mock.calls.map(
+          (call) => JSON.parse(String(call[0])) as Record<string, unknown>,
+        );
+        expect(parsedLogs).toContainEqual(
+          expect.objectContaining({
+            event: 'provider_degradation',
+            requestId: 'req-ca3-zero',
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            code: 'UNKNOWN_DURATION',
+          }),
+        );
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-3: marks proposal as unknown_duration when positive-duration candidates do not match but a zero-duration candidate does', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const unrelatedPositive = createDeezerTrack({
+        deezerTrackId: '810004',
+        isrc: 'USFL26081004',
+        artist: 'Completely Different Band',
+        title: 'Unrelated Song',
+        durationSec: 215,
+      });
+      const matchingZero = createDeezerTrack({
+        deezerTrackId: '810005',
+        isrc: 'USFL26081005',
+        artist: 'Daft Punk',
+        title: 'Zero Version',
+        durationSec: 0,
+      });
+      const { service, metrics, findFallback, close } = await createZeroDurationSetup(() =>
+        Promise.resolve(
+          createJsonResponse({
+            data: [toRawTrack(unrelatedPositive), toRawTrack(matchingZero)],
+          }),
+        ),
+      );
+
+      try {
+        const proposal: CatalogTrackProposal = {
+          artist: 'Daft Punk',
+          title: 'Zero Version',
+        };
+        const result = await service.resolveBatch([proposal]);
+
+        expect(result.tracks).toEqual([]);
+        expect(result.unresolved).toEqual([{ proposal, reason: 'unknown_duration' }]);
+        expect(findFallback).not.toHaveBeenCalled();
+        expect(metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            reason: 'unknown_duration',
+            count: 1,
+          },
+        ]);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-3: keeps non-matching zero-duration candidates as no_match without recording unknown_duration', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const unrelatedZero = createDeezerTrack({
+        deezerTrackId: '810006',
+        isrc: 'USFL26081006',
+        artist: 'Other Artist',
+        title: 'Other Title',
+        durationSec: 0,
+      });
+      const { service, metrics, close } = await createZeroDurationSetup(() =>
+        Promise.resolve(
+          createJsonResponse({
+            data: [toRawTrack(unrelatedZero)],
+          }),
+        ),
+      );
+
+      try {
+        const proposal: CatalogTrackProposal = {
+          artist: 'Daft Punk',
+          title: 'Instant Crush',
+        };
+        const result = await service.resolveBatch([proposal]);
+
+        expect(result.tracks).toEqual([]);
+        expect(result.unresolved).toEqual([{ proposal, reason: 'no_match' }]);
+        expect(metrics.snapshot().degradations.some((d) => d.reason === 'unknown_duration')).toBe(
+          false,
+        );
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        await close();
+      }
+    });
+
+    it('CA-3: resolves valid proposals and records unknown_duration only for zero-duration proposals in a mixed batch', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const validTrack = createDeezerTrack({
+        deezerTrackId: '810007',
+        isrc: 'USFL26081007',
+        artist: 'Valid Artist',
+        title: 'Valid Song',
+        durationSec: 198,
+      });
+      const zeroTrack = createDeezerTrack({
+        deezerTrackId: '810008',
+        isrc: 'USFL26081008',
+        artist: 'Zero Artist',
+        title: 'Zero Song',
+        durationSec: 0,
+      });
+      const { service, metrics, close } = await createZeroDurationSetup((input) => {
+        const query = new URL(String(input)).searchParams.get('q') ?? '';
+        if (query.includes('Zero Artist')) {
+          return Promise.resolve(createJsonResponse({ data: [toRawTrack(zeroTrack)] }));
+        }
+        return Promise.resolve(createJsonResponse({ data: [toRawTrack(validTrack)] }));
+      });
+
+      try {
+        const result = await service.resolveBatch([
+          { artist: 'Valid Artist', title: 'Valid Song' },
+          { artist: 'Zero Artist', title: 'Zero Song' },
+        ]);
+
+        expect(result.tracks.map((track) => track.deezerTrackId)).toEqual(['810007']);
+        expect(result.unresolved).toEqual([
+          { proposal: { artist: 'Zero Artist', title: 'Zero Song' }, reason: 'unknown_duration' },
+        ]);
+        expect(metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            reason: 'unknown_duration',
+            count: 1,
+          },
+        ]);
       } finally {
         await close();
       }

@@ -17,7 +17,7 @@
   - `complejidad:` baja
   - Qué cambia y por qué: validar formato ISO 3901 (`^[A-Z]{2}[A-Z0-9]{3}\d{7}$`) en `normalizeIsrc`, devolver `null` para placeholders/inválidos conservando la pista en `parseDeezerSearchResponse` y `assembleResponse`, alinear `@ApiProperty` en `PlaylistTrackDto` (regenerando `openapi/openapi.json` con `pnpm openapi:export`) y probar marcadores repetidos, separadores y duplicados reales en matcher y evaluador.
 
-- [ ] **T3 — Reject zero-duration catalog tracks across catalog selection and validate_and_fit (`#113`)**
+- [x] **T3 — Reject zero-duration catalog tracks across catalog selection and validate_and_fit (`#113`)**
   - `cubre:` CA-3
   - `archivos:` `src/common/pipeline-metrics.ts`, `src/catalog/catalog.types.ts`, `src/catalog/catalog.service.ts`, `src/agent/nodes/resolve-catalog.node.ts`, `src/agent/nodes/validate-and-fit.node.ts`, `src/agent/nodes/duration-popularity-fit.ts`, `src/catalog/catalog.service.spec.ts`, `src/agent/nodes/validate-and-fit.node.spec.ts`, `src/agent/nodes/duration-popularity-fit.spec.ts`
   - `complejidad:` media

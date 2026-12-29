@@ -162,10 +162,20 @@ describe('duration-popularity-fit', () => {
         toleranceRatio?: number;
       }>();
 
-      expectTypeOf<FitFilterSummary>().toEqualTypeOf<{
+      expectTypeOf<FitFilterSummary>().toExtend<{
         rejectedExplicitCount: number;
         rejectedExcludedArtistCount: number;
+        rejectedUnknownDurationCount?: number;
       }>();
+      expectTypeOf<{
+        rejectedExplicitCount: number;
+        rejectedExcludedArtistCount: number;
+      }>().toExtend<FitFilterSummary>();
+      expectTypeOf<{
+        rejectedExplicitCount: number;
+        rejectedExcludedArtistCount: number;
+        rejectedUnknownDurationCount: number;
+      }>().toExtend<FitFilterSummary>();
 
       expectTypeOf<DurationFitResult>().toEqualTypeOf<{
         selectedTracks: ResolvedCatalogTrack[];
@@ -937,8 +947,8 @@ describe('duration-popularity-fit', () => {
     });
   });
 
-  describe('CA-3 & CA-5: defensive sanitization of non-positive or NaN values', () => {
-    it('CA-3: sanitizes non-positive and NaN durationSec or popularityRank without mutating or throwing', () => {
+  describe('CA-3 & CA-5: defensive rejection of non-positive or NaN duration values', () => {
+    it('CA-3: rejects non-positive and NaN durationSec tracks without mutating or throwing', () => {
       const zeroPool = deepFreeze(
         createPoolFromSpecs([
           { durationSec: 0, popularityRank: -10 },
@@ -949,7 +959,7 @@ describe('duration-popularity-fit', () => {
 
       const fitZero = fitTracksToDurationAndPopularity(zeroPool, 600, 'hits');
       expect(fitZero).toEqual({
-        selectedTracks: [...zeroPool],
+        selectedTracks: [],
         totalDurationSec: 0,
         withinTolerance: false,
         missingDurationSec: 600,
@@ -960,12 +970,12 @@ describe('duration-popularity-fit', () => {
         createConstraints({ targetDurationSec: 600, popularityBalance: 'hits' }),
       );
       expect(selectZero).toEqual({
-        selectedTracks: [...zeroPool],
+        selectedTracks: [],
         gapReport: {
           satisfied: false,
           missingTracks: 0,
           missingDurationSec: 600,
-          reason: 'insufficient_duration',
+          reason: 'all_tracks_unknown_duration',
         },
       });
 
@@ -978,7 +988,7 @@ describe('duration-popularity-fit', () => {
       });
     });
 
-    it('CA-1: omits tracks sanitized to zero duration in duration-only DP while keeping all-zero pool as insufficient_duration', () => {
+    it('CA-3: excludes zero-duration tracks in duration-only DP and reports all_tracks_unknown_duration for all-zero pools', () => {
       const mixedPool = createPoolFromSpecs([
         { durationSec: 0, popularityRank: 950_000 },
         { durationSec: -30, popularityRank: 900_000 },
@@ -1017,14 +1027,166 @@ describe('duration-popularity-fit', () => {
         createConstraints({ targetDurationSec: 600, popularityBalance: 'balanced' }),
       );
       expect(allZeroSelection).toEqual({
-        selectedTracks: [...allZeroPool],
+        selectedTracks: [],
         gapReport: {
           satisfied: false,
           missingTracks: 0,
           missingDurationSec: 600,
+          reason: 'all_tracks_unknown_duration',
+        },
+      });
+    });
+
+    it('CA-3: excludes zero-duration tracks even when valid pool sum is below minDurationSec', () => {
+      const mixedUnderPool = createPoolFromSpecs([
+        { durationSec: 0, popularityRank: 990_000 },
+        { durationSec: 200, popularityRank: 400_000 },
+        { durationSec: 250, popularityRank: 300_000 },
+      ]);
+
+      const fit = fitTracksToDurationAndPopularity(mixedUnderPool, 1000, 'hits');
+      expect(fit).toEqual({
+        selectedTracks: [mixedUnderPool[1], mixedUnderPool[2]],
+        totalDurationSec: 450,
+        withinTolerance: false,
+        missingDurationSec: 550,
+      });
+
+      const selection = selectTracksByDurationAndPopularity(
+        mixedUnderPool,
+        createConstraints({ targetDurationSec: 1000, popularityBalance: 'hits' }),
+      );
+      expect(selection).toEqual({
+        selectedTracks: [mixedUnderPool[1], mixedUnderPool[2]],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 0,
+          missingDurationSec: 550,
           reason: 'insufficient_duration',
         },
       });
+    });
+
+    it('CA-3: excludes zero-duration tracks in count-only, default 10-15, and combined selection modes', () => {
+      const countMixedPool = createPoolFromSpecs([
+        { durationSec: 0, popularityRank: 999_000 },
+        { durationSec: 200, popularityRank: 500_000 },
+        { durationSec: 210, popularityRank: 400_000 },
+      ]);
+
+      const countOnly = selectTracksByDurationAndPopularity(
+        countMixedPool,
+        createConstraints({ targetTrackCount: 2, popularityBalance: 'hits' }),
+      );
+      expect(countOnly).toEqual({
+        selectedTracks: [countMixedPool[1], countMixedPool[2]],
+        gapReport: {
+          satisfied: true,
+          missingTracks: 0,
+          missingDurationSec: 0,
+        },
+      });
+
+      const defaultShort = selectTracksByDurationAndPopularity(
+        countMixedPool,
+        createConstraints({ popularityBalance: 'hits' }),
+      );
+      expect(defaultShort).toEqual({
+        selectedTracks: [countMixedPool[1], countMixedPool[2]],
+        gapReport: {
+          satisfied: false,
+          missingTracks: DEFAULT_MIN_TRACKS - 2,
+          missingDurationSec: 0,
+          reason: 'insufficient_tracks',
+        },
+      });
+
+      // Combined mode: zero-duration track has highest popularity rank but must never be picked.
+      const combinedPool = createPoolFromSpecs([
+        { durationSec: 0, popularityRank: 999_000 },
+        { durationSec: 300, popularityRank: 600_000 },
+        { durationSec: 300, popularityRank: 500_000 },
+        { durationSec: 250, popularityRank: 400_000 },
+      ]);
+      const combined = selectTracksByDurationAndPopularity(
+        combinedPool,
+        createConstraints({
+          targetTrackCount: 2,
+          targetDurationSec: 600,
+          popularityBalance: 'hits',
+        }),
+      );
+      expect(combined).toEqual({
+        selectedTracks: [combinedPool[1], combinedPool[2]],
+        gapReport: {
+          satisfied: true,
+          missingTracks: 0,
+          missingDurationSec: 0,
+        },
+      });
+
+      // Combined mode where valid count equals targetTrackCount after filtering zero-duration.
+      const combinedExactValid = selectTracksByDurationAndPopularity(
+        combinedPool.slice(0, 3),
+        createConstraints({
+          targetTrackCount: 2,
+          targetDurationSec: 600,
+          popularityBalance: 'hits',
+        }),
+      );
+      expect(combinedExactValid).toEqual({
+        selectedTracks: [combinedPool[1], combinedPool[2]],
+        gapReport: {
+          satisfied: true,
+          missingTracks: 0,
+          missingDurationSec: 0,
+        },
+      });
+
+      // All-zero pool in count-only and combined modes.
+      const allZero = createPoolFromSpecs([
+        { durationSec: 0, popularityRank: 500_000 },
+        { durationSec: -10, popularityRank: 400_000 },
+      ]);
+      expect(
+        selectTracksByDurationAndPopularity(allZero, createConstraints({ targetTrackCount: 2 })),
+      ).toEqual({
+        selectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 2,
+          missingDurationSec: 0,
+          reason: 'all_tracks_unknown_duration',
+        },
+      });
+      expect(
+        selectTracksByDurationAndPopularity(
+          allZero,
+          createConstraints({ targetTrackCount: 2, targetDurationSec: 600 }),
+        ),
+      ).toEqual({
+        selectedTracks: [],
+        gapReport: {
+          satisfied: false,
+          missingTracks: 2,
+          missingDurationSec: 0,
+          reason: 'all_tracks_unknown_duration',
+        },
+      });
+      expect(
+        selectTracksByDurationAndPopularity([], createConstraints({ targetDurationSec: 600 }), {
+          rejectedExplicitCount: 0,
+          rejectedExcludedArtistCount: 0,
+          rejectedUnknownDurationCount: 2,
+        }).gapReport.reason,
+      ).toBe('all_tracks_unknown_duration');
+      expect(
+        selectTracksByDurationAndPopularity([], createConstraints({ targetDurationSec: 600 }), {
+          rejectedExplicitCount: 1,
+          rejectedExcludedArtistCount: 0,
+          rejectedUnknownDurationCount: 2,
+        }).gapReport.reason,
+      ).toBe('all_tracks_filtered');
     });
   });
 });

@@ -18,9 +18,14 @@ export const UNRESOLVED_CATALOG_REASONS = [
   'invalid_proposal',
   'not_found',
   'no_match',
+  'unknown_duration',
   'deezer_error',
 ] as const;
 export type UnresolvedCatalogReason = (typeof UNRESOLVED_CATALOG_REASONS)[number];
+
+export function hasKnownDuration(track: { durationSec: number }): boolean {
+  return Number.isFinite(track.durationSec) && track.durationSec > 0;
+}
 
 export const DEEZER_ATTRIBUTION = {
   name: 'Deezer',

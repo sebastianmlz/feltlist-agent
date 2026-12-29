@@ -176,7 +176,12 @@ describe('resolve-catalog.node', () => {
   describe('CA-4: exports and type contracts', () => {
     it('CA-4: exports RESOLVE_CATALOG_NODE_NAME, PERMANENT_UNRESOLVED_REASONS, and matches LangGraph contracts', () => {
       expect(RESOLVE_CATALOG_NODE_NAME).toBe('resolve_catalog');
-      expect(PERMANENT_UNRESOLVED_REASONS).toEqual(['invalid_proposal', 'not_found', 'no_match']);
+      expect(PERMANENT_UNRESOLVED_REASONS).toEqual([
+        'invalid_proposal',
+        'not_found',
+        'no_match',
+        'unknown_duration',
+      ]);
 
       expectTypeOf<CatalogService>().toExtend<CatalogResolver>();
 
