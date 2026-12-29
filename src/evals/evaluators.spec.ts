@@ -806,7 +806,11 @@ describe('evaluateNoDuplicates', () => {
   it('CA-2: detects real duplicates by valid ISO 3901 ISRC with separators even alongside placeholder ISRCs', () => {
     const tracks = [
       createTrack(1, { isrc: 'us-rc1-76-07839', artist: 'Artist One', title: 'Song One' }),
-      createTrack(2, { isrc: 'USRC17607839', artist: 'Different Credit', title: 'Song One (Edit)' }),
+      createTrack(2, {
+        isrc: 'USRC17607839',
+        artist: 'Different Credit',
+        title: 'Song One (Edit)',
+      }),
       createTrack(3, { isrc: 'N/A', artist: 'Artist Three', title: 'Song Three' }),
       createTrack(4, { isrc: 'N/A', artist: 'Artist Four', title: 'Song Four' }),
     ];

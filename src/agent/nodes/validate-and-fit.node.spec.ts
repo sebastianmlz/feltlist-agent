@@ -1,10 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { ResolvedCatalogTrack } from '@/catalog';
-import {
-  PipelineMetricsRegistry,
-  type PipelineMetricsRecorder,
-} from '@/common/pipeline-metrics';
+import { PipelineMetricsRegistry, type PipelineMetricsRecorder } from '@/common/pipeline-metrics';
 import { runWithRequestContext } from '@/common/request-context';
 import {
   DEFAULT_MAX_TRACKS,

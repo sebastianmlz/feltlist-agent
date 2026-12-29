@@ -14,7 +14,7 @@
 | Ronda | Auditor | Hallazgos | Tomados | Notas |
 | --- | --- | :-: | :-: | --- |
 | Spec | — | 0 | 0 | Opcional |
-| Rama | Sonnet 5.5 low | 0 | 0 | |
+| Rama | Sonnet 5.5 low | 3 | 0 | 0 alta, 1 media, 2 baja; Gate 2 aprobado sin tarea de cierre |
 
 ## Observaciones del evaluador
 

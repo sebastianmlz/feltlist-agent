@@ -1616,7 +1616,8 @@ describe('DeezerClient', () => {
         ]);
 
         expect(warnSpy).toHaveBeenCalledTimes(1);
-        const rawLog = typeof warnSpy.mock.calls[0]?.[0] === 'string' ? warnSpy.mock.calls[0][0] : '';
+        const rawLog =
+          typeof warnSpy.mock.calls[0]?.[0] === 'string' ? warnSpy.mock.calls[0][0] : '';
         expect(rawLog).not.toContain('RAW_ITEM_SECRET_MARKER');
         expect(rawLog).not.toContain('corrupt-entry');
         const parsed = JSON.parse(rawLog) as Record<string, unknown>;
