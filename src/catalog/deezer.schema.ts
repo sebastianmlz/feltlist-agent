@@ -46,7 +46,16 @@ const deezerRawTrackSchema = z.object({
   link: z.string().trim().refine(isHttpUrl),
 });
 
+export interface DeezerSearchParseResult {
+  tracks: DeezerTrack[];
+  discardedCount: number;
+}
+
 export function parseDeezerSearchResponse(payload: unknown): DeezerTrack[] {
+  return parseDeezerSearchResponseWithStats(payload).tracks;
+}
+
+export function parseDeezerSearchResponseWithStats(payload: unknown): DeezerSearchParseResult {
   const apiError = deezerApiErrorPayloadSchema.safeParse(payload);
   if (apiError.success) {
     const { code, message } = apiError.data.error;
@@ -85,5 +94,12 @@ export function parseDeezerSearchResponse(payload: unknown): DeezerTrack[] {
       externalUrl: track.link,
     });
   }
-  return tracks;
+  const discardedCount = envelope.data.data.length - tracks.length;
+  if (discardedCount > 0 && tracks.length === 0) {
+    throw new DeezerClientError(
+      'INVALID_RESPONSE',
+      'Invalid Deezer search response: all items in data were invalid',
+    );
+  }
+  return { tracks, discardedCount };
 }

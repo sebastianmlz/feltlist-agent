@@ -3,11 +3,14 @@ import { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
+  CatalogService,
   DEEZER_ATTRIBUTION,
+  DeezerClient,
   ITUNES_ATTRIBUTION,
   type CatalogResolutionResult,
   type CatalogResolveOptions,
   type CatalogTrackProposal,
+  type ItunesClient,
   type ResolvedCatalogTrack,
   type UnresolvedCatalogProposal,
 } from '@/catalog';
@@ -4042,6 +4045,73 @@ describe('playlist.graph', () => {
       expect(fillTryConsumeSpy).not.toHaveBeenCalled();
       expect(fillBudget.checkAvailability()).toEqual({ available: true });
       expect(fillLlm.generateStructured).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CA-1: invalid Deezer payloads end-to-end with CatalogService and DeezerClient', () => {
+    it('CA-1: throws CATALOG_UNAVAILABLE (503) and calls Gemini exactly once when every Deezer response has non-empty all-invalid data', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const metrics = new PipelineMetricsRegistry();
+      const config = new AppConfigService(parseEnv({ CATALOG_CONCURRENCY: '2' }));
+      const deezerFetch = vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ data: [{ broken: true }, null] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        ),
+      );
+      const deezerClient = new DeezerClient(config, deezerFetch);
+      const itunesClient = {
+        findFallback: vi.fn(() => Promise.resolve(null)),
+      } as unknown as ItunesClient;
+      const catalogService = new CatalogService(deezerClient, itunesClient, config, metrics);
+
+      const llm = createFakeLlm((request) => {
+        if (request.schemaName === FILL_GAPS_SCHEMA_NAME) {
+          return Promise.reject(new Error('fill_gaps must not be called when Deezer fails format'));
+        }
+        return Promise.resolve<PlanAndProposeOutput>({
+          title: 'Corrupt Catalog Test',
+          moodSummary: 'Testing invalid Deezer item batches.',
+          constraints: {
+            targetTrackCount: 2,
+            allowExplicit: true,
+            popularityBalance: 'balanced',
+            moodTags: ['test'],
+          },
+          proposedTracks: [
+            createProposal({ artist: 'Artist One', title: 'Track One' }),
+            createProposal({ artist: 'Artist Two', title: 'Track Two' }),
+          ],
+        });
+      });
+
+      const runner = new PlaylistGraphRunner(llm.provider, catalogService, {
+        now: () => FIXED_NOW_MS,
+      });
+
+      const caught = await captureRejection(runner.run('2 songs for invalid payload test'));
+
+      expect(caught).toBeInstanceOf(DomainException);
+      const exception = caught as DomainException;
+      expect(exception.code).toBe('CATALOG_UNAVAILABLE');
+      expect(exception.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+      expect(exception.details).toEqual({
+        attemptedCount: 2,
+        failedCount: 2,
+      });
+      expect(llm.generateStructured).toHaveBeenCalledTimes(1);
+      expect(deezerFetch).toHaveBeenCalledTimes(2);
+      expect(metrics.snapshot().degradations).toEqual([
+        {
+          stage: 'resolve_catalog',
+          provider: 'deezer',
+          reason: 'invalid_output',
+          count: 2,
+        },
+      ]);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
     });
   });
 });

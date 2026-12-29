@@ -1,9 +1,11 @@
-import { type Provider } from '@nestjs/common';
+import { Logger, type Provider } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PIPELINE_METRICS_TOKEN, PipelineMetricsRegistry } from '@/common/pipeline-metrics';
+import { runWithRequestContext } from '@/common/request-context';
 import { AppConfigService, parseEnv } from '@/config';
 import { DeezerClient } from './deezer.client';
-import { parseDeezerSearchResponse } from './deezer.schema';
+import { parseDeezerSearchResponse, parseDeezerSearchResponseWithStats } from './deezer.schema';
 import {
   DEEZER_BASE_URL_TOKEN,
   DEEZER_DEFAULT_BASE_URL,
@@ -1554,6 +1556,144 @@ describe('DeezerClient', () => {
         expect(fetchFn).toHaveBeenCalledTimes(1);
       } finally {
         await close();
+      }
+    });
+  });
+
+  describe('CA-1: invalid item counting and all-invalid payload rejection', () => {
+    const ALLOWED_INVALID_LOG_KEYS = new Set([
+      'event',
+      'requestId',
+      'stage',
+      'provider',
+      'code',
+      'status',
+      'durationMs',
+      'count',
+    ]);
+
+    it('CA-1: re-exports parseDeezerSearchResponseWithStats from src/catalog/index.ts', () => {
+      expect(typeof catalog.parseDeezerSearchResponseWithStats).toBe('function');
+      expect(catalog.parseDeezerSearchResponseWithStats).toBe(parseDeezerSearchResponseWithStats);
+    });
+
+    it('CA-1: keeps valid tracks on mixed payloads, records invalid_output with exact count, and logs INVALID_RESPONSE_ITEMS without leaking payloads', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const metrics = new PipelineMetricsRegistry();
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(
+        createJsonResponse({
+          data: [
+            createRawTrack({ id: 501, title: 'Valid Track' }),
+            { id: 0, title: 'RAW_ITEM_SECRET_MARKER' },
+            null,
+            'corrupt-entry',
+          ],
+        }),
+      );
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          DeezerClient,
+          { provide: AppConfigService, useValue: createConfig() },
+          { provide: DEEZER_FETCH_TOKEN, useValue: fetchFn },
+          { provide: PIPELINE_METRICS_TOKEN, useValue: metrics },
+        ],
+      }).compile();
+
+      try {
+        const client = moduleRef.get(DeezerClient);
+        const tracks = await runWithRequestContext({ requestId: 'req-deezer-mixed' }, () =>
+          client.searchTracks({ artist: 'Daft Punk', title: 'Valid Track' }),
+        );
+
+        expect(tracks.map((track) => track.deezerTrackId)).toEqual(['501']);
+        expect(metrics.snapshot().degradations).toEqual([
+          {
+            stage: 'resolve_catalog',
+            provider: 'deezer',
+            reason: 'invalid_output',
+            count: 3,
+          },
+        ]);
+
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        const rawLog = typeof warnSpy.mock.calls[0]?.[0] === 'string' ? warnSpy.mock.calls[0][0] : '';
+        expect(rawLog).not.toContain('RAW_ITEM_SECRET_MARKER');
+        expect(rawLog).not.toContain('corrupt-entry');
+        const parsed = JSON.parse(rawLog) as Record<string, unknown>;
+        for (const key of Object.keys(parsed)) {
+          expect(ALLOWED_INVALID_LOG_KEYS.has(key)).toBe(true);
+        }
+        expect(parsed).toEqual({
+          event: 'provider_degradation',
+          requestId: 'req-deezer-mixed',
+          stage: 'resolve_catalog',
+          provider: 'deezer',
+          code: 'INVALID_RESPONSE_ITEMS',
+          count: 3,
+        });
+      } finally {
+        await moduleRef.close();
+      }
+    });
+
+    it('CA-1: does not record invalid_output or emit INVALID_RESPONSE_ITEMS when data is empty or all items are valid', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const metrics = new PipelineMetricsRegistry();
+      const fetchFn = vi
+        .fn<FetchLike>()
+        .mockResolvedValueOnce(createJsonResponse({ data: [] }))
+        .mockResolvedValueOnce(createJsonResponse({ data: [createRawTrack({ id: 601 })] }));
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          DeezerClient,
+          { provide: AppConfigService, useValue: createConfig() },
+          { provide: DEEZER_FETCH_TOKEN, useValue: fetchFn },
+          { provide: PIPELINE_METRICS_TOKEN, useValue: metrics },
+        ],
+      }).compile();
+
+      try {
+        const client = moduleRef.get(DeezerClient);
+        expect(await client.searchTracks({ artist: 'Empty', title: 'Track' })).toEqual([]);
+        expect(await client.searchTracks({ artist: 'Valid', title: 'Track' })).toHaveLength(1);
+        expect(metrics.snapshot().degradations).toEqual([]);
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        await moduleRef.close();
+      }
+    });
+
+    it('CA-1: throws DeezerClientError(INVALID_RESPONSE) without activating cooldown or logging discarded items when non-empty data has only invalid items', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const metrics = new PipelineMetricsRegistry();
+      const fetchFn = vi.fn<FetchLike>().mockResolvedValue(
+        createJsonResponse({
+          data: [{ broken: 'ALL_INVALID_SECRET' }, null],
+        }),
+      );
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          DeezerClient,
+          { provide: AppConfigService, useValue: createConfig() },
+          { provide: DEEZER_FETCH_TOKEN, useValue: fetchFn },
+          { provide: PIPELINE_METRICS_TOKEN, useValue: metrics },
+        ],
+      }).compile();
+
+      try {
+        const client = moduleRef.get(DeezerClient);
+        const error = await captureRejectedError(
+          client.searchTracks({ artist: 'Daft Punk', title: 'Corrupt Batch' }),
+        );
+
+        expect(error).toBeInstanceOf(DeezerClientError);
+        expect((error as DeezerClientError).reason).toBe('INVALID_RESPONSE');
+        expect((error as DeezerClientError).message).not.toContain('ALL_INVALID_SECRET');
+        expect(client.isCooldownActive()).toBe(false);
+        expect(metrics.snapshot().degradations).toEqual([]);
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        await moduleRef.close();
       }
     });
   });

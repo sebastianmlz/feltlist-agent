@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Distinguish invalid Deezer payloads from empty search results (`#111`)**
+- [x] **T1 — Distinguish invalid Deezer payloads from empty search results (`#111`)**
   - `cubre:` CA-1
   - `archivos:` `src/common/structured-log.ts`, `src/catalog/deezer.schema.ts`, `src/catalog/deezer.client.ts`, `src/catalog/index.ts`, `src/catalog/deezer.schema.spec.ts`, `src/catalog/deezer.client.spec.ts`, `src/catalog/catalog.service.spec.ts`, `src/agent/playlist.graph.spec.ts`
   - `complejidad:` media

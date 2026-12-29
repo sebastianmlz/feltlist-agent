@@ -3,7 +3,11 @@ export { CatalogService } from './catalog.service';
 export * from './catalog.types';
 export { AsyncSemaphore, mapWithConcurrency, type MapWithConcurrencyOptions } from './concurrency';
 export { DeezerClient } from './deezer.client';
-export { parseDeezerSearchResponse } from './deezer.schema';
+export {
+  parseDeezerSearchResponse,
+  parseDeezerSearchResponseWithStats,
+  type DeezerSearchParseResult,
+} from './deezer.schema';
 export * from './deezer.types';
 export { ItunesClient } from './itunes.client';
 export { parseItunesSearchResponse, upgradeItunesArtworkUrl } from './itunes.schema';

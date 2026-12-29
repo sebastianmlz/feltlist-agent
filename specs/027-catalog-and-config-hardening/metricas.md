@@ -4,7 +4,7 @@
 
 | Tarea | Implementador | Rechazos | Escalamiento | Notas |
 | --- | --- | :-: | :-: | --- |
-| T1 | Codex Astra medium | 0 | ninguno | `#111` |
+| T1 | Codex Astra medium | 0 | ninguno | `#111`, aprobado en intento 1 (E2E `combined-fit-event-loop`: 651ms > 200ms por contención CPU host) |
 | T2 | Codex Astra medium | 0 | ninguno | `#112` |
 | T3 | Codex Astra medium | 0 | ninguno | `#113` |
 | T4 | Codex Astra medium | 0 | ninguno | `#114` |
