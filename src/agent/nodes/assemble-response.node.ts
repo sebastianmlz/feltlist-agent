@@ -67,11 +67,9 @@ export function resolveFinalAttribution(
   attribution: CatalogAttribution,
   tracks: readonly ResolvedCatalogTrack[],
 ): CatalogAttribution {
-  // iTunes puede haber aportado solo la portada.
-  const usedItunes =
-    attribution.providers.includes('itunes') ||
-    attribution.itunes !== undefined ||
-    tracks.some((track) => track.previewSource === 'itunes');
+  const usedItunes = tracks.some(
+    (track) => track.previewSource === 'itunes' || track.coverSource === 'itunes',
+  );
 
   return {
     providers: usedItunes ? [...CATALOG_PROVIDERS] : ['deezer'],
@@ -180,10 +178,15 @@ export function assembleResponse(
     );
   }
 
-  const tracks = state.validatedTracks.map((track) => ({
-    ...track,
-    isrc: normalizeIsrc(track.isrc),
-  }));
+  const attribution = resolveFinalAttribution(state.attribution, state.validatedTracks);
+  const tracks = state.validatedTracks.map((track) => {
+    const publicTrack: ResolvedCatalogTrack = {
+      ...track,
+      isrc: normalizeIsrc(track.isrc),
+    };
+    delete publicTrack.coverSource;
+    return publicTrack;
+  });
   const totalDurationSec = tracks.reduce(
     (sum, track) => sum + nonNegativeInteger(track.durationSec),
     0,
@@ -202,7 +205,7 @@ export function assembleResponse(
         popularityBalance: 'balanced',
         moodTags: [],
       },
-      attribution: resolveFinalAttribution(state.attribution, tracks),
+      attribution,
       metrics: {
         llmCalls: nonNegativeInteger(state.metrics.llmCalls),
         retryCount: nonNegativeInteger(state.retryCount),

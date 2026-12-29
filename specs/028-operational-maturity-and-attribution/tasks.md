@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Track internal `coverSource` in catalog and base final attribution on surviving tracks (#123)**
+- [x] **T1 — Track internal `coverSource` in catalog and base final attribution on surviving tracks (#123)**
   - `cubre:` CA-4, CA-5
   - `archivos:` `src/catalog/catalog.types.ts`, `src/catalog/catalog.service.ts`, `src/catalog/catalog.service.spec.ts`, `src/agent/nodes/assemble-response.node.ts`, `src/agent/nodes/assemble-response.node.spec.ts`
   - `complejidad:` media

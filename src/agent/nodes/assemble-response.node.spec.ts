@@ -281,14 +281,55 @@ describe('assemble-response.node', () => {
       expect('itunes' in result).toBe(false);
     });
 
-    it('CA-2: includes iTunes attribution when state.attribution includes itunes even for cover-only fallback', () => {
+    it('CA-5: omits iTunes attribution when state.attribution includes itunes but surviving tracks only use Deezer or none', () => {
       const result = resolveFinalAttribution(
         {
           providers: ['itunes', 'deezer'],
           deezer: DEEZER_ATTRIBUTION,
           itunes: ITUNES_ATTRIBUTION,
         },
+        [createTrack({ previewSource: 'deezer', coverSource: 'deezer' })],
+      );
+
+      expect(result).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result).toBe(false);
+    });
+
+    it('CA-5: omits iTunes attribution when state.attribution.itunes is set but no surviving track references iTunes', () => {
+      const result = resolveFinalAttribution(
+        {
+          providers: ['deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
         [createTrack({ previewSource: 'deezer' })],
+      );
+
+      expect(result).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result).toBe(false);
+    });
+
+    it('CA-5: includes iTunes attribution when a surviving track has coverSource="itunes" even without previewSource="itunes"', () => {
+      const result = resolveFinalAttribution(
+        {
+          providers: ['deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+        [
+          createTrack({ deezerTrackId: '1', previewSource: 'deezer', coverSource: 'deezer' }),
+          createTrack({
+            deezerTrackId: '2',
+            previewSource: 'deezer',
+            coverSource: 'itunes',
+            coverUrl: 'https://is1-ssl.mzstatic.com/image/thumb/cover.jpg',
+          }),
+        ],
       );
 
       expect(result).toEqual({
@@ -299,18 +340,27 @@ describe('assemble-response.node', () => {
       expect(result.itunes?.notice).toBe('provided courtesy of iTunes');
     });
 
-    it('CA-2: includes iTunes attribution when state.attribution.itunes is set even if providers omits itunes', () => {
+    it('CA-5: includes iTunes attribution when a surviving track has previewSource="itunes" and coverSource="deezer"', () => {
       const result = resolveFinalAttribution(
         {
           providers: ['deezer'],
           deezer: DEEZER_ATTRIBUTION,
-          itunes: ITUNES_ATTRIBUTION,
         },
-        [createTrack({ previewSource: 'deezer' })],
+        [
+          createTrack({
+            deezerTrackId: '2',
+            previewSource: 'itunes',
+            coverSource: 'deezer',
+            previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a',
+          }),
+        ],
       );
 
-      expect(result.providers).toEqual(['deezer', 'itunes']);
-      expect(result.itunes).toEqual(ITUNES_ATTRIBUTION);
+      expect(result).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
     });
 
     it('CA-2: detects iTunes usage from previewSource on tracks even when state.attribution.providers is empty', () => {
@@ -960,6 +1010,144 @@ describe('assemble-response.node', () => {
       const error = catchDomainException(() => defaultNode(createState({ validatedTracks: [] })));
       expect(error.code).toBe('INSUFFICIENT_TRACKS');
       expect(error.getStatus()).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+    });
+
+    it('CA-5: includes iTunes attribution for cover-only fallback and omits internal coverSource from finalPlaylist.tracks', () => {
+      const coverFallbackTrack = createTrack({
+        deezerTrackId: '201',
+        previewSource: 'deezer',
+        coverSource: 'itunes',
+        coverUrl: 'https://is1-ssl.mzstatic.com/image/thumb/cover-201.jpg',
+      });
+      const state = createState({
+        validatedTracks: [coverFallbackTrack],
+        resolvedTracks: [coverFallbackTrack],
+        attribution: {
+          providers: ['deezer'],
+          deezer: DEEZER_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 1,
+          fallbackUsedCount: 1,
+          startedAtMs: 1_700_000_000_000,
+        },
+      });
+
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_120 });
+
+      expect(finalPlaylist.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(finalPlaylist.attribution.itunes?.notice).toBe('provided courtesy of iTunes');
+      expect(finalPlaylist.metrics.fallbackUsedCount).toBe(1);
+      expect('coverSource' in finalPlaylist.tracks[0]!).toBe(false);
+      expect(state.validatedTracks[0]?.coverSource).toBe('itunes');
+    });
+
+    it('CA-5: includes iTunes attribution for preview-only fallback and omits internal coverSource from finalPlaylist.tracks', () => {
+      const previewFallbackTrack = createTrack({
+        deezerTrackId: '202',
+        previewSource: 'itunes',
+        coverSource: 'deezer',
+        previewUrl: 'https://audio-ssl.itunes.apple.com/preview-202.m4a',
+      });
+      const state = createState({
+        validatedTracks: [previewFallbackTrack],
+        resolvedTracks: [previewFallbackTrack],
+        attribution: {
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 1,
+          fallbackUsedCount: 1,
+          startedAtMs: 1_700_000_000_000,
+        },
+      });
+
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_120 });
+
+      expect(finalPlaylist.attribution).toEqual({
+        providers: ['deezer', 'itunes'],
+        deezer: DEEZER_ATTRIBUTION,
+        itunes: ITUNES_ATTRIBUTION,
+      });
+      expect(finalPlaylist.metrics.fallbackUsedCount).toBe(1);
+      expect('coverSource' in finalPlaylist.tracks[0]!).toBe(false);
+    });
+
+    it('CA-5: omits iTunes attribution when iTunes only enriched discarded tracks while preserving metrics.fallbackUsedCount', () => {
+      const survivingDeezerTrack = createTrack({
+        deezerTrackId: '301',
+        previewSource: 'deezer',
+        coverSource: 'deezer',
+      });
+      const discardedItunesTrack = createTrack({
+        deezerTrackId: '302',
+        artist: 'Excluded Artist',
+        previewSource: 'deezer',
+        coverSource: 'itunes',
+        coverUrl: 'https://is1-ssl.mzstatic.com/image/thumb/cover-302.jpg',
+      });
+      const state = createState({
+        validatedTracks: [survivingDeezerTrack],
+        resolvedTracks: [survivingDeezerTrack, discardedItunesTrack],
+        rejectedTracks: [discardedItunesTrack],
+        attribution: {
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 1,
+          fallbackUsedCount: 1,
+          startedAtMs: 1_700_000_000_000,
+        },
+      });
+
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_150 });
+
+      expect(finalPlaylist.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in finalPlaylist.attribution).toBe(false);
+      expect(finalPlaylist.metrics.fallbackUsedCount).toBe(1);
+      expect('coverSource' in finalPlaylist.tracks[0]!).toBe(false);
+    });
+
+    it('CA-5: treats missing coverSource as non-iTunes on legacy fixtures without failing', () => {
+      const legacyTrack = createTrack({
+        deezerTrackId: '401',
+        previewSource: 'deezer',
+      });
+      const state = createState({
+        validatedTracks: [legacyTrack],
+        resolvedTracks: [legacyTrack],
+        attribution: {
+          providers: ['deezer', 'itunes'],
+          deezer: DEEZER_ATTRIBUTION,
+          itunes: ITUNES_ATTRIBUTION,
+        },
+        metrics: {
+          llmCalls: 1,
+          fallbackUsedCount: 1,
+          startedAtMs: 1_700_000_000_000,
+        },
+      });
+
+      const { finalPlaylist } = assembleResponse(state, { now: () => 1_700_000_000_090 });
+
+      expect(finalPlaylist.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in finalPlaylist.attribution).toBe(false);
+      expect(finalPlaylist.metrics.fallbackUsedCount).toBe(1);
+      expect('coverSource' in finalPlaylist.tracks[0]!).toBe(false);
     });
   });
 });

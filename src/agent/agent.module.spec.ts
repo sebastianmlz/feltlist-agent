@@ -136,6 +136,14 @@ function createTrack(overrides: Partial<ResolvedCatalogTrack> = {}): ResolvedCat
   };
 }
 
+function withoutInternalCoverSource(
+  track: ResolvedCatalogTrack,
+): Omit<ResolvedCatalogTrack, 'coverSource'> {
+  const publicTrack: ResolvedCatalogTrack = { ...track };
+  delete publicTrack.coverSource;
+  return publicTrack;
+}
+
 function createJsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
@@ -839,8 +847,14 @@ describe('AgentModule & agent barrel', () => {
           fallbackUsedCount: 1,
           latencyMs: 0,
         },
-        tracks: finalState.validatedTracks,
+        tracks: finalState.validatedTracks.map(withoutInternalCoverSource),
       });
+      expect(finalState.validatedTracks.every((track) => track.coverSource !== undefined)).toBe(
+        true,
+      );
+      expect(finalState.finalPlaylist?.tracks.every((track) => !('coverSource' in track))).toBe(
+        true,
+      );
       expect(finalState.metrics).toEqual({
         llmCalls: 1,
         fallbackUsedCount: 1,
@@ -1229,8 +1243,14 @@ describe('AgentModule & agent barrel', () => {
           fallbackUsedCount: 0,
           latencyMs: 0,
         },
-        tracks: finalState.validatedTracks,
+        tracks: finalState.validatedTracks.map(withoutInternalCoverSource),
       });
+      expect(finalState.validatedTracks.every((track) => track.coverSource !== undefined)).toBe(
+        true,
+      );
+      expect(finalState.finalPlaylist?.tracks.every((track) => !('coverSource' in track))).toBe(
+        true,
+      );
       expect(finalState.metrics).toEqual({
         llmCalls: 2,
         fallbackUsedCount: 0,
