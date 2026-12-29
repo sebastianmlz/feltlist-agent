@@ -789,6 +789,55 @@ describe('evaluateNoDuplicates', () => {
 
     expect(evaluateNoDuplicates({ tracks })).toMatchObject({ score: 0.5, passed: false });
   });
+
+  it('CA-2: approves distinct tracks sharing repeated invalid or placeholder ISRCs', () => {
+    const tracks = [
+      createTrack(1, { isrc: 'N/A', artist: 'Artist One', title: 'Song One' }),
+      createTrack(2, { isrc: 'N/A', artist: 'Artist Two', title: 'Song Two' }),
+      createTrack(3, { isrc: 'UNKNOWN', artist: 'Artist Three', title: 'Song Three' }),
+      createTrack(4, { isrc: 'unknown', artist: 'Artist Four', title: 'Song Four' }),
+      createTrack(5, { isrc: '000000000000', artist: 'Artist Five', title: 'Song Five' }),
+      createTrack(6, { isrc: '000000000000', artist: 'Artist Six', title: 'Song Six' }),
+    ];
+
+    expect(evaluateNoDuplicates({ tracks })).toEqual({ score: 1, passed: true, details: '6/6' });
+  });
+
+  it('CA-2: detects real duplicates by valid ISO 3901 ISRC with separators even alongside placeholder ISRCs', () => {
+    const tracks = [
+      createTrack(1, { isrc: 'us-rc1-76-07839', artist: 'Artist One', title: 'Song One' }),
+      createTrack(2, {
+        isrc: 'USRC17607839',
+        artist: 'Different Credit',
+        title: 'Song One (Edit)',
+      }),
+      createTrack(3, { isrc: 'N/A', artist: 'Artist Three', title: 'Song Three' }),
+      createTrack(4, { isrc: 'N/A', artist: 'Artist Four', title: 'Song Four' }),
+    ];
+
+    expect(evaluateNoDuplicates({ tracks })).toEqual({
+      score: 0.75,
+      passed: false,
+      details: '3/4 unique. Duplicate groups (Deezer IDs) [100001, 100002]',
+    });
+  });
+
+  it('CA-2: detects duplicate fallback keys when tracks carry different invalid placeholder ISRCs', () => {
+    const tracks = [
+      createTrack(1, { isrc: 'UNKNOWN', artist: 'Daft Punk', title: 'Instant Crush' }),
+      createTrack(2, {
+        isrc: '000000000000',
+        artist: 'daft punk',
+        title: 'Instant Crush (Remastered 2023)',
+      }),
+    ];
+
+    expect(evaluateNoDuplicates({ tracks })).toEqual({
+      score: 0.5,
+      passed: false,
+      details: '1/2 unique. Duplicate groups (Deezer IDs) [100001, 100002]',
+    });
+  });
 });
 
 describe('evaluatePreviewCoverage', () => {

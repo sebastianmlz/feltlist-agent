@@ -197,20 +197,20 @@ function solveExhaustiveOracle(
 
     let total = 0;
     let score = 0;
-    let containsZeroInDurationOnly = false;
+    let containsZeroDuration = false;
 
     for (let i = 0; i < n; i++) {
       if ((mask & (1 << i)) === 0) continue;
       const duration = durations[i] ?? 0;
-      if (count === undefined && duration === 0) {
-        containsZeroInDurationOnly = true;
+      if (duration === 0) {
+        containsZeroDuration = true;
         break;
       }
       total += duration;
       score += duration * (weights[i] ?? 1);
     }
 
-    if (containsZeroInDurationOnly) continue;
+    if (containsZeroDuration) continue;
 
     const candidate: OracleCandidate = { total, score, mask };
     if (!best || isOracleCandidateBetter(candidate, best, bounds)) {
@@ -228,10 +228,15 @@ function runDurationOnlyOracle(
   balance: PopularityBalance,
   options?: DurationFitOptions,
 ): { selectedTracks: ResolvedCatalogTrack[]; gapReport: PlaylistGapReport } {
+  const eligiblePool = pool.filter((track) => sanitizeDuration(track.durationSec) > 0);
   const bounds = computeDurationBounds(targetDurationSec, options?.toleranceRatio);
-  const poolSum = sumDuration(pool);
+  const poolSum = sumDuration(eligiblePool);
   const selectedTracks =
-    poolSum < bounds.minDurationSec ? [...pool] : solveExhaustiveOracle(pool, bounds, balance);
+    eligiblePool.length === 0
+      ? []
+      : poolSum < bounds.minDurationSec
+        ? [...eligiblePool]
+        : solveExhaustiveOracle(eligiblePool, bounds, balance);
   const totalDurationSec = sumDuration(selectedTracks);
   const withinTolerance = isInRange(totalDurationSec, bounds);
   const missingDurationSec = withinTolerance
@@ -245,8 +250,10 @@ function runDurationOnlyOracle(
   };
   if (!withinTolerance) {
     gapReport.reason =
-      pool.length === 0
-        ? 'no_resolved_tracks'
+      eligiblePool.length === 0
+        ? pool.length > 0
+          ? 'all_tracks_unknown_duration'
+          : 'no_resolved_tracks'
         : missingDurationSec > 0
           ? 'insufficient_duration'
           : 'duration_exceeds_target';
@@ -262,20 +269,26 @@ function runCombinedOracle(
   balance: PopularityBalance,
   options?: DurationFitOptions,
 ): { selectedTracks: ResolvedCatalogTrack[]; gapReport: PlaylistGapReport } {
-  if (pool.length <= targetTrackCount) {
+  const eligiblePool = pool.filter((track) => sanitizeDuration(track.durationSec) > 0);
+  if (eligiblePool.length <= targetTrackCount) {
     const gapReport: PlaylistGapReport = {
-      satisfied: pool.length === targetTrackCount,
-      missingTracks: Math.max(0, targetTrackCount - pool.length),
+      satisfied: eligiblePool.length === targetTrackCount,
+      missingTracks: Math.max(0, targetTrackCount - eligiblePool.length),
       missingDurationSec: 0,
     };
     if (!gapReport.satisfied) {
-      gapReport.reason = pool.length === 0 ? 'no_resolved_tracks' : 'insufficient_tracks';
+      gapReport.reason =
+        eligiblePool.length === 0
+          ? pool.length > 0
+            ? 'all_tracks_unknown_duration'
+            : 'no_resolved_tracks'
+          : 'insufficient_tracks';
     }
-    return { selectedTracks: [...pool], gapReport };
+    return { selectedTracks: [...eligiblePool], gapReport };
   }
 
   const bounds = computeDurationBounds(targetDurationSec, options?.toleranceRatio);
-  const selectedTracks = solveExhaustiveOracle(pool, bounds, balance, targetTrackCount);
+  const selectedTracks = solveExhaustiveOracle(eligiblePool, bounds, balance, targetTrackCount);
   return {
     selectedTracks,
     gapReport: { satisfied: true, missingTracks: 0, missingDurationSec: 0 },
@@ -496,7 +509,7 @@ describe('duration-popularity-fit exhaustive oracle & max-scale budget', () => {
       );
       expect(actualSymCombined).toEqual(expectedSymCombined);
 
-      // 5. Pistas con durationSec === 0 en modo combinado vs solo duración
+      // 5. Pistas con durationSec === 0 excluidas en modo solo duración y combinado (CA-3)
       const zeroDurationPool = createPoolFromSpecs([
         { durationSec: 0, popularityRank: 950_000 },
         { durationSec: 0, popularityRank: 900_000 },
@@ -510,6 +523,9 @@ describe('duration-popularity-fit exhaustive oracle & max-scale budget', () => {
         createConstraints({ targetDurationSec: 600, popularityBalance: 'hits' }),
       );
       expect(actualZeroDurationOnly).toEqual(expectedZeroDurationOnly);
+      expect(actualZeroDurationOnly.selectedTracks.every((track) => track.durationSec > 0)).toBe(
+        true,
+      );
 
       const expectedZeroCombined = runCombinedOracle(zeroDurationPool, 3, 600, 'hits');
       const actualZeroCombined = selectTracksByDurationAndPopularity(
@@ -522,6 +538,7 @@ describe('duration-popularity-fit exhaustive oracle & max-scale budget', () => {
       );
       expect(actualZeroCombined).toEqual(expectedZeroCombined);
       expect(actualZeroCombined.selectedTracks).toHaveLength(3);
+      expect(actualZeroCombined.selectedTracks.every((track) => track.durationSec > 0)).toBe(true);
     });
   });
 

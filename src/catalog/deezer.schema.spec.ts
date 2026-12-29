@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseDeezerSearchResponse } from './deezer.schema';
+import {
+  parseDeezerSearchResponse,
+  parseDeezerSearchResponseWithStats,
+  type DeezerSearchParseResult,
+} from './deezer.schema';
 import {
   DEEZER_BASE_URL_TOKEN,
   DEEZER_DEFAULT_BASE_URL,
@@ -174,6 +178,45 @@ describe('parseDeezerSearchResponse', () => {
     ]);
   });
 
+  it('CA-2: normalizes valid ISO 3901 ISRCs with lowercase or separators during Deezer ingestion', () => {
+    const result = parseDeezerSearchResponseWithStats({
+      data: [
+        createRawTrack({ id: 1, isrc: 'us-rc1-76-07839' }),
+        createRawTrack({ id: 2, isrc: 'GB DUW 00 00059' }),
+        createRawTrack({ id: 3, isrc: '  frz01-09-00010  ' }),
+      ],
+    });
+
+    expect(result.discardedCount).toBe(0);
+    expect(result.tracks.map((track) => ({ id: track.deezerTrackId, isrc: track.isrc }))).toEqual([
+      { id: '1', isrc: 'USRC17607839' },
+      { id: '2', isrc: 'GBDUW0000059' },
+      { id: '3', isrc: 'FRZ010900010' },
+    ]);
+  });
+
+  it('CA-2: converts placeholder and invalid ISO 3901 ISRCs to null while keeping the tracks and discardedCount 0', () => {
+    const invalidIsrcs = [
+      'N/A',
+      'UNKNOWN',
+      'NONE',
+      '000000000000',
+      'US-123',
+      'USRC1760783X',
+      '---',
+    ];
+
+    const result = parseDeezerSearchResponseWithStats({
+      data: invalidIsrcs.map((isrc, index) => createRawTrack({ id: index + 1, isrc })),
+    });
+
+    expect(result.discardedCount).toBe(0);
+    expect(result.tracks).toHaveLength(invalidIsrcs.length);
+    expect(result.tracks.map((track) => ({ id: track.deezerTrackId, isrc: track.isrc }))).toEqual(
+      invalidIsrcs.map((_, index) => ({ id: String(index + 1), isrc: null })),
+    );
+  });
+
   it('CA-2: selects coverUrl with strict priority cover_xl > cover_big > cover_medium > null', () => {
     const tracks = parseDeezerSearchResponse({
       data: [
@@ -329,6 +372,53 @@ describe('parseDeezerSearchResponse', () => {
       const error = captureError(() => parseDeezerSearchResponse(payload));
       expect(error).toBeInstanceOf(DeezerClientError);
       expect((error as DeezerClientError).reason).toBe('INVALID_RESPONSE');
+    }
+  });
+});
+
+describe('parseDeezerSearchResponseWithStats (CA-1)', () => {
+  it('CA-1: returns empty tracks and discardedCount 0 for data: [] without throwing', () => {
+    const result: DeezerSearchParseResult = parseDeezerSearchResponseWithStats({ data: [] });
+
+    expect(result).toEqual({
+      tracks: [],
+      discardedCount: 0,
+    });
+  });
+
+  it('CA-1: returns valid tracks and exact discardedCount for mixed payloads', () => {
+    const result = parseDeezerSearchResponseWithStats({
+      data: [
+        createRawTrack({ id: 101, title: 'Valid One' }),
+        null,
+        'not-an-object',
+        42,
+        createRawTrack({ id: 0, title: 'Invalid Zero Id' }),
+        createRawTrack({ id: 102, title: 'Valid Two' }),
+      ],
+    });
+
+    expect(result.tracks.map((track) => track.deezerTrackId)).toEqual(['101', '102']);
+    expect(result.discardedCount).toBe(4);
+  });
+
+  it('CA-1: throws DeezerClientError(INVALID_RESPONSE) when data is non-empty and all items are invalid', () => {
+    const payloads = [
+      { data: [null] },
+      { data: ['invalid-primitive', 999, true] },
+      { data: [{ id: 0, title: 'RAW_ITEM_SECRET' }, { artist: {} }] },
+    ];
+
+    for (const payload of payloads) {
+      const statsError = captureError(() => parseDeezerSearchResponseWithStats(payload));
+      expect(statsError).toBeInstanceOf(DeezerClientError);
+      expect((statsError as DeezerClientError).reason).toBe('INVALID_RESPONSE');
+      expect((statsError as DeezerClientError).message).not.toContain('RAW_ITEM_SECRET');
+
+      const listError = captureError(() => parseDeezerSearchResponse(payload));
+      expect(listError).toBeInstanceOf(DeezerClientError);
+      expect((listError as DeezerClientError).reason).toBe('INVALID_RESPONSE');
+      expect((listError as DeezerClientError).message).not.toContain('RAW_ITEM_SECRET');
     }
   });
 });

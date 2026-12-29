@@ -22,6 +22,8 @@ import {
   buildTrackFallbackKey,
   extractCreditedArtists,
   extractTrackVariants,
+  ISRC_PATTERN,
+  isValidIsrc,
   normalizeArtist,
   normalizeArtistKey,
   normalizeIsrc,
@@ -323,6 +325,76 @@ describe('normalizeIsrc', () => {
     expect(normalizeIsrc('---')).toBeNull();
     expect(normalizeIsrc(null)).toBeNull();
     expect(normalizeIsrc(undefined)).toBeNull();
+  });
+
+  it('CA-2: exports ISO 3901 ISRC_PATTERN and isValidIsrc matching canonical 12-character codes', () => {
+    expect(ISRC_PATTERN).toEqual(/^[A-Z]{2}[A-Z0-9]{3}\d{7}$/);
+
+    const validCodes = [
+      'USRC17607839',
+      'GBDUW0000059',
+      'FRZ010900010',
+      'USQX91300108',
+      'ZZTST2500001',
+    ];
+    for (const code of validCodes) {
+      expect(ISRC_PATTERN.test(code), code).toBe(true);
+      expect(isValidIsrc(code), code).toBe(true);
+    }
+
+    const invalidCodes = [
+      '',
+      'usrc17607839',
+      'US-RC1-76-07839',
+      'GB DUW 00 00059',
+      'N/A',
+      'UNKNOWN',
+      'NONE',
+      '000000000000',
+      'US-123',
+      'USRC1760783X',
+      'USRC1A607839',
+      '12RC17607839',
+      'USRC1760783900',
+    ];
+    for (const code of invalidCodes) {
+      expect(ISRC_PATTERN.test(code), code).toBe(false);
+      expect(isValidIsrc(code), code).toBe(false);
+    }
+  });
+
+  it('CA-2: normalizes valid ISO 3901 ISRCs with lowercase, spaces, or hyphens to canonical uppercase', () => {
+    expect(normalizeIsrc('us-rc1-76-07839')).toBe('USRC17607839');
+    expect(normalizeIsrc('GB DUW 00 00059')).toBe('GBDUW0000059');
+    expect(normalizeIsrc('  gb-duw 00-00059  ')).toBe('GBDUW0000059');
+    expect(normalizeIsrc('frz010900010')).toBe('FRZ010900010');
+  });
+
+  it('CA-2: returns null for placeholder and invalid ISO 3901 ISRCs', () => {
+    const invalidInputs: Array<string | null | undefined> = [
+      'N/A',
+      'n/a',
+      'UNKNOWN',
+      'unknown',
+      'NONE',
+      'null',
+      '000000000000',
+      'US-123',
+      'USRC1760783X',
+      '12RC17607839',
+      'USRC1A607839',
+      'USRC1760783900',
+      'US_RC1_76_07839',
+      '---',
+      '   ',
+      '',
+      null,
+      undefined,
+    ];
+
+    for (const input of invalidInputs) {
+      expect(normalizeIsrc(input), String(input)).toBeNull();
+    }
   });
 });
 

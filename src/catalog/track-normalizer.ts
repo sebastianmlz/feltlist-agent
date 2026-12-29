@@ -276,8 +276,16 @@ export function isTitleSegment(title: string): boolean {
   return delimitedBlocks(title).some((block) => SEGMENT.test(block));
 }
 
+export const ISRC_PATTERN = /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/;
+
+export function isValidIsrc(value: string): boolean {
+  return ISRC_PATTERN.test(value);
+}
+
 export function normalizeIsrc(isrc: string | null | undefined): string | null {
-  return isrc?.replace(/[\s-]/gu, '').toUpperCase() || null;
+  if (typeof isrc !== 'string') return null;
+  const normalized = isrc.replace(/[\s-]/gu, '').toUpperCase();
+  return isValidIsrc(normalized) ? normalized : null;
 }
 
 export function buildTrackFallbackKey(artist: string, title: string): string | null {

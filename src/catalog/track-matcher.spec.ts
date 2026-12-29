@@ -6,6 +6,7 @@ import * as catalog from './index';
 import {
   compareTrackQuality,
   deduplicateTracks,
+  groupTracksByIdentity,
   scoreTrackCandidate,
   selectBestTrackMatch,
 } from './track-matcher';
@@ -126,6 +127,29 @@ describe('compareTrackQuality', () => {
 
     expect(compareTrackQuality(withIsrc, invalidIsrc)).toBeGreaterThan(0);
     expect(compareTrackQuality(invalidIsrc, withIsrc)).toBeLessThan(0);
+  });
+
+  it('CA-2: treats placeholder and malformed ISRCs as missing in compareTrackQuality', () => {
+    const withValidIsrc: TrackMatchCandidate = {
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+      previewUrl: 'https://example.com/p.mp3',
+      coverUrl: 'https://example.com/c.jpg',
+      isrc: 'us-qx9-13-00108',
+      album: '',
+      rank: 0,
+    };
+
+    for (const badIsrc of ['N/A', 'UNKNOWN', '000000000000', 'US-123', 'USRC1760783X']) {
+      const withPlaceholder: TrackMatchCandidate = {
+        ...withValidIsrc,
+        isrc: badIsrc,
+        album: 'Random Access Memories',
+        rank: 999999,
+      };
+      expect(compareTrackQuality(withValidIsrc, withPlaceholder), badIsrc).toBeGreaterThan(0);
+      expect(compareTrackQuality(withPlaceholder, withValidIsrc), badIsrc).toBeLessThan(0);
+    }
   });
 
   it('CA-2: prioritizes non-empty album when previewUrl, coverUrl, and isrc are tied', () => {
@@ -1192,7 +1216,7 @@ describe('deduplicateTracks', () => {
   it('CA-3: consolidates transitive bridge duplicates into the earliest seen slot', () => {
     const slotZero = makeDeezerTrack({
       deezerTrackId: 'a',
-      isrc: 'ISRC-AAA',
+      isrc: 'US-AAA-25-00001',
       artist: 'Artist A',
       title: 'Song One',
       previewUrl: null,
@@ -1201,13 +1225,13 @@ describe('deduplicateTracks', () => {
     });
     const middleUnrelated = makeDeezerTrack({
       deezerTrackId: 'x',
-      isrc: 'ISRC-XXX',
+      isrc: 'USXXX2500003',
       artist: 'Unrelated Artist',
       title: 'Unrelated Song',
     });
     const slotTwo = makeDeezerTrack({
       deezerTrackId: 'b',
-      isrc: 'ISRC-BBB',
+      isrc: 'USBBB2500002',
       artist: 'Artist B',
       title: 'Song Two',
       previewUrl: null,
@@ -1216,7 +1240,7 @@ describe('deduplicateTracks', () => {
     });
     const bridge = makeDeezerTrack({
       deezerTrackId: 'bridge',
-      isrc: 'isrc-aaa',
+      isrc: 'usaaa2500001',
       artist: 'Artist B',
       title: 'Song Two (Remastered)',
       previewUrl: null,
@@ -1225,7 +1249,7 @@ describe('deduplicateTracks', () => {
     });
     const followUp = makeDeezerTrack({
       deezerTrackId: 'follow',
-      isrc: 'ISRC-BBB',
+      isrc: 'USBBB2500002',
       artist: 'Another Alias',
       title: 'Another Title',
       previewUrl: 'https://example.com/follow.mp3',
@@ -1242,7 +1266,7 @@ describe('deduplicateTracks', () => {
     // When the earliest slot already has the highest quality, it remains winner after bridge consolidation
     const bestSlotZero = makeDeezerTrack({
       deezerTrackId: 'best-a',
-      isrc: 'ISRC-AAA',
+      isrc: 'USAAA2500001',
       artist: 'Artist A',
       title: 'Song One',
       previewUrl: 'https://example.com/best.mp3',
@@ -1251,7 +1275,7 @@ describe('deduplicateTracks', () => {
     });
     const weakerBridge = makeDeezerTrack({
       deezerTrackId: 'weak-bridge',
-      isrc: 'ISRC-AAA',
+      isrc: 'USAAA2500001',
       artist: 'Artist B',
       title: 'Song Two',
       previewUrl: null,
@@ -1260,7 +1284,7 @@ describe('deduplicateTracks', () => {
     });
     const tiedFollowUp = makeDeezerTrack({
       deezerTrackId: 'late-b',
-      isrc: 'ISRC-BBB',
+      isrc: 'USBBB2500002',
       artist: 'Artist C',
       title: 'Song Three',
       previewUrl: 'https://example.com/late.mp3',
@@ -1491,7 +1515,7 @@ describe('deduplicateTracks', () => {
   it('CA-3: keeps studio and conditional variants separate when ISRCs differ or are null while merging same-variant duplicates', () => {
     const studio = makeDeezerTrack({
       deezerTrackId: 'studio',
-      isrc: 'ISRC-STUDIO',
+      isrc: 'USSTU2500001',
       artist: 'Eagles',
       title: 'Hotel California',
       previewUrl: null,
@@ -1499,7 +1523,7 @@ describe('deduplicateTracks', () => {
     });
     const remaster = makeDeezerTrack({
       deezerTrackId: 'remaster',
-      isrc: 'ISRC-REMASTER',
+      isrc: 'USREM2500002',
       artist: 'Eagles',
       title: 'Hotel California (2013 Remaster)',
       previewUrl: 'https://example.com/remaster.mp3',
@@ -1507,7 +1531,7 @@ describe('deduplicateTracks', () => {
     });
     const live = makeDeezerTrack({
       deezerTrackId: 'live',
-      isrc: 'ISRC-LIVE-1',
+      isrc: 'USLIV2500001',
       artist: 'Eagles',
       title: 'Hotel California (Live)',
       previewUrl: null,
@@ -1515,7 +1539,7 @@ describe('deduplicateTracks', () => {
     });
     const liveBetter = makeDeezerTrack({
       deezerTrackId: 'live-2',
-      isrc: 'ISRC-LIVE-2',
+      isrc: 'USLIV2500002',
       artist: 'Eagles',
       title: 'Hotel California - Live at the Forum',
       previewUrl: 'https://example.com/live.mp3',
@@ -1529,7 +1553,7 @@ describe('deduplicateTracks', () => {
     });
     const acoustic = makeDeezerTrack({
       deezerTrackId: 'acoustic',
-      isrc: 'ISRC-ACOUSTIC',
+      isrc: 'USACO2500001',
       artist: 'Eagles',
       title: 'Hotel California (Acoustic)',
     });
@@ -1545,19 +1569,98 @@ describe('deduplicateTracks', () => {
     // Same ISRC still deduplicates even when variant tags differ
     const sameIsrcStudio = makeDeezerTrack({
       deezerTrackId: 'same-1',
-      isrc: 'ISRC-SHARED',
+      isrc: 'USSHR2500001',
       artist: 'Eagles',
       title: 'Hotel California',
       previewUrl: null,
     });
     const sameIsrcLive = makeDeezerTrack({
       deezerTrackId: 'same-2',
-      isrc: 'isrc-shared',
+      isrc: 'us-shr-25-00001',
       artist: 'Eagles',
       title: 'Hotel California (Live)',
       previewUrl: 'https://example.com/shared.mp3',
     });
     expect(deduplicateTracks([sameIsrcStudio, sameIsrcLive])).toEqual([sameIsrcLive]);
+  });
+
+  it('CA-2: does not merge distinct tracks sharing repeated placeholder or invalid ISRCs', () => {
+    const placeholders = ['N/A', 'UNKNOWN', 'NONE', '000000000000', 'US-123', 'USRC1760783X'];
+
+    for (const marker of placeholders) {
+      const trackA = makeDeezerTrack({
+        deezerTrackId: `${marker}-1`,
+        isrc: marker,
+        artist: 'Artist Alpha',
+        title: 'First Song',
+      });
+      const trackB = makeDeezerTrack({
+        deezerTrackId: `${marker}-2`,
+        isrc: marker.toLowerCase(),
+        artist: 'Artist Beta',
+        title: 'Second Song',
+      });
+
+      expect(groupTracksByIdentity([trackA, trackB]), marker).toEqual([[trackA], [trackB]]);
+      expect(deduplicateTracks([trackA, trackB]), marker).toEqual([trackA, trackB]);
+    }
+  });
+
+  it('CA-2: deduplicates real duplicates by valid ISO 3901 ISRC with separators while keeping invalid-ISRC tracks separate', () => {
+    const original = makeDeezerTrack({
+      deezerTrackId: 'real-1',
+      isrc: 'us-rc1-76-07839',
+      artist: 'Artist One',
+      title: 'Track One',
+      previewUrl: null,
+    });
+    const placeholderOne = makeDeezerTrack({
+      deezerTrackId: 'placeholder-1',
+      isrc: 'N/A',
+      artist: 'Artist Two',
+      title: 'Track Two',
+    });
+    const placeholderTwo = makeDeezerTrack({
+      deezerTrackId: 'placeholder-2',
+      isrc: 'n/a',
+      artist: 'Artist Three',
+      title: 'Track Three',
+    });
+    const duplicate = makeDeezerTrack({
+      deezerTrackId: 'real-2',
+      isrc: 'USRC17607839',
+      artist: 'Alternate Credit',
+      title: 'Track One (Edit)',
+      previewUrl: 'https://example.com/preview-real.mp3',
+    });
+
+    const input = [original, placeholderOne, placeholderTwo, duplicate];
+    expect(groupTracksByIdentity(input)).toEqual([
+      [original, duplicate],
+      [placeholderOne],
+      [placeholderTwo],
+    ]);
+    expect(deduplicateTracks(input)).toEqual([duplicate, placeholderOne, placeholderTwo]);
+  });
+
+  it('CA-2: deduplicates real fallback-key duplicates even when both tracks carry different invalid placeholder ISRCs', () => {
+    const first = makeDeezerTrack({
+      deezerTrackId: 'fallback-1',
+      isrc: 'UNKNOWN',
+      artist: 'Daft Punk',
+      title: 'Get Lucky',
+      previewUrl: null,
+    });
+    const second = makeDeezerTrack({
+      deezerTrackId: 'fallback-2',
+      isrc: '000000000000',
+      artist: 'daft punk',
+      title: 'Get Lucky (Radio Edit)',
+      previewUrl: 'https://example.com/get-lucky.mp3',
+    });
+
+    expect(groupTracksByIdentity([first, second])).toEqual([[first, second]]);
+    expect(deduplicateTracks([first, second])).toEqual([second]);
   });
 
   it('CA-1: preserves the clean duplicate over a higher-quality explicit duplicate while keeping first-seen slot order when preferClean is true', () => {

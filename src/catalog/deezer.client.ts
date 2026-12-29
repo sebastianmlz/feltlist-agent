@@ -1,7 +1,9 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { PIPELINE_METRICS_TOKEN, type PipelineMetricsRecorder } from '@/common/pipeline-metrics';
+import { formatStructuredLog } from '@/common/structured-log';
 import { AppConfigService } from '@/config';
 import { AsyncSemaphore, createRequestTimeout, throwIfAborted } from './concurrency';
-import { parseDeezerSearchResponse } from './deezer.schema';
+import { parseDeezerSearchResponseWithStats } from './deezer.schema';
 import {
   DEEZER_BASE_URL_TOKEN,
   DEEZER_DEFAULT_BASE_URL,
@@ -35,6 +37,7 @@ function positiveOrDefault(value: number | undefined, fallback: number): number 
 
 @Injectable()
 export class DeezerClient {
+  private readonly logger = new Logger(DeezerClient.name);
   private readonly semaphore: AsyncSemaphore;
   private readonly defaultCooldownMs: number;
   private readonly minCooldownMs: number;
@@ -55,6 +58,9 @@ export class DeezerClient {
     @Optional()
     @Inject(DEEZER_RATE_LIMIT_OPTIONS_TOKEN)
     rateLimitOptions: DeezerRateLimitOptions = {},
+    @Optional()
+    @Inject(PIPELINE_METRICS_TOKEN)
+    private readonly metrics?: PipelineMetricsRecorder,
   ) {
     this.semaphore = new AsyncSemaphore(this.config.catalogConcurrency);
     this.minCooldownMs = positiveOrDefault(rateLimitOptions.minCooldownMs, DEEZER_MIN_COOLDOWN_MS);
@@ -135,6 +141,18 @@ export class DeezerClient {
     this.cooldownUntil = Math.max(this.cooldownUntil, now + cooldownMs);
   }
 
+  private recordDiscardedItems(count: number): void {
+    const context = { stage: 'resolve_catalog', provider: 'deezer', count } as const;
+    this.metrics?.recordDegradation({ ...context, reason: 'invalid_output' });
+    this.logger.warn(
+      formatStructuredLog({
+        ...context,
+        event: 'provider_degradation',
+        code: 'INVALID_RESPONSE_ITEMS',
+      }),
+    );
+  }
+
   private async fetchTracks(url: URL, signal: AbortSignal): Promise<DeezerTrack[]> {
     const response = await this.fetchFn(url, {
       method: 'GET',
@@ -165,7 +183,9 @@ export class DeezerClient {
     }
     signal.throwIfAborted();
     try {
-      return parseDeezerSearchResponse(payload);
+      const { tracks, discardedCount } = parseDeezerSearchResponseWithStats(payload);
+      if (discardedCount > 0) this.recordDiscardedItems(discardedCount);
+      return tracks;
     } catch (error) {
       if (error instanceof DeezerClientError && error.reason === 'RATE_LIMITED') {
         this.activateCooldown(response.headers.get('Retry-After'));

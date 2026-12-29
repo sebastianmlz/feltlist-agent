@@ -1,4 +1,4 @@
-import type { ResolvedCatalogTrack } from '@/catalog';
+import { hasKnownDuration, type ResolvedCatalogTrack } from '@/catalog';
 import {
   DEFAULT_MIN_TRACKS,
   DEFAULT_MAX_TRACKS,
@@ -30,6 +30,7 @@ export interface DurationFitOptions {
 export interface FitFilterSummary {
   rejectedExplicitCount: number;
   rejectedExcludedArtistCount: number;
+  rejectedUnknownDurationCount?: number;
 }
 
 export interface DurationFitResult {
@@ -465,7 +466,21 @@ function chooseSubset(
 }
 
 export function fitTracksToDurationAndPopularity(
-  eligibleTracks: readonly ResolvedCatalogTrack[],
+  tracks: readonly ResolvedCatalogTrack[],
+  targetDurationSec: number,
+  popularityBalance: PopularityBalance,
+  options?: DurationFitOptions,
+): DurationFitResult {
+  return fitVerifiedTracks(
+    tracks.filter(hasKnownDuration),
+    targetDurationSec,
+    popularityBalance,
+    options,
+  );
+}
+
+function fitVerifiedTracks(
+  eligibleTracks: ResolvedCatalogTrack[],
   targetDurationSec: number,
   popularityBalance: PopularityBalance,
   options?: DurationFitOptions,
@@ -483,7 +498,7 @@ export function fitTracksToDurationAndPopularity(
   const poolSum = durations.reduce((sum, duration) => sum + duration, 0);
   const selectedTracks =
     poolSum < bounds.minDurationSec
-      ? [...eligibleTracks]
+      ? eligibleTracks
       : chooseSubset(eligibleTracks, durations, bounds, popularityBalance);
   const totalDurationSec = selectedTracks.reduce(
     (sum, track) => sum + seconds(track.durationSec),
@@ -498,21 +513,24 @@ export function fitTracksToDurationAndPopularity(
   };
 }
 
-function resolveEmptyPoolReason(summary?: FitFilterSummary): string {
+export function resolveEmptyPoolReason(summary?: FitFilterSummary, rejectedInSelector = 0) {
   const explicit = (summary?.rejectedExplicitCount ?? 0) > 0;
   const excluded = (summary?.rejectedExcludedArtistCount ?? 0) > 0;
-  if (explicit && excluded) return 'all_tracks_filtered';
+  const unknown = rejectedInSelector > 0 || (summary?.rejectedUnknownDurationCount ?? 0) > 0;
+  if ([explicit, excluded, unknown].filter(Boolean).length > 1) return 'all_tracks_filtered';
+  if (unknown) return 'all_tracks_unknown_duration';
   if (explicit) return 'all_tracks_explicit';
   if (excluded) return 'all_tracks_excluded_artist';
   return 'no_resolved_tracks';
 }
 
 export function selectTracksByDurationAndPopularity(
-  eligibleTracks: readonly ResolvedCatalogTrack[],
+  tracks: readonly ResolvedCatalogTrack[],
   constraints: ParsedConstraints | null,
   filterSummary?: FitFilterSummary,
   options?: DurationFitOptions,
 ): DurationAndPopularitySelectionResult {
+  const eligibleTracks = tracks.filter(hasKnownDuration);
   const rawCount = constraints?.targetTrackCount ?? 0;
   const count = Number.isFinite(rawCount) && rawCount >= 1 ? Math.trunc(rawCount) : undefined;
   const rawDuration = constraints?.targetDurationSec ?? 0;
@@ -521,12 +539,12 @@ export function selectTracksByDurationAndPopularity(
   const balance = constraints?.popularityBalance ?? 'balanced';
   const gapReport: PlaylistGapReport = { satisfied: true, missingTracks: 0, missingDurationSec: 0 };
   if (!count && duration) {
-    const fit = fitTracksToDurationAndPopularity(eligibleTracks, duration, balance, options);
+    const fit = fitVerifiedTracks(eligibleTracks, duration, balance, options);
     if (!fit.withinTolerance) {
       gapReport.satisfied = false;
       gapReport.missingDurationSec = fit.missingDurationSec;
       gapReport.reason = !eligibleTracks.length
-        ? resolveEmptyPoolReason(filterSummary)
+        ? resolveEmptyPoolReason(filterSummary, tracks.length)
         : fit.missingDurationSec
           ? 'insufficient_duration'
           : 'duration_exceeds_target';
@@ -542,9 +560,9 @@ export function selectTracksByDurationAndPopularity(
       gapReport.missingTracks = minimum - eligibleTracks.length;
       gapReport.reason = eligibleTracks.length
         ? 'insufficient_tracks'
-        : resolveEmptyPoolReason(filterSummary);
+        : resolveEmptyPoolReason(filterSummary, tracks.length);
     }
-    return { selectedTracks: [...eligibleTracks], gapReport };
+    return { selectedTracks: eligibleTracks, gapReport };
   }
   if (count && duration) {
     const bounds = computeDurationBounds(duration, options?.toleranceRatio);

@@ -25,6 +25,7 @@ export const DEGRADATION_REASONS = [
   'rate_limited',
   'timeout',
   'no_match',
+  'unknown_duration',
   'not_found',
   'invalid_proposal',
   'invalid_output',

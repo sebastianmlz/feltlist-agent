@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DEEZER_QUOTA_ERROR_CODE, DeezerClientError, type DeezerTrack } from './deezer.types';
+import { normalizeIsrc } from './track-normalizer';
 
 const deezerApiErrorPayloadSchema = z.object({
   error: z.object({
@@ -28,7 +29,7 @@ const nonnegativeInteger = z.number().int().nonnegative();
 
 const deezerRawTrackSchema = z.object({
   id: z.union([z.number().int().positive(), z.string().regex(/^0*[1-9]\d*$/)]),
-  isrc: z.string().trim().nullish(),
+  isrc: z.string().nullable().catch(null),
   title: requiredText,
   artist: z.object({ name: requiredText }),
   album: z
@@ -46,7 +47,16 @@ const deezerRawTrackSchema = z.object({
   link: z.string().trim().refine(isHttpUrl),
 });
 
+export interface DeezerSearchParseResult {
+  tracks: DeezerTrack[];
+  discardedCount: number;
+}
+
 export function parseDeezerSearchResponse(payload: unknown): DeezerTrack[] {
+  return parseDeezerSearchResponseWithStats(payload).tracks;
+}
+
+export function parseDeezerSearchResponseWithStats(payload: unknown): DeezerSearchParseResult {
   const apiError = deezerApiErrorPayloadSchema.safeParse(payload);
   if (apiError.success) {
     const { code, message } = apiError.data.error;
@@ -73,7 +83,7 @@ export function parseDeezerSearchResponse(payload: unknown): DeezerTrack[] {
     const { album } = track;
     tracks.push({
       deezerTrackId: String(track.id),
-      isrc: track.isrc || null,
+      isrc: normalizeIsrc(track.isrc),
       title: track.title,
       artist: track.artist.name,
       album: album?.title ?? '',
@@ -85,5 +95,12 @@ export function parseDeezerSearchResponse(payload: unknown): DeezerTrack[] {
       externalUrl: track.link,
     });
   }
-  return tracks;
+  const discardedCount = envelope.data.data.length - tracks.length;
+  if (discardedCount > 0 && tracks.length === 0) {
+    throw new DeezerClientError(
+      'INVALID_RESPONSE',
+      'Invalid Deezer search response: all items in data were invalid',
+    );
+  }
+  return { tracks, discardedCount };
 }

@@ -21,6 +21,7 @@ export const PERMANENT_UNRESOLVED_REASONS = [
   'invalid_proposal',
   'not_found',
   'no_match',
+  'unknown_duration',
 ] as const satisfies readonly UnresolvedCatalogReason[];
 
 export interface CatalogResolver {

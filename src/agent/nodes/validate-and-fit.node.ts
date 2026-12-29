@@ -1,9 +1,18 @@
+import { Logger } from '@nestjs/common';
+import { formatStructuredLog } from '@/common/structured-log';
 import { type PipelineMetricsRecorder, type StageOutcome } from '@/common/pipeline-metrics';
-import { extractCreditedArtists, normalizeArtistKey, type ResolvedCatalogTrack } from '@/catalog';
+import {
+  extractCreditedArtists,
+  hasKnownDuration,
+  normalizeArtistKey,
+  type ResolvedCatalogTrack,
+} from '@/catalog';
 import { DEFAULT_MAX_TRACKS, DEFAULT_MIN_TRACKS, type ParsedConstraints } from '../schemas';
 import type { PlaylistGapReport, PlaylistGraphStateType } from '../state';
 import {
   DURATION_FIT_GAP_REASONS,
+  type FitFilterSummary,
+  resolveEmptyPoolReason,
   selectTracksByDurationAndPopularity,
 } from './duration-popularity-fit';
 
@@ -12,6 +21,7 @@ export const VALIDATE_AND_FIT_NODE_NAME = 'validate_and_fit';
 export const GAP_REASONS = [
   'all_tracks_explicit',
   'all_tracks_excluded_artist',
+  'all_tracks_unknown_duration',
   'all_tracks_filtered',
   'no_resolved_tracks',
   'insufficient_tracks',
@@ -25,12 +35,10 @@ export interface FilterTracksResult {
   rejectedTracks: ResolvedCatalogTrack[];
   rejectedExplicitCount: number;
   rejectedExcludedArtistCount: number;
+  rejectedUnknownDurationCount: number;
 }
 
-export type FilterRejectionSummary = Pick<
-  FilterTracksResult,
-  'rejectedExplicitCount' | 'rejectedExcludedArtistCount'
->;
+export type FilterRejectionSummary = FitFilterSummary;
 
 export interface TrackSelectionResult {
   selectedTracks: ResolvedCatalogTrack[];
@@ -73,6 +81,7 @@ export function filterEligibleTracks(
     rejectedTracks: [],
     rejectedExplicitCount: 0,
     rejectedExcludedArtistCount: 0,
+    rejectedUnknownDurationCount: 0,
   };
 
   for (const track of resolvedTracks) {
@@ -83,29 +92,22 @@ export function filterEligibleTracks(
         excluded.has(name),
       );
 
+    const unknownDuration = !hasKnownDuration(track);
+    if (unknownDuration) result.rejectedUnknownDurationCount++;
     if (explicit) result.rejectedExplicitCount++;
     if (excludedArtist) result.rejectedExcludedArtistCount++;
-    if (explicit || excludedArtist) result.rejectedTracks.push(track);
+    if (explicit || excludedArtist || unknownDuration) result.rejectedTracks.push(track);
     else result.eligibleTracks.push(track);
   }
   return result;
 }
 
-function resolveGapReason(selectedCount: number, summary?: FilterRejectionSummary): GapReason {
-  if (selectedCount > 0) return 'insufficient_tracks';
-  const explicit = (summary?.rejectedExplicitCount ?? 0) > 0;
-  const excluded = (summary?.rejectedExcludedArtistCount ?? 0) > 0;
-  if (explicit && excluded) return 'all_tracks_filtered';
-  if (explicit) return 'all_tracks_explicit';
-  if (excluded) return 'all_tracks_excluded_artist';
-  return 'no_resolved_tracks';
-}
-
 export function selectTracksByCount(
-  eligibleTracks: readonly ResolvedCatalogTrack[],
+  tracks: readonly ResolvedCatalogTrack[],
   constraints: ParsedConstraints | null,
   filterSummary?: FilterRejectionSummary,
 ): TrackSelectionResult {
+  const eligibleTracks = tracks.filter(hasKnownDuration);
   const count = constraints?.targetTrackCount ?? 0;
   const target = Number.isFinite(count) && count >= 1 ? Math.trunc(count) : undefined;
   const duration = constraints?.targetDurationSec ?? 0;
@@ -122,7 +124,9 @@ export function selectTracksByCount(
     missingDurationSec: 0,
   };
   if (missingTracks > 0) {
-    gapReport.reason = resolveGapReason(selectedTracks.length, filterSummary);
+    gapReport.reason = selectedTracks.length
+      ? 'insufficient_tracks'
+      : resolveEmptyPoolReason(filterSummary, tracks.length);
   }
   return { selectedTracks, gapReport };
 }
@@ -131,24 +135,50 @@ export function validateAndFit(
   state: Pick<PlaylistGraphStateType, 'resolvedTracks' | 'constraints'>,
   options?: ValidateAndFitNodeOptions,
 ): ValidateAndFitResult {
+  return evaluateTracks(state, options).result;
+}
+
+function evaluateTracks(
+  state: Pick<PlaylistGraphStateType, 'resolvedTracks' | 'constraints'>,
+  options?: ValidateAndFitNodeOptions,
+) {
   const { eligibleTracks, rejectedTracks, ...summary } = filterEligibleTracks(
     state.resolvedTracks,
     state.constraints,
   );
   const selectTracks = options?.selectTracks ?? selectTracksByDurationAndPopularity;
   const { selectedTracks, gapReport } = selectTracks(eligibleTracks, state.constraints, summary);
-  return { validatedTracks: selectedTracks, rejectedTracks, gapReport };
+  return {
+    result: { validatedTracks: selectedTracks, rejectedTracks, gapReport },
+    rejectedUnknownDurationCount: summary.rejectedUnknownDurationCount,
+  };
 }
 
 export function createValidateAndFitNode(
   options?: ValidateAndFitNodeOptions,
 ): ValidateAndFitNodeFn {
   const { now = Date.now, metrics } = options ?? {};
+  const logger = new Logger(VALIDATE_AND_FIT_NODE_NAME);
   return (state) => {
     const stageStartedAt = metrics ? now() : 0;
     let outcome: StageOutcome = 'error';
     try {
-      const result = validateAndFit(state, options);
+      const { result, rejectedUnknownDurationCount: count } = evaluateTracks(state, options);
+      if (count > 0) {
+        const dimensions = {
+          stage: VALIDATE_AND_FIT_NODE_NAME,
+          provider: 'deezer',
+          count,
+        } as const;
+        metrics?.recordDegradation({ ...dimensions, reason: 'unknown_duration' });
+        logger.warn(
+          formatStructuredLog({
+            ...dimensions,
+            event: 'provider_degradation',
+            code: 'UNKNOWN_DURATION',
+          }),
+        );
+      }
       outcome = result.gapReport.satisfied ? 'success' : 'degraded';
       return result;
     } finally {

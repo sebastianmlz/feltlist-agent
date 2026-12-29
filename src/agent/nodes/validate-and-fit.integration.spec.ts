@@ -232,6 +232,7 @@ describe('validate_and_fit barrel exports and StateGraph offline integration', (
       expectTypeOf<GapReason>().toEqualTypeOf<
         | 'all_tracks_explicit'
         | 'all_tracks_excluded_artist'
+        | 'all_tracks_unknown_duration'
         | 'all_tracks_filtered'
         | 'no_resolved_tracks'
         | 'insufficient_tracks'
@@ -239,9 +240,11 @@ describe('validate_and_fit barrel exports and StateGraph offline integration', (
         | 'duration_exceeds_target'
       >();
       expectTypeOf<FilterTracksResult>().toEqualTypeOf<nodeModule.FilterTracksResult>();
-      expectTypeOf<FilterRejectionSummary>().toEqualTypeOf<
-        Pick<FilterTracksResult, 'rejectedExplicitCount' | 'rejectedExcludedArtistCount'>
-      >();
+      expectTypeOf<FilterRejectionSummary>().toEqualTypeOf<{
+        rejectedExplicitCount: number;
+        rejectedExcludedArtistCount: number;
+        rejectedUnknownDurationCount?: number;
+      }>();
       expectTypeOf<TrackSelectionResult>().toEqualTypeOf<nodeModule.TrackSelectionResult>();
       expectTypeOf<TrackSelectorFn>().toEqualTypeOf<
         (

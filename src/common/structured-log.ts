@@ -23,6 +23,7 @@ export interface StructuredLogEntry {
   method?: string;
   path?: string;
   durationMs?: number;
+  count?: number;
   errorName?: string;
   /** Solo permitido fuera de producción (p. ej. HttpExceptionFilter cuando !config.isProduction). */
   error?: string;
@@ -64,6 +65,9 @@ export function formatStructuredLog(entry: StructuredLogEntry): string {
   if (entry.path !== undefined) payload.path = entry.path;
   if (entry.durationMs !== undefined && Number.isFinite(entry.durationMs)) {
     payload.durationMs = Math.max(0, Math.round(entry.durationMs));
+  }
+  if (entry.count !== undefined && Number.isFinite(entry.count) && entry.count >= 0) {
+    payload.count = Math.trunc(entry.count);
   }
   if (entry.errorName !== undefined) payload.errorName = entry.errorName;
   if (entry.error !== undefined) payload.error = entry.error;

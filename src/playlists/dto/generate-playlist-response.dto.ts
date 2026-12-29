@@ -16,6 +16,7 @@ import {
 import {
   CATALOG_PROVIDERS,
   DEEZER_ATTRIBUTION,
+  ISRC_PATTERN,
   ITUNES_ATTRIBUTION,
   PREVIEW_SOURCES,
   type CatalogAttribution,
@@ -27,7 +28,14 @@ import {
 } from '@/catalog';
 
 export class PlaylistTrackDto implements ResolvedCatalogTrack {
-  @ApiProperty({ type: String, nullable: true })
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    pattern: ISRC_PATTERN.source,
+    example: 'USUG11000432',
+    description:
+      'Normalized ISO 3901 ISRC identifier (12 characters without separators), or null when unavailable or invalid.',
+  })
   isrc!: string | null;
 
   @ApiProperty()
