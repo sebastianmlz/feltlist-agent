@@ -82,7 +82,7 @@ export function formatEvalSummary(report: EvalRunReport): string {
       : [
           `Deadline: ${report.requestTimeoutMs === null ? 'unlimited' : `${report.requestTimeoutMs}ms`}`,
         ]),
-    `Cases: ${report.caseCount} | errors: ${report.errorCount} | LLM calls: ${report.totalLlmCalls}${suffix}`,
+    `Cases: ${report.caseCount} | errors: ${report.errorCount} | LLM calls: ${report.totalLlmCalls ?? 'unknown'}${suffix}`,
     ...EVALUATOR_NAMES.map((name) => row(name, report.averageScores[name])),
     row('overall', report.overallScore),
     ...report.cases.map(({ caseId, status, overallScore, errorCode, errorMessage }) =>

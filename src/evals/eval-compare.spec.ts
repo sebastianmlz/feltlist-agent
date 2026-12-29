@@ -228,6 +228,7 @@ describe('computeEvalCaseFingerprint', () => {
       },
       id: 'case-fingerprint-1',
       language: 'en',
+      moodTags: ['calm', 'focus'],
       prompt: 'Give me 10 calm tracks',
     });
     const expectedHash = createHash('sha256').update(expectedCanonical).digest('hex');
@@ -248,7 +249,7 @@ describe('computeEvalCaseFingerprint', () => {
         allowExplicit: false,
         targetTrackCount: 10,
       },
-      moodTags: ['different-tag'],
+      moodTags: ['calm', 'focus'],
       language: 'en',
       prompt: 'Give me 10 calm tracks',
       description: 'Updated description should not alter fingerprint',
@@ -258,13 +259,13 @@ describe('computeEvalCaseFingerprint', () => {
     expect(computeEvalCaseFingerprint(reorderedWithUndefined)).toBe(fp1);
   });
 
-  it('CA-5: changes when prompt, language, or expected values change', () => {
+  it('CA-5: changes when prompt, language, moodTags, or expected values change', () => {
     const baseCase: PlaylistEvalCase = {
       id: 'case-sensitivity',
       description: 'Base case',
       prompt: 'Ten chill tracks for reading',
       language: 'en',
-      moodTags: ['chill'],
+      moodTags: ['chill', 'reading'],
       expected: {
         targetTrackCount: 10,
         allowExplicit: false,
@@ -278,6 +279,12 @@ describe('computeEvalCaseFingerprint', () => {
       computeEvalCaseFingerprint({ ...baseCase, prompt: 'Ten energetic tracks for running' }),
     ).not.toBe(baseFingerprint);
     expect(computeEvalCaseFingerprint({ ...baseCase, language: 'es' })).not.toBe(baseFingerprint);
+    expect(computeEvalCaseFingerprint({ ...baseCase, moodTags: ['energetic', 'reading'] })).not.toBe(
+      baseFingerprint,
+    );
+    expect(computeEvalCaseFingerprint({ ...baseCase, moodTags: ['reading', 'chill'] })).not.toBe(
+      baseFingerprint,
+    );
     expect(
       computeEvalCaseFingerprint({
         ...baseCase,
@@ -612,5 +619,55 @@ describe('compareEvalReports compatibility and warnings', () => {
     expect(formatted).toMatch(/warning/i);
     expect(formatted).toContain('shared-incompatible');
     expect(formatted).not.toContain('0.0000 -> 0.0000');
+  });
+
+  it('CA-5: flags a moodTags-only definition change as modified and excludes it from the average', () => {
+    const baseline = createReport([
+      createCaseResult('mood-only-change', uniformScores(0.5), {
+        caseFingerprint: computeEvalCaseFingerprint({
+          id: 'mood-only-change',
+          description: 'Base',
+          prompt: 'Ten calm tracks',
+          language: 'en',
+          moodTags: ['calm'],
+          expected: { targetTrackCount: 10 },
+        }),
+      }),
+    ]);
+    const candidate = createReport(
+      [
+        createCaseResult('mood-only-change', uniformScores(0.9), {
+          caseFingerprint: computeEvalCaseFingerprint({
+            id: 'mood-only-change',
+            description: 'Base',
+            prompt: 'Ten calm tracks',
+            language: 'en',
+            moodTags: ['energetic'],
+            expected: { targetTrackCount: 10 },
+          }),
+        }),
+      ],
+      { runId: 'run-cand-mood', timestamp: '2026-01-02T10:00:00.000Z' },
+    );
+
+    const comparison = compareEvalReports(baseline, candidate);
+    expect(comparison).toMatchObject({
+      compatibleCaseCount: 0,
+      incompatibleCaseIds: ['mood-only-change'],
+      includedIncompatibleInAverage: false,
+      overall: { baseline: 0, candidate: 0, delta: 0 },
+    });
+    expect(comparison.cases[0]).toMatchObject({
+      caseId: 'mood-only-change',
+      compatibility: 'modified',
+      includedInAverage: false,
+    });
+    expect(
+      comparison.warnings.some(
+        (warning) =>
+          warning.code === 'case_definition_changed' &&
+          warning.caseIds?.includes('mood-only-change'),
+      ),
+    ).toBe(true);
   });
 });

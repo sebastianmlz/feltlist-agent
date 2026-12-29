@@ -7,10 +7,12 @@ export function computeEvalCaseFingerprint({
   id,
   prompt,
   language,
+  moodTags,
   expected,
-}: Pick<PlaylistEvalCase, 'id' | 'prompt' | 'language' | 'expected'>): string {
+}: Omit<PlaylistEvalCase, 'description'> & { description?: string }): string {
   // JSON.stringify omite propiedades undefined y recorre los objetos anidados.
-  const canonical = JSON.stringify({ id, prompt, language, expected }, (_, value: unknown) => {
+  const definition = { id, prompt, language, moodTags, expected };
+  const canonical = JSON.stringify(definition, (_, value: unknown) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     const record = value as Record<string, unknown>;
     return Object.fromEntries(

@@ -930,7 +930,7 @@ describe('evaluatePlaylistCase and aggregateEvalScores', () => {
     }
   });
 
-  it('CA-2: reports unknown llmBudget when state is null without override and respects explicit llmCalls override', () => {
+  it('CA-1 & CA-2: forces llmBudget failed with score 0 when state is null while preserving call count details', () => {
     const evalCase = createEvalCase({ targetTrackCount: 10 });
 
     expect(evaluatePlaylistCase(evalCase, null).scores.llmBudget).toEqual({
@@ -948,16 +948,22 @@ describe('evaluatePlaylistCase and aggregateEvalScores', () => {
       passed: false,
       details: '0 calls (out of budget)',
     });
-    expect(evaluatePlaylistCase(evalCase, null, { llmCalls: 1 }).scores.llmBudget).toEqual({
-      score: 1,
-      passed: true,
-      details: '1 call (optimal)',
+
+    const failedWithOne = evaluatePlaylistCase(evalCase, null, { llmCalls: 1 });
+    expect(failedWithOne.overallScore).toBe(0);
+    expect(failedWithOne.scores.llmBudget).toMatchObject({
+      score: 0,
+      passed: false,
     });
-    expect(evaluatePlaylistCase(evalCase, null, { llmCalls: 2 }).scores.llmBudget).toEqual({
-      score: 0.5,
-      passed: true,
-      details: '2 calls (1 retry)',
+    expect(failedWithOne.scores.llmBudget.details).toMatch(/1 call.*fail/i);
+
+    const failedWithTwo = evaluatePlaylistCase(evalCase, null, { llmCalls: 2 });
+    expect(failedWithTwo.overallScore).toBe(0);
+    expect(failedWithTwo.scores.llmBudget).toMatchObject({
+      score: 0,
+      passed: false,
     });
+    expect(failedWithTwo.scores.llmBudget.details).toMatch(/2 calls.*fail/i);
   });
 
   it('CA-4: computes all 5 scores and arithmetic mean overallScore for a valid state', () => {

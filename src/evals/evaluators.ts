@@ -121,9 +121,17 @@ export function evaluatePlaylistCase(
     resolutionRate: evaluateResolutionRate(state),
     noDuplicates: evaluateNoDuplicates(playlist),
     previewCoverage: evaluatePreviewCoverage(playlist),
-    llmBudget: evaluateLlmBudget(llmCalls),
+    llmBudget:
+      state === null && llmCalls !== null && llmCalls > 0
+        ? {
+            score: 0,
+            passed: false,
+            details: `${llmCalls} ${llmCalls === 1 ? 'call' : 'calls'} (case failed)`,
+          }
+        : evaluateLlmBudget(llmCalls),
   };
-  return { scores, overallScore: mean(EVALUATOR_NAMES.map((name) => scores[name].score)) };
+  const overallScore = state === null ? 0 : mean(EVALUATOR_NAMES.map((name) => scores[name].score));
+  return { scores, overallScore };
 }
 
 export function aggregateEvalScores(

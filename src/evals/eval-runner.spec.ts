@@ -597,7 +597,7 @@ describe('eval-runner', () => {
     expect(report.caseCount).toBe(3);
     expect(report.successCount).toBe(1);
     expect(report.errorCount).toBe(2);
-    expect(report.totalLlmCalls).toBe(1);
+    expect(report.totalLlmCalls).toBeNull();
 
     const [insufficient, networkFail, healthy] = report.cases;
     expect(insufficient).toMatchObject({
@@ -788,18 +788,28 @@ describe('eval-runner', () => {
       caseId: 'fail-after-1-call',
       status: 'error',
       errorMessage: 'Catalog failed after plan_and_propose',
+      overallScore: 0,
       metrics: { llmCalls: 1 },
       scores: {
-        llmBudget: { score: 1, passed: true, details: '1 call (optimal)' },
+        llmBudget: {
+          score: 0,
+          passed: false,
+          details: expect.stringMatching(/1 call.*fail/i) as string,
+        },
       },
     });
     expect(afterTwo).toMatchObject({
       caseId: 'fail-after-2-calls',
       status: 'error',
       errorMessage: 'Catalog failed after fill_gaps',
+      overallScore: 0,
       metrics: { llmCalls: 2 },
       scores: {
-        llmBudget: { score: 0.5, passed: true, details: '2 calls (1 retry)' },
+        llmBudget: {
+          score: 0,
+          passed: false,
+          details: expect.stringMatching(/2 calls.*fail/i) as string,
+        },
       },
     });
     expect(healthy).toMatchObject({
@@ -884,7 +894,7 @@ describe('eval-runner', () => {
     );
 
     expect(report.unknownLlmCallCases).toBe(2);
-    expect(report.totalLlmCalls).toBe(1);
+    expect(report.totalLlmCalls).toBeNull();
 
     const [fail1, fail2, healthy] = report.cases;
     expect(fail1?.metrics.llmCalls).toBeNull();
@@ -929,7 +939,7 @@ describe('eval-compare', () => {
     ]);
 
     expect(evalReportSchema.safeParse(valid).success).toBe(true);
-    expect(parseEvalReport(valid)).toEqual(valid);
+    expect(parseEvalReport(valid)).toEqual({ ...valid, unknownLlmCallCases: 0 });
 
     expect(() => parseEvalReport(null)).toThrow();
     expect(() => parseEvalReport({})).toThrow();
@@ -937,7 +947,7 @@ describe('eval-compare', () => {
     expect(() => parseEvalReport({ ...valid, cases: 'not-an-array' })).toThrow();
   });
 
-  it('CA-2: parseEvalReport accepts llmCalls: null and legacy v1 reports without unknownLlmCallCases', () => {
+  it('CA-2: parseEvalReport accepts llmCalls: null, totalLlmCalls: null, and defaults unknownLlmCallCases to 0 on legacy v1 reports', () => {
     const legacyCase = createCaseResult('legacy-ok', {
       constraintCompliance: 1,
       resolutionRate: 1,
@@ -951,7 +961,10 @@ describe('eval-compare', () => {
     delete legacyReport.requestTimeoutMs;
 
     expect(evalReportSchema.safeParse(legacyReport).success).toBe(true);
-    expect(parseEvalReport(legacyReport)).toEqual(legacyReport);
+    expect(parseEvalReport(legacyReport)).toEqual({
+      ...legacyReport,
+      unknownLlmCallCases: 0,
+    });
 
     const unknownCase = {
       ...createCaseResult(
@@ -980,16 +993,24 @@ describe('eval-compare', () => {
       caseCount: 2,
       successCount: 1,
       errorCount: 1,
-      totalLlmCalls: 1,
+      totalLlmCalls: null,
       unknownLlmCallCases: 1,
       cases: [legacyCase, unknownCase],
     };
 
     expect(evalReportSchema.safeParse(reportWithNull).success).toBe(true);
-    expect(parseEvalReport(reportWithNull).cases[1]?.metrics.llmCalls).toBeNull();
+    const parsedWithNull = parseEvalReport(reportWithNull);
+    expect(parsedWithNull.totalLlmCalls).toBeNull();
+    expect(parsedWithNull.cases[1]?.metrics.llmCalls).toBeNull();
 
     const invalidNegativeUnknown = { ...reportWithNull, unknownLlmCallCases: -1 };
     expect(evalReportSchema.safeParse(invalidNegativeUnknown).success).toBe(false);
+
+    const invalidNegativeTotal = { ...reportWithNull, totalLlmCalls: -1 };
+    expect(evalReportSchema.safeParse(invalidNegativeTotal).success).toBe(false);
+
+    const invalidStringTotal = { ...reportWithNull, totalLlmCalls: 'unknown' };
+    expect(evalReportSchema.safeParse(invalidStringTotal).success).toBe(false);
 
     const invalidStringLlmCalls = {
       ...reportWithNull,

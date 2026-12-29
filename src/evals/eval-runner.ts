@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleepFor } from 'node:timers/promises';
 import { awaitAllCallbacks } from '@langchain/core/callbacks/promises';
@@ -24,6 +25,7 @@ import { aggregateEvalScores, evaluatePlaylistCase } from './evaluators';
 export const DEFAULT_EVAL_DELAY_MS = 15_000;
 
 export interface EvalLlmCallTracker {
+  runInCase?<T>(run: () => T): T;
   getCallCount(): number;
   reset(): void;
 }
@@ -33,17 +35,20 @@ export interface TrackedLlmProvider extends EvalLlmCallTracker {
 }
 
 export function createTrackingLlmProvider(provider: LlmProvider): TrackedLlmProvider {
-  let count = 0;
+  const storage = new AsyncLocalStorage<{ count: number }>();
+  const standalone = { count: 0 };
+  const counter = () => storage.getStore() ?? standalone;
   return {
+    runInCase: (run) => storage.run({ count: 0 }, run),
     provider: {
       generateStructured(request) {
-        count += 1;
+        counter().count += 1;
         return provider.generateStructured(request);
       },
     },
-    getCallCount: () => count,
+    getCallCount: () => counter().count,
     reset() {
-      count = 0;
+      counter().count = 0;
     },
   };
 }
@@ -116,7 +121,6 @@ async function executeCase(
   const startedAt = now();
   let state: PlaylistGraphStateType | null = null;
   let outcome: Pick<EvalCaseResult, 'status' | 'errorCode' | 'errorMessage'>;
-  options.llmCallTracker?.reset();
   try {
     state = await runPlaylistGraphWithDeadline(executor, evalCase.prompt, {
       timeoutMs,
@@ -151,7 +155,7 @@ async function executeCase(
       fallbackUsedCount: state?.metrics.fallbackUsedCount ?? 0,
     },
     scores,
-    overallScore: outcome.status === 'error' ? 0 : overallScore,
+    overallScore,
   };
 }
 
@@ -176,7 +180,15 @@ export async function runPlaylistEvalSuite(
   try {
     for (const evalCase of selected) {
       if (cases.length > 0 && delayMs > 0) await sleep(delayMs);
-      cases.push(await executeCase(executor, evalCase, options, runId, requestTimeoutMs));
+      // Las continuaciones tras un timeout conservan el contador de su caso.
+      const run = () => executeCase(executor, evalCase, options, runId, requestTimeoutMs);
+      const tracker = options.llmCallTracker;
+      if (tracker?.runInCase) {
+        cases.push(await tracker.runInCase(run));
+      } else {
+        tracker?.reset();
+        cases.push(await run());
+      }
     }
   } finally {
     if (tracing?.enabled) {
@@ -188,6 +200,12 @@ export async function runPlaylistEvalSuite(
     }
   }
   const successCount = cases.filter((result) => result.status === 'ok').length;
+  let unknownLlmCallCases = 0;
+  let knownCalls = 0;
+  for (const { metrics } of cases) {
+    if (metrics.llmCalls === null) unknownLlmCallCases += 1;
+    else knownCalls += metrics.llmCalls;
+  }
   return {
     schemaVersion: 1,
     runId,
@@ -202,8 +220,8 @@ export async function runPlaylistEvalSuite(
     caseCount: cases.length,
     successCount,
     errorCount: cases.length - successCount,
-    totalLlmCalls: cases.reduce((sum, result) => sum + (result.metrics.llmCalls ?? 0), 0),
-    unknownLlmCallCases: cases.filter((result) => result.metrics.llmCalls === null).length,
+    totalLlmCalls: unknownLlmCallCases > 0 ? null : knownCalls,
+    unknownLlmCallCases,
     ...aggregateEvalScores(cases),
     cases,
   };

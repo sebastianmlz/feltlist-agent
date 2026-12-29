@@ -687,4 +687,93 @@ describe('PlaylistsService and eval-runner deadline parity', () => {
       evalReportSchema.safeParse({ ...defaultReport, requestTimeoutMs: -1 }).success,
     ).toBe(false);
   });
+
+  it('CA-1 & CA-4: isolates tracked LLM attempts per case so a late call after REQUEST_TIMEOUT never contaminates the next case', async () => {
+    const fixedNow = 1_700_000_000_000;
+    const timeoutMs = 2_000;
+    const now = () => Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+
+    let underlyingCalls = 0;
+    const tracked = createTrackingLlmProvider({
+      generateStructured: <T>() => {
+        underlyingCalls += 1;
+        return Promise.resolve({ ok: true } as T);
+      },
+    });
+
+    const request = {
+      userPrompt: 'synthetic prompt',
+      schema: { parse: (raw: unknown) => raw } as never,
+    };
+
+    let releaseLateCall!: () => void;
+    let markLateCallDone!: () => void;
+    const lateCallDone = new Promise<void>((resolve) => {
+      markLateCallDone = resolve;
+    });
+
+    const executor: EvalGraphExecutor = {
+      run: async (prompt) => {
+        if (prompt.includes('timed-out-case')) {
+          const gate = new Promise<void>((resolve) => {
+            releaseLateCall = resolve;
+          });
+          await tracked.provider.generateStructured(request);
+          // Continuation runs inside the first case's async context after REQUEST_TIMEOUT.
+          void (async () => {
+            await gate;
+            await tracked.provider.generateStructured(request);
+            markLateCallDone();
+          })();
+          return new Promise<PlaylistGraphStateType>(() => undefined);
+        }
+
+        // Fire the aborted case's late LLM attempt while the second case is actively running.
+        releaseLateCall();
+        await lateCallDone;
+        await tracked.provider.generateStructured(request);
+        return createGraphState({ metrics: { llmCalls: 1, fallbackUsedCount: 0, startedAtMs: 1 } });
+      },
+    };
+
+    const reportPromise = runPlaylistEvalSuite(executor, {
+      cases: [
+        createEvalCase('timed-out-case', { prompt: 'timed-out-case' }),
+        createEvalCase('recovered-case', { prompt: 'recovered-case' }),
+      ],
+      model: 'gemini-2.5-flash',
+      delayMs: 0,
+      requestTimeoutMs: timeoutMs,
+      llmCallTracker: tracked,
+      now,
+      sleep: () => Promise.resolve(),
+    });
+
+    await vi.advanceTimersByTimeAsync(timeoutMs);
+    const report = await reportPromise;
+
+    expect(underlyingCalls).toBe(3);
+    expect(report.caseCount).toBe(2);
+    expect(report.successCount).toBe(1);
+    expect(report.errorCount).toBe(1);
+    expect(report.unknownLlmCallCases).toBe(0);
+    expect(report.totalLlmCalls).toBe(2);
+    expect(report.cases[0]).toMatchObject({
+      caseId: 'timed-out-case',
+      status: 'error',
+      errorCode: 'REQUEST_TIMEOUT',
+      overallScore: 0,
+      metrics: { llmCalls: 1 },
+      scores: { llmBudget: { score: 0, passed: false } },
+    });
+    expect(report.cases[1]).toMatchObject({
+      caseId: 'recovered-case',
+      status: 'ok',
+      metrics: { llmCalls: 1 },
+      scores: { llmBudget: { score: 1, passed: true } },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
