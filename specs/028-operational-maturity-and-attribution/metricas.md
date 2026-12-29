@@ -1,0 +1,22 @@
+# Métricas — 028-operational-maturity-and-attribution
+
+## Tareas
+
+| Tarea | Implementador | Rechazos | Escalamiento | Notas |
+| --- | --- | :-: | --- | --- |
+| T1 | Neon medium | 0 | ninguno | |
+| T2 | Neon medium | 0 | ninguno | |
+| T3 | Neon medium | 0 | ninguno | |
+| T4 | Neon medium | 0 | ninguno | |
+
+## Auditorías
+
+| Ronda | Auditor | Hallazgos | Tomados | Notas |
+| --- | --- | :-: | :-: | --- |
+| Spec | Codex Astra | 0 | 0 | |
+| Rama | Codex Astra | 0 | 0 | |
+
+## Observaciones del evaluador
+
+| Tarea | Observación | ¿Se tomó? |
+| --- | --- | :-: |
