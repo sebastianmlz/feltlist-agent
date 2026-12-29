@@ -2,6 +2,54 @@ import { z } from 'zod';
 
 const NODE_ENVS = ['development', 'test', 'production'] as const;
 
+export function canonicalizeCorsOrigin(raw: string): string | null {
+  const entry = raw.trim();
+  if (entry.length === 0) {
+    return null;
+  }
+
+  if (entry.includes('?') || entry.includes('#') || entry.includes('*')) {
+    return null;
+  }
+
+  const schemeEnd = entry.indexOf('://');
+  if (schemeEnd === -1) {
+    return null;
+  }
+
+  const authorityStart = schemeEnd + 3;
+  const pathStart = entry.indexOf('/', authorityStart);
+  const authority =
+    pathStart === -1 ? entry.slice(authorityStart) : entry.slice(authorityStart, pathStart);
+  if (authority.length === 0 || authority.includes('@')) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(entry);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  if (
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.pathname !== '/' ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    parsed.origin === 'null'
+  ) {
+    return null;
+  }
+
+  return parsed.origin;
+}
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(NODE_ENVS).default('development'),
@@ -44,14 +92,45 @@ const envSchema = z
     CORS_ORIGINS: z
       .string()
       .default('http://localhost:3000')
-      .transform((value) =>
-        value
+      .transform((value, ctx) => {
+        const rawEntries = value
           .split(',')
           .map((origin) => origin.trim())
-          .filter((origin) => origin.length > 0),
-      )
-      .refine((origins) => origins.length > 0, {
-        message: 'CORS_ORIGINS must include at least one valid origin',
+          .filter((origin) => origin.length > 0);
+
+        if (rawEntries.length === 0) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'CORS_ORIGINS must include at least one valid http(s) origin',
+          });
+          return z.NEVER;
+        }
+
+        const canonicalOrigins: string[] = [];
+        const seen = new Set<string>();
+        const invalidEntries: string[] = [];
+
+        for (const entry of rawEntries) {
+          const canonical = canonicalizeCorsOrigin(entry);
+          if (canonical === null) {
+            invalidEntries.push(entry);
+            continue;
+          }
+          if (!seen.has(canonical)) {
+            seen.add(canonical);
+            canonicalOrigins.push(canonical);
+          }
+        }
+
+        if (invalidEntries.length > 0) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `CORS_ORIGINS contains invalid origin(s): ${invalidEntries.join(', ')}. Expected comma-separated http(s) origins without paths, credentials, queries, or fragments (e.g. https://feltlist.app, http://localhost:3000)`,
+          });
+          return z.NEVER;
+        }
+
+        return canonicalOrigins;
       }),
     HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(8000),
     REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { AppConfigService, disableLangChainAutoTracing } from './app-config.service';
-import { parseEnv } from './env.schema';
+import { canonicalizeCorsOrigin, parseEnv } from './env.schema';
 
 describe('parseEnv', () => {
   let globalFetchSpy: MockInstance<typeof globalThis.fetch>;
@@ -95,6 +95,62 @@ describe('parseEnv', () => {
 
   it('rejects empty CORS_ORIGINS list', () => {
     expect(() => parseEnv({ CORS_ORIGINS: ' ,  ' })).toThrow(/CORS_ORIGINS/);
+  });
+
+  it('CA-4: canonicalizes CORS_ORIGINS entries and deduplicates equivalent origins preserving order', () => {
+    const env = parseEnv({
+      CORS_ORIGINS:
+        'HTTPS://FeltList.App:443/, http://localhost:3000/, https://feltlist.app, http://preview.feltlist.app:80/, http://LOCALHOST:3000',
+    });
+
+    expect(env.CORS_ORIGINS).toEqual([
+      'https://feltlist.app',
+      'http://localhost:3000',
+      'http://preview.feltlist.app',
+    ]);
+  });
+
+  it('CA-4: rejects empty, invalid, or ambiguous CORS_ORIGINS entries citing CORS_ORIGINS', () => {
+    const invalidLists = [
+      '',
+      '   ',
+      ',,,',
+      '*',
+      'ftp://feltlist.app',
+      'https://feltlist.app/app',
+      'https://feltlist.app//',
+      'https://user:pass@feltlist.app',
+      'https://user@feltlist.app',
+      'https://@feltlist.app',
+      'https://feltlist.app?foo=bar',
+      'https://feltlist.app?',
+      'https://feltlist.app#section',
+      'https://feltlist.app#',
+      'feltlist.app',
+    ];
+
+    for (const value of invalidLists) {
+      expect(() => parseEnv({ CORS_ORIGINS: value }), `expected rejection for "${value}"`).toThrow(
+        /Invalid environment configuration:[\s\S]*CORS_ORIGINS/,
+      );
+    }
+  });
+
+  it('CA-4: rejects mixed CORS_ORIGINS lists when at least one entry is invalid', () => {
+    const mixedLists = [
+      'https://feltlist.app, https://evil.example/path',
+      'https://feltlist.app, *',
+      'https://feltlist.app, https://app.example?',
+      'https://feltlist.app, https://app.example#',
+      'https://feltlist.app, https://@app.example',
+      'https://feltlist.app, ftp://app.example',
+    ];
+
+    for (const value of mixedLists) {
+      expect(() => parseEnv({ CORS_ORIGINS: value }), `expected rejection for "${value}"`).toThrow(
+        /Invalid environment configuration:[\s\S]*CORS_ORIGINS/,
+      );
+    }
   });
 
   it('CA-3: applies safe LangSmith defaults when LANGSMITH_* variables are omitted', () => {
@@ -295,6 +351,68 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ GEMINI_BUDGET_MAX_CALLS: '-2' })).toThrow(/GEMINI_BUDGET_MAX_CALLS/);
     expect(() => parseEnv({ GEMINI_BUDGET_MAX_CALLS: '2.5' })).toThrow(/GEMINI_BUDGET_MAX_CALLS/);
     expect(() => parseEnv({ GEMINI_BUDGET_MAX_CALLS: 'abc' })).toThrow(/GEMINI_BUDGET_MAX_CALLS/);
+  });
+});
+
+describe('canonicalizeCorsOrigin', () => {
+  it('CA-4: normalizes scheme and host casing, strips single trailing slash and default ports', () => {
+    expect(canonicalizeCorsOrigin('https://app.example')).toBe('https://app.example');
+    expect(canonicalizeCorsOrigin('https://app.example/')).toBe('https://app.example');
+    expect(canonicalizeCorsOrigin('HTTPS://APP.EXAMPLE/')).toBe('https://app.example');
+    expect(canonicalizeCorsOrigin('http://app.example:80')).toBe('http://app.example');
+    expect(canonicalizeCorsOrigin('http://app.example:80/')).toBe('http://app.example');
+    expect(canonicalizeCorsOrigin('https://app.example:443')).toBe('https://app.example');
+    expect(canonicalizeCorsOrigin('https://app.example:443/')).toBe('https://app.example');
+    expect(canonicalizeCorsOrigin('  HTTPS://FeltList.App:443/  ')).toBe('https://feltlist.app');
+  });
+
+  it('CA-4: preserves explicit non-default ports including localhost', () => {
+    expect(canonicalizeCorsOrigin('http://localhost:3000')).toBe('http://localhost:3000');
+    expect(canonicalizeCorsOrigin('http://localhost:3000/')).toBe('http://localhost:3000');
+    expect(canonicalizeCorsOrigin('http://127.0.0.1:5173')).toBe('http://127.0.0.1:5173');
+    expect(canonicalizeCorsOrigin('https://app.example:8443/')).toBe('https://app.example:8443');
+    expect(canonicalizeCorsOrigin('http://app.example:443')).toBe('http://app.example:443');
+    expect(canonicalizeCorsOrigin('https://app.example:80')).toBe('https://app.example:80');
+  });
+
+  it('CA-4: rejects non-http(s) schemes, wildcards, empty strings, and malformed values', () => {
+    const invalid = [
+      '',
+      '   ',
+      '*',
+      'https://*.example.com',
+      'ftp://app.example',
+      'javascript:alert(1)',
+      'app.example',
+      'not-a-url',
+      'null',
+    ];
+
+    for (const value of invalid) {
+      expect(canonicalizeCorsOrigin(value), `expected null for "${value}"`).toBeNull();
+    }
+  });
+
+  it('CA-4: rejects non-root paths and double trailing slashes', () => {
+    expect(canonicalizeCorsOrigin('https://app.example/app')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://app.example/api/v1')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://app.example//')).toBeNull();
+  });
+
+  it('CA-4: rejects credentials including empty @ authority marker', () => {
+    expect(canonicalizeCorsOrigin('https://user:pass@app.example')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://user@app.example')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://@app.example')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://:@app.example')).toBeNull();
+  });
+
+  it('CA-4: rejects query strings and fragments including empty ? and # markers', () => {
+    expect(canonicalizeCorsOrigin('https://app.example?foo=bar')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://app.example?')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://app.example/?')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://app.example#section')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://app.example#')).toBeNull();
+    expect(canonicalizeCorsOrigin('https://app.example/#')).toBeNull();
   });
 });
 

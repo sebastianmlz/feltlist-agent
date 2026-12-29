@@ -566,3 +566,70 @@ describe('Security - TRUST_PROXY_HOPS=2 (e2e)', () => {
     });
   });
 });
+
+describe('Security - Canonicalized CORS_ORIGINS (e2e)', () => {
+  const runMock = vi.fn<PlaylistGraphRunner['run']>();
+  let app: INestApplication<App>;
+
+  beforeEach(async () => {
+    runMock.mockReset();
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(APP_ENV_TOKEN)
+      .useValue(
+        parseEnv({
+          ...process.env,
+          CORS_ORIGINS:
+            'HTTPS://FeltList.App:443/, http://preview.feltlist.app:80/, http://LocalHost:3000/',
+          RATE_LIMIT_MAX: '20',
+          RATE_LIMIT_TTL_MS: '60000',
+        }),
+      )
+      .overrideProvider(PlaylistGraphRunner)
+      .useValue({ run: runMock })
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    configureApp(app, app.get(AppConfigService));
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('CA-4: responds 204 with canonical Access-Control-Allow-Origin for preflight OPTIONS when CORS_ORIGINS has uppercase, default ports, or trailing slash', async () => {
+    const allowedOrigins = [
+      'https://feltlist.app',
+      'http://preview.feltlist.app',
+      'http://localhost:3000',
+    ];
+
+    for (const origin of allowedOrigins) {
+      const preflightResponse = await request(app.getHttpServer())
+        .options('/playlists/generate')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', `Content-Type, ${REQUEST_ID_HEADER}`)
+        .expect(204);
+
+      expect(preflightResponse.headers['access-control-allow-origin']).toBe(origin);
+      expect(preflightResponse.headers['access-control-allow-credentials']).toBeUndefined();
+    }
+  });
+
+  it('CA-4: omits Access-Control-Allow-Origin on preflight OPTIONS for unlisted origins and raw Origin headers with trailing slash', async () => {
+    const rejectedOrigins = ['https://evil.example', 'https://feltlist.app/'];
+
+    for (const origin of rejectedOrigins) {
+      const preflightResponse = await request(app.getHttpServer())
+        .options('/playlists/generate')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'POST');
+
+      expect(preflightResponse.headers['access-control-allow-origin']).toBeUndefined();
+    }
+  });
+});

@@ -112,7 +112,7 @@ All HTTP errors (`400`, `422`, `429`, `503`, `504`) use the same JSON envelope f
 ## Limits and timeouts
 
 - **Rate limiting:** per-IP sliding window (`RATE_LIMIT_MAX` requests per `RATE_LIMIT_TTL_MS`, default 10 per minute). Behind a reverse proxy, set `TRUST_PROXY_HOPS` (default `1` in production, `0` locally) so rate limits apply per client rather than per proxy.
-- **CORS:** only origins listed in `CORS_ORIGINS` are allowed.
+- **CORS:** only origins listed in `CORS_ORIGINS` are allowed (default `http://localhost:3000`). Provide a comma-separated list of `http://` or `https://` origins, for example `CORS_ORIGINS=http://localhost:3000,https://feltlist.app`. Entries are validated and canonicalized at startup (lowercased scheme/host, single root trailing slash and default `:80`/`:443` ports stripped, duplicates removed); non-root paths, credentials, query strings, fragments, and wildcards (`*`) are rejected.
 - **Request deadline:** every `POST /playlists/generate` call runs under a shared deadline (`REQUEST_TIMEOUT_MS`, default 25 s) propagated through `AbortSignal` into catalog and model calls. Partial catalog timeouts degrade gracefully when enough tracks are already resolved; exceeding the full deadline returns `504 REQUEST_TIMEOUT`.
 
 ## Stack

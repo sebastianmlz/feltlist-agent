@@ -23,7 +23,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: tratar `durationSec <= 0` como duración desconocida (manteniendo `duration: 0` fuera de `INVALID_RESPONSE` en `deezer.schema.ts`), priorizar candidatos con duración válida en `CatalogService` (registrando `unknown_duration` si solo hay de `0 s`), rechazar pistas `durationSec <= 0` en `filterEligibleTracks` y defensivamente en los selectores por cantidad, duración, modo combinado y pool completo con ceros, registrando degradación y `all_tracks_unknown_duration`.
 
-- [ ] **T4 — Validate and canonicalize CORS_ORIGINS with preflight E2E and docs (`#114`)**
+- [x] **T4 — Validate and canonicalize CORS_ORIGINS with preflight E2E and docs (`#114`)**
   - `cubre:` CA-4
   - `archivos:` `src/config/env.schema.ts`, `src/config/env.schema.spec.ts`, `test/security.e2e-spec.ts`, `.env.example`, `README.md`
   - `complejidad:` baja
