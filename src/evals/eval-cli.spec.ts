@@ -138,9 +138,7 @@ describe('eval-playlists.cli', () => {
     expect(parseEvalCliArgs(['--timeout-ms', '15000']).requestTimeoutMs).toBe(15_000);
     expect(parseEvalCliArgs(['--no-timeout']).requestTimeoutMs).toBeNull();
 
-    expect(() => parseEvalCliArgs(['--timeout-ms', '5000', '--no-timeout'])).toThrow(
-      /timeout/i,
-    );
+    expect(() => parseEvalCliArgs(['--timeout-ms', '5000', '--no-timeout'])).toThrow(/timeout/i);
     expect(() => parseEvalCliArgs(['--timeout-ms'])).toThrow(/--timeout-ms/i);
     expect(() => parseEvalCliArgs(['--timeout-ms', '   '])).toThrow(/--timeout-ms/i);
     expect(() => parseEvalCliArgs(['--timeout-ms', '0'])).toThrow(/timeout/i);

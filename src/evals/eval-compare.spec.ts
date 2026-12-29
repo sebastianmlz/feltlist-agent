@@ -279,9 +279,9 @@ describe('computeEvalCaseFingerprint', () => {
       computeEvalCaseFingerprint({ ...baseCase, prompt: 'Ten energetic tracks for running' }),
     ).not.toBe(baseFingerprint);
     expect(computeEvalCaseFingerprint({ ...baseCase, language: 'es' })).not.toBe(baseFingerprint);
-    expect(computeEvalCaseFingerprint({ ...baseCase, moodTags: ['energetic', 'reading'] })).not.toBe(
-      baseFingerprint,
-    );
+    expect(
+      computeEvalCaseFingerprint({ ...baseCase, moodTags: ['energetic', 'reading'] }),
+    ).not.toBe(baseFingerprint);
     expect(computeEvalCaseFingerprint({ ...baseCase, moodTags: ['reading', 'chill'] })).not.toBe(
       baseFingerprint,
     );
@@ -464,8 +464,7 @@ describe('compareEvalReports compatibility and warnings', () => {
     expect(
       comparison.warnings.some(
         (warning) =>
-          /version/i.test(warning.code) ||
-          /version|1\.0\.0|1\.1\.0/i.test(warning.message),
+          /version/i.test(warning.code) || /version|1\.0\.0|1\.1\.0/i.test(warning.message),
       ),
     ).toBe(true);
     expect(comparison.warnings.some((w) => w.code === 'missing_fingerprint_version_mismatch')).toBe(
@@ -609,8 +608,7 @@ describe('compareEvalReports compatibility and warnings', () => {
     expect(comparison.warnings.length).toBeGreaterThan(0);
     expect(
       comparison.warnings.some(
-        (warning) =>
-          /compatible/i.test(warning.code) || /no compatible/i.test(warning.message),
+        (warning) => /compatible/i.test(warning.code) || /no compatible/i.test(warning.message),
       ),
     ).toBe(true);
     expect(comparison.overall).toEqual({ baseline: 0, candidate: 0, delta: 0 });

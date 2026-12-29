@@ -680,12 +680,12 @@ describe('PlaylistsService and eval-runner deadline parity', () => {
     });
     expect(vi.getTimerCount()).toBe(0);
 
-    expect(
-      evalReportSchema.safeParse({ ...defaultReport, deadlineMode: 'invalid' }).success,
-    ).toBe(false);
-    expect(
-      evalReportSchema.safeParse({ ...defaultReport, requestTimeoutMs: -1 }).success,
-    ).toBe(false);
+    expect(evalReportSchema.safeParse({ ...defaultReport, deadlineMode: 'invalid' }).success).toBe(
+      false,
+    );
+    expect(evalReportSchema.safeParse({ ...defaultReport, requestTimeoutMs: -1 }).success).toBe(
+      false,
+    );
   });
 
   it('CA-1 & CA-4: isolates tracked LLM attempts per case so a late call after REQUEST_TIMEOUT never contaminates the next case', async () => {
