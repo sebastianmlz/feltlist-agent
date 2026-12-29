@@ -11,7 +11,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Agrega `COVER_SOURCES` / `CoverSource` y el campo interno opcional `coverSource?: CoverSource` en `ResolvedCatalogTrack`. `CatalogService` registra `coverSource` en `searchDeezer` y `completeTrack`. `resolveFinalAttribution` pasa a depender estrictamente de `previewSource === 'itunes' || coverSource === 'itunes'` sobre las pistas finales (desacoplándola de `state.attribution` de lote), mientras `assembleResponse` omite `coverSource` en `finalPlaylist.tracks` y conserva `metrics.fallbackUsedCount` por separado. Incluye tests unitarios para iTunes solo en portada, solo en preview y solo en pista descartada.
 
-- [ ] **T2 — Add shutdown drain timeout config, `AppShutdownService`, and Nest shutdown hooks (#122)**
+- [x] **T2 — Add shutdown drain timeout config, `AppShutdownService`, and Nest shutdown hooks (#122)**
   - `cubre:` CA-1, CA-3
   - `archivos:` `.env.example`, `src/config/env.schema.ts`, `src/config/app-config.service.ts`, `src/config/env.schema.spec.ts`, `src/common/shutdown.service.ts`, `src/common/shutdown.service.spec.ts`, `src/common/observability.module.ts`, `src/common/index.ts`, `src/main.ts`
   - `complejidad:` media

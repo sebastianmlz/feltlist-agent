@@ -28,6 +28,7 @@ describe('parseEnv', () => {
       CORS_ORIGINS: ['http://localhost:3000'],
       HTTP_TIMEOUT_MS: 8000,
       REQUEST_TIMEOUT_MS: 25000,
+      SHUTDOWN_DRAIN_TIMEOUT_MS: 15000,
       CATALOG_CONCURRENCY: 5,
       RATE_LIMIT_TTL_MS: 60000,
       RATE_LIMIT_MAX: 10,
@@ -63,6 +64,7 @@ describe('parseEnv', () => {
       CORS_ORIGINS: ['https://feltlist.app', 'https://preview.feltlist.app'],
       HTTP_TIMEOUT_MS: 12000,
       REQUEST_TIMEOUT_MS: 25000,
+      SHUTDOWN_DRAIN_TIMEOUT_MS: 15000,
       CATALOG_CONCURRENCY: 8,
       RATE_LIMIT_TTL_MS: 30000,
       RATE_LIMIT_MAX: 25,
@@ -299,6 +301,37 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ REQUEST_TIMEOUT_MS: 'abc' })).toThrow(/REQUEST_TIMEOUT_MS/);
   });
 
+  it('CA-1: defaults SHUTDOWN_DRAIN_TIMEOUT_MS to 15000 when omitted', () => {
+    expect(parseEnv({}).SHUTDOWN_DRAIN_TIMEOUT_MS).toBe(15000);
+  });
+
+  it('CA-1: parses valid SHUTDOWN_DRAIN_TIMEOUT_MS overrides including boundaries 100 and 120000', () => {
+    expect(parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '100' }).SHUTDOWN_DRAIN_TIMEOUT_MS).toBe(100);
+    expect(parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '5000' }).SHUTDOWN_DRAIN_TIMEOUT_MS).toBe(5000);
+    expect(parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '120000' }).SHUTDOWN_DRAIN_TIMEOUT_MS).toBe(
+      120000,
+    );
+  });
+
+  it('CA-1: rejects out-of-range, non-integer, or invalid SHUTDOWN_DRAIN_TIMEOUT_MS values', () => {
+    expect(() => parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '99' })).toThrow(
+      /SHUTDOWN_DRAIN_TIMEOUT_MS/,
+    );
+    expect(() => parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '120001' })).toThrow(
+      /SHUTDOWN_DRAIN_TIMEOUT_MS/,
+    );
+    expect(() => parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '0' })).toThrow(/SHUTDOWN_DRAIN_TIMEOUT_MS/);
+    expect(() => parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '-100' })).toThrow(
+      /SHUTDOWN_DRAIN_TIMEOUT_MS/,
+    );
+    expect(() => parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '150.5' })).toThrow(
+      /SHUTDOWN_DRAIN_TIMEOUT_MS/,
+    );
+    expect(() => parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: 'abc' })).toThrow(
+      /SHUTDOWN_DRAIN_TIMEOUT_MS/,
+    );
+  });
+
   it('CA-1: defaults MAX_CONCURRENT_GENERATIONS, GEMINI_BUDGET_WINDOW_MS and GEMINI_BUDGET_MAX_CALLS when omitted', () => {
     const env = parseEnv({});
 
@@ -452,6 +485,13 @@ describe('AppConfigService', () => {
     expect(new AppConfigService(parseEnv({ REQUEST_TIMEOUT_MS: '15000' })).requestTimeoutMs).toBe(
       15000,
     );
+  });
+
+  it('CA-1: exposes shutdownDrainTimeoutMs getter for default and configured values', () => {
+    expect(new AppConfigService(parseEnv({})).shutdownDrainTimeoutMs).toBe(15000);
+    expect(
+      new AppConfigService(parseEnv({ SHUTDOWN_DRAIN_TIMEOUT_MS: '2500' })).shutdownDrainTimeoutMs,
+    ).toBe(2500);
   });
 
   it('CA-1: exposes maxConcurrentGenerations, geminiBudgetWindowMs and geminiBudgetMaxCalls getters', () => {

@@ -9,6 +9,7 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
   const config = app.get(AppConfigService);
   configureApp(app, config);
+  app.enableShutdownHooks();
 
   if (!config.isProduction) {
     setupSwagger(app);

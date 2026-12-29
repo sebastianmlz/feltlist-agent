@@ -67,6 +67,10 @@ export class AppConfigService implements OnModuleInit {
     return this.env.REQUEST_TIMEOUT_MS;
   }
 
+  get shutdownDrainTimeoutMs(): number {
+    return this.env.SHUTDOWN_DRAIN_TIMEOUT_MS;
+  }
+
   get catalogConcurrency(): number {
     return this.env.CATALOG_CONCURRENCY;
   }
