@@ -886,6 +886,23 @@ describe('evaluateLlmBudget', () => {
     expect(evaluateLlmBudget(-1)).toMatchObject({ score: 0, passed: false });
     expect(evaluateLlmBudget(Number.NaN)).toMatchObject({ score: 0, passed: false });
   });
+
+  it('CA-2: distinguishes unknown (null) LLM calls from zero calls', () => {
+    const unknown = evaluateLlmBudget(null);
+    const zero = evaluateLlmBudget(0);
+
+    expect(unknown).toEqual({
+      score: 0,
+      passed: false,
+      details: 'unknown calls (provider telemetry unavailable)',
+    });
+    expect(zero).toEqual({
+      score: 0,
+      passed: false,
+      details: '0 calls (out of budget)',
+    });
+    expect(unknown).not.toEqual(zero);
+  });
 });
 
 describe('evaluatePlaylistCase and aggregateEvalScores', () => {
@@ -911,6 +928,42 @@ describe('evaluatePlaylistCase and aggregateEvalScores', () => {
       expect(result.scores[name].score).toBe(0);
       expect(result.scores[name].passed).toBe(false);
     }
+  });
+
+  it('CA-1 & CA-2: forces llmBudget failed with score 0 when state is null while preserving call count details', () => {
+    const evalCase = createEvalCase({ targetTrackCount: 10 });
+
+    expect(evaluatePlaylistCase(evalCase, null).scores.llmBudget).toEqual({
+      score: 0,
+      passed: false,
+      details: 'unknown calls (provider telemetry unavailable)',
+    });
+    expect(evaluatePlaylistCase(evalCase, null, { llmCalls: null }).scores.llmBudget).toEqual({
+      score: 0,
+      passed: false,
+      details: 'unknown calls (provider telemetry unavailable)',
+    });
+    expect(evaluatePlaylistCase(evalCase, null, { llmCalls: 0 }).scores.llmBudget).toEqual({
+      score: 0,
+      passed: false,
+      details: '0 calls (out of budget)',
+    });
+
+    const failedWithOne = evaluatePlaylistCase(evalCase, null, { llmCalls: 1 });
+    expect(failedWithOne.overallScore).toBe(0);
+    expect(failedWithOne.scores.llmBudget).toMatchObject({
+      score: 0,
+      passed: false,
+    });
+    expect(failedWithOne.scores.llmBudget.details).toMatch(/1 call.*fail/i);
+
+    const failedWithTwo = evaluatePlaylistCase(evalCase, null, { llmCalls: 2 });
+    expect(failedWithTwo.overallScore).toBe(0);
+    expect(failedWithTwo.scores.llmBudget).toMatchObject({
+      score: 0,
+      passed: false,
+    });
+    expect(failedWithTwo.scores.llmBudget.details).toMatch(/2 calls.*fail/i);
   });
 
   it('CA-4: computes all 5 scores and arithmetic mean overallScore for a valid state', () => {

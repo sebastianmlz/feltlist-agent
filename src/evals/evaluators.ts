@@ -101,7 +101,10 @@ export function evaluatePreviewCoverage(
   return ratio(withPreview.length, tracks.length, 0.8);
 }
 
-export function evaluateLlmBudget(llmCalls: number): EvaluatorScore {
+export function evaluateLlmBudget(llmCalls: number | null): EvaluatorScore {
+  if (llmCalls === null) {
+    return { score: 0, passed: false, details: 'unknown calls (provider telemetry unavailable)' };
+  }
   if (llmCalls === 1) return { score: 1, passed: true, details: '1 call (optimal)' };
   if (llmCalls === 2) return { score: 0.5, passed: true, details: '2 calls (1 retry)' };
   return { score: 0, passed: false, details: `${llmCalls} calls (out of budget)` };
@@ -110,6 +113,7 @@ export function evaluateLlmBudget(llmCalls: number): EvaluatorScore {
 export function evaluatePlaylistCase(
   evalCase: PlaylistEvalCase,
   state: PlaylistGraphStateType | null,
+  { llmCalls = state?.metrics.llmCalls ?? null }: { llmCalls?: number | null } = {},
 ): { scores: CaseEvaluatorScores; overallScore: number } {
   const playlist = state?.finalPlaylist ?? null;
   const scores = {
@@ -117,9 +121,17 @@ export function evaluatePlaylistCase(
     resolutionRate: evaluateResolutionRate(state),
     noDuplicates: evaluateNoDuplicates(playlist),
     previewCoverage: evaluatePreviewCoverage(playlist),
-    llmBudget: evaluateLlmBudget(state?.metrics.llmCalls ?? 0),
+    llmBudget:
+      state === null && llmCalls !== null && llmCalls > 0
+        ? {
+            score: 0,
+            passed: false,
+            details: `${llmCalls} ${llmCalls === 1 ? 'call' : 'calls'} (case failed)`,
+          }
+        : evaluateLlmBudget(llmCalls),
   };
-  return { scores, overallScore: mean(EVALUATOR_NAMES.map((name) => scores[name].score)) };
+  const overallScore = state === null ? 0 : mean(EVALUATOR_NAMES.map((name) => scores[name].score));
+  return { scores, overallScore };
 }
 
 export function aggregateEvalScores(

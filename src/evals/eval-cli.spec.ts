@@ -131,6 +131,22 @@ describe('eval-playlists.cli', () => {
     expect(parsed.tag).toBeUndefined();
     expect(parsed.outPath).toBeUndefined();
     expect(parsed.baselinePath).toBeUndefined();
+    expect(parsed.requestTimeoutMs).toBeUndefined();
+  });
+
+  it('CA-3: parseEvalCliArgs supports --timeout-ms and --no-timeout and rejects conflicts or invalid values', () => {
+    expect(parseEvalCliArgs(['--timeout-ms', '15000']).requestTimeoutMs).toBe(15_000);
+    expect(parseEvalCliArgs(['--no-timeout']).requestTimeoutMs).toBeNull();
+
+    expect(() => parseEvalCliArgs(['--timeout-ms', '5000', '--no-timeout'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms'])).toThrow(/--timeout-ms/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '   '])).toThrow(/--timeout-ms/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '0'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '999'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '-5'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '12.5'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', 'fast'])).toThrow(/timeout/i);
+    expect(() => parseEvalCliArgs(['--timeout-ms', '2147483648'])).toThrow(/timeout/i);
   });
 
   it('CA-1 & CA-2: parseEvalCliArgs parses all supported flags together including zero delay', () => {
@@ -221,6 +237,48 @@ describe('eval-playlists.cli', () => {
     expect(summary).not.toContain('undefined');
   });
 
+  it('CA-2: formatEvalSummary indicates unknown LLM call cases when totalLlmCalls is null or unknownLlmCallCases > 0', () => {
+    const withUnknownTotal = createSampleReport({
+      totalLlmCalls: null,
+      unknownLlmCallCases: 2,
+    });
+    const unknownTotalSummary = formatEvalSummary(withUnknownTotal);
+    expect(unknownTotalSummary).toContain('LLM calls: unknown');
+    expect(unknownTotalSummary).toContain('2 unknown');
+    expect(unknownTotalSummary).not.toContain('LLM calls: null');
+
+    const withUnknown = createSampleReport({ totalLlmCalls: 1, unknownLlmCallCases: 2 });
+    expect(formatEvalSummary(withUnknown)).toContain('LLM calls: 1 (+2 unknown)');
+
+    const withZeroUnknown = createSampleReport({ totalLlmCalls: 2, unknownLlmCallCases: 0 });
+    const zeroSummary = formatEvalSummary(withZeroUnknown);
+    expect(zeroSummary).toContain('LLM calls: 2');
+    expect(zeroSummary).not.toContain('unknown');
+
+    const legacySummary = formatEvalSummary(createSampleReport({ totalLlmCalls: 1 }));
+    expect(legacySummary).toContain('LLM calls: 1');
+    expect(legacySummary).not.toContain('unknown');
+  });
+
+  it('CA-3: formatEvalSummary displays enforced and unlimited deadline configuration without undefined', () => {
+    const enforcedSummary = formatEvalSummary(
+      createSampleReport({ deadlineMode: 'enforced', requestTimeoutMs: 25_000 }),
+    );
+    expect(enforcedSummary).toMatch(/deadline|timeout/i);
+    expect(enforcedSummary).toContain('25000ms');
+    expect(enforcedSummary).not.toContain('undefined');
+
+    const unlimitedSummary = formatEvalSummary(
+      createSampleReport({ deadlineMode: 'unlimited', requestTimeoutMs: null }),
+    );
+    expect(unlimitedSummary).toMatch(/deadline|timeout/i);
+    expect(unlimitedSummary).toMatch(/unlimited/i);
+    expect(unlimitedSummary).not.toContain('undefined');
+
+    const legacySummary = formatEvalSummary(createSampleReport());
+    expect(legacySummary).not.toContain('undefined');
+  });
+
   it('CA-1: resolveEvalExitCode returns 1 when all executed cases failed', () => {
     const report = createSampleReport({ caseCount: 2, successCount: 0, errorCount: 2 });
 
@@ -275,6 +333,45 @@ describe('eval-compare.cli', () => {
     );
     expect(() => parseCompareCliArgs(['   ', 'b.json'])).toThrow(/baseline|candidate|path|empty/i);
     expect(() => parseCompareCliArgs(['a.json', ''])).toThrow(/baseline|candidate|path|empty/i);
+  });
+
+  it('CA-6: parseCompareCliArgs supports --include-incompatible before or after paths and rejects invalid usage', () => {
+    expect(
+      parseCompareCliArgs([
+        '--include-incompatible',
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+      ]),
+    ).toEqual({
+      baselinePath: '.evals/baseline.json',
+      candidatePath: '.evals/candidate.json',
+      includeIncompatible: true,
+    });
+
+    expect(
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--include-incompatible',
+      ]),
+    ).toEqual({
+      baselinePath: '.evals/baseline.json',
+      candidatePath: '.evals/candidate.json',
+      includeIncompatible: true,
+    });
+
+    expect(() => parseCompareCliArgs(['--include-incompatible'])).toThrow(
+      /baseline|candidate|usage|arguments/i,
+    );
+    expect(() => parseCompareCliArgs(['--include-incompatible', '.evals/baseline.json'])).toThrow(
+      /baseline|candidate|usage|arguments/i,
+    );
+    expect(() =>
+      parseCompareCliArgs(['--include-incompatible', 'a.json', 'b.json', 'c.json']),
+    ).toThrow(/baseline|candidate|usage|arguments/i);
+    expect(() => parseCompareCliArgs(['--unknown', 'a.json', 'b.json'])).toThrow(
+      /unknown|usage|arguments/i,
+    );
   });
 });
 

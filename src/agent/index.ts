@@ -14,4 +14,5 @@ export * from './nodes/fill-gaps.node';
 export * from './nodes/retry-budget';
 export * from './nodes/assemble-response.node';
 export * from './playlist.graph';
+export * from './graph-deadline';
 export * from './agent.module';

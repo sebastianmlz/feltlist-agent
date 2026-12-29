@@ -37,6 +37,7 @@ export type CaseEvaluatorScores = Record<EvaluatorName, EvaluatorScore>;
 
 export interface EvalCaseResult {
   caseId: string;
+  caseFingerprint?: string;
   prompt: string;
   language: EvalLanguage;
   status: 'ok' | 'error';
@@ -44,7 +45,7 @@ export interface EvalCaseResult {
   errorMessage?: string;
   latencyMs: number;
   metrics: {
-    llmCalls: number;
+    llmCalls: number | null;
     retryCount: number;
     proposedCount: number;
     resolvedCount: number;
@@ -70,7 +71,10 @@ export interface EvalRunReport {
   caseCount: number;
   successCount: number;
   errorCount: number;
-  totalLlmCalls: number;
+  totalLlmCalls: number | null;
+  unknownLlmCallCases?: number;
+  deadlineMode?: 'enforced' | 'unlimited';
+  requestTimeoutMs?: number | null;
   averageScores: EvaluatorSummaryScores;
   overallScore: number;
   cases: EvalCaseResult[];
