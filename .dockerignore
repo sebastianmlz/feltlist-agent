@@ -1,0 +1,16 @@
+.git
+.github
+.agents
+.codex
+.sdd
+node_modules
+dist
+docs
+specs
+test
+openapi
+*.md
+**/*.spec.ts
+vitest*.config.ts
+eslint.config.mjs
+.prettierrc
