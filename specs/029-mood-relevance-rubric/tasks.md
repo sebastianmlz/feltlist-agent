@@ -5,7 +5,7 @@
 
 ## Tareas
 
-- [ ] **T1 — Contrato de rúbrica humana, ejemplos sintéticos, validación Zod y resumen con desacuerdos**
+- [x] **T1 — Contrato de rúbrica humana, ejemplos sintéticos, validación Zod y resumen con desacuerdos**
   - `cubre:` CA-1, CA-2, CA-4
   - `archivos:` `src/evals/mood-rubric.types.ts`, `src/evals/mood-rubric.ts`, `src/evals/mood-rubric.spec.ts`
   - `complejidad:` media
