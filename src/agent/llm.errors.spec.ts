@@ -35,6 +35,21 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const FORBIDDEN_GEMINI_SCHEMA_KEYS = new Set([
+  '$schema',
+  'additionalProperties',
+  'minLength',
+  'maxLength',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'minItems',
+  'maxItems',
+  'pattern',
+  'format',
+]);
+
 function collectForbiddenKeys(node: unknown, path = '$root'): string[] {
   if (Array.isArray(node)) {
     return node.flatMap((item, index) => collectForbiddenKeys(item, `${path}[${index}]`));
@@ -45,7 +60,7 @@ function collectForbiddenKeys(node: unknown, path = '$root'): string[] {
   const found: string[] = [];
   for (const [key, value] of Object.entries(node)) {
     const nextPath = `${path}.${key}`;
-    if (key === '$schema' || key === 'additionalProperties') {
+    if (FORBIDDEN_GEMINI_SCHEMA_KEYS.has(key)) {
       found.push(nextPath);
     }
     found.push(...collectForbiddenKeys(value, nextPath));
@@ -163,33 +178,23 @@ describe('toGeminiJsonSchema', () => {
     const constraintProps = constraints['properties'] as Record<string, JsonRecord>;
     expect(constraintProps['targetDurationSec']).toEqual({
       type: 'integer',
-      minimum: 180,
-      maximum: 14_400,
       nullable: true,
     });
     expect(constraintProps['targetTrackCount']).toEqual({
       type: 'integer',
-      minimum: 1,
-      maximum: 50,
       nullable: true,
     });
     expect(constraintProps['seedArtists']).toEqual({
       type: 'array',
-      maxItems: 10,
       items: {
         type: 'string',
-        minLength: 1,
-        maxLength: 120,
       },
       nullable: true,
     });
     expect(constraintProps['excludedArtists']).toEqual({
       type: 'array',
-      maxItems: 10,
       items: {
         type: 'string',
-        minLength: 1,
-        maxLength: 120,
       },
       nullable: true,
     });
@@ -209,19 +214,15 @@ describe('toGeminiJsonSchema', () => {
     });
     expect(constraintProps['moodTags']).toEqual({
       type: 'array',
-      minItems: 1,
-      maxItems: 8,
       items: {
         type: 'string',
-        minLength: 1,
-        maxLength: 40,
       },
     });
 
     const proposedTracks = planProps['proposedTracks'] as JsonRecord;
     expect(proposedTracks['type']).toBe('array');
-    expect(proposedTracks['minItems']).toBe(1);
-    expect(proposedTracks['maxItems']).toBe(75);
+    expect(proposedTracks['minItems']).toBeUndefined();
+    expect(proposedTracks['maxItems']).toBeUndefined();
     expect(proposedTracks['items']).toMatchObject({
       type: 'object',
       required: ['artist', 'title', 'reason'],
@@ -247,12 +248,11 @@ describe('toGeminiJsonSchema', () => {
     expect(collectForbiddenKeys(normalized)).toEqual([]);
 
     const props = normalized['properties'] as Record<string, JsonRecord>;
-    expect(props['playlistName']).toEqual({ type: 'string', minLength: 1 });
+    expect(props['playlistName']).toEqual({ type: 'string' });
     expect(props['tags']).toEqual({ type: 'array', items: { type: 'string' } });
     expect(props['allowExplicit']).toEqual({ type: 'boolean' });
     expect(props['invertedAnyOf']).toEqual({
       type: 'string',
-      minLength: 1,
       nullable: true,
     });
     expect(props['nullableTypeArray']).toEqual({
@@ -261,7 +261,6 @@ describe('toGeminiJsonSchema', () => {
     });
     expect(props['describedNullable']).toEqual({
       type: 'string',
-      minLength: 1,
       nullable: true,
       description: 'Optional curator note',
     });
