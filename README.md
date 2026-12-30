@@ -142,6 +142,20 @@ pnpm dev
 
 The API listens on `http://localhost:3001` by default. Environment variables are validated at startup with Zod in `src/config/`.
 
+## Deploy (Vercel Container Runtime)
+
+The repository includes a multi-stage `Dockerfile` and `vercel.json` (`"framework": "container"`, region `iad1`) for Vercel Container Runtime (Fluid Compute).
+
+Required production environment variables in Vercel:
+
+- `NODE_ENV=production`
+- `GEMINI_API_KEY=<your-gemini-api-key>`
+- `CORS_ORIGINS=https://<your-feltlist-web-domain>` (comma-separated, no trailing slash or wildcards)
+- `TRUST_PROXY_HOPS=1` (default in production)
+- Optional: `GEMINI_MODEL`, `REQUEST_TIMEOUT_MS`, `MAX_CONCURRENT_GENERATIONS`, `GEMINI_BUDGET_MAX_CALLS`
+
+Verify after deploy: `GET /health` and `GET /health/ready`.
+
 ## Tests and evals
 
 The unit suite (854 tests) and E2E suite (44 tests) run offline with mocked boundaries and a guard over `globalThis.fetch`, so they never call Gemini, Deezer or iTunes.
