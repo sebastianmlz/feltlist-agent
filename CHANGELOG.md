@@ -4,6 +4,29 @@ All notable changes to `feltlist-agent` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-30
+
+Post-MVP backend hardening, operational maturity, API contract guarantees, and evaluation reliability release (epic `#124`, specs `020`–`029`).
+
+### Added
+- **Deadline budgets and client disconnect cancellation (`020-deadline-budget-and-cancellation`):** reserved assembly budget during iTunes fallback, bounded `fill_gaps` retry timeout preserving valid first-pass tracks, and automatic graph cancellation on premature HTTP client disconnect.
+- **Credited artist exclusions and strict clean previews (`021-filtering-and-clean-policy`):** shared `feat.` / `ft.` credited artist extraction across filtering and evals, and strict `explicit === false` requirement for iTunes audio previews in clean playlists.
+- **Additive API contract and OpenAPI validation (`022-api-contract-and-openapi`):** additive `fulfillment` status (`complete` / `partial` with unmet target details), `metrics.retryOutcome`, unified Unicode code-point prompt length limits, documented `429` (`RATE_LIMITED` vs `LLM_QUOTA_EXCEEDED`) and `500` responses, and offline E2E validation against `openapi/openapi.json`.
+- **Production structured logging and stage metrics (`023-production-logging-and-stage-metrics`):** `AsyncLocalStorage` `requestId` correlation, allowlisted JSON logs stripping query params and upstream free-text in production, and bounded per-stage latency and degradation metrics.
+- **Global concurrency, shared Gemini budget, and Deezer cooldown (`024-concurrency-and-provider-rate-limits`):** per-process `MAX_CONCURRENT_GENERATIONS` admission guard (`503 CAPACITY_EXCEEDED`), shared Gemini call budget, and bounded Deezer cooldown on `429`/quota responses.
+- **Combined-fit event loop budget (`025-combined-fit-event-loop-budget`):** reproducible offline benchmark (`pnpm bench:fit`) and TypedArray bounded-work optimization for `chooseSubset`.
+- **Evaluation reliability and HTTP parity (`026-evals-reliability-and-parity`):** provider-boundary Gemini call tracking on failed runs, shared HTTP deadline semantics in evals, dual-identity duplicate checks, and case-definition fingerprint warnings in `eval:compare`.
+- **Catalog and config hardening (`027-catalog-and-config-hardening`):** distinction between empty vs all-invalid Deezer payloads (`503 CATALOG_UNAVAILABLE`), ISO 3901 ISRC validation before deduplication, zero-duration track exclusion policy, and `CORS_ORIGINS` URL canonicalization.
+- **Operational maturity and final attribution (`028-operational-maturity-and-attribution`):** graceful shutdown drain (`AppShutdownService`), `GET /health/ready` readiness probe, and surviving-track media attribution separated from batch activity.
+- **Human mood relevance rubric (`029-mood-relevance-rubric`):** versioned human mood relevance rubric, disagreement policy, and side-by-side comparison CLI integration without extra Gemini calls.
+- **Catalog smoke CLI (`#97`):** `pnpm smoke:catalog` script for manual live Deezer/iTunes verification.
+
+### Fixed
+- **Track matcher live/subtitle variants (`#96`):** tightened matching against unintended live and subtitle track variants.
+
+### Changed
+- Updated NestJS, SWC, ESLint, and dev dependencies (`#132`–`#136`).
+
 ## [1.0.0] - 2026-12-26
 
 First public MVP release of `feltlist-agent`, with the frozen OpenAPI 3.0 contract at `openapi/openapi.json` for `feltlist-web`.
