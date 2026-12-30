@@ -178,6 +178,7 @@ specs/         Feature specifications (001 through 019)
 ## Documentation
 
 - [Architecture & Business Rules](docs/architecture.md)
+- [Mood Relevance Rubric (Human Eval)](docs/mood-relevance-rubric.md)
 - [Spec-Driven Development (SDD) & Multi-Agent Flow](docs/sdd.md)
 - [Git Workflow, Issues, Commits & PRs](docs/git.md)
 - [Local Setup](docs/setup.md)
