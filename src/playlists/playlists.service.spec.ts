@@ -10,7 +10,7 @@ import {
   type PlaylistGraphStateType,
 } from '@/agent';
 import { DEEZER_ATTRIBUTION } from '@/catalog';
-import { DomainException } from '@/common';
+import { AppShutdownService, DomainException } from '@/common';
 import { AppConfigService, parseEnv } from '@/config';
 import type { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
 import { GenerationLimiterService } from './generation-limiter.service';
@@ -123,6 +123,7 @@ describe('PlaylistsService', () => {
   const runMock = vi.fn<PlaylistGraphRunner['run']>();
   let service: PlaylistsService;
   let generationLimiter: GenerationLimiterService;
+  let shutdown: AppShutdownService;
   let budgetNowMs = 1_700_000_000_000;
 
   async function createService(envOverrides: Record<string, string | undefined> = {}) {
@@ -132,11 +133,13 @@ describe('PlaylistsService', () => {
         MAX_CONCURRENT_GENERATIONS: '2',
         GEMINI_BUDGET_WINDOW_MS: '60000',
         GEMINI_BUDGET_MAX_CALLS: '5',
+        SHUTDOWN_DRAIN_TIMEOUT_MS: '500',
         ...envOverrides,
       }),
     );
     const moduleRef = await Test.createTestingModule({
       providers: [
+        AppShutdownService,
         PlaylistsService,
         GenerationLimiterService,
         GeminiBudgetService,
@@ -159,6 +162,7 @@ describe('PlaylistsService', () => {
       service: moduleRef.get(PlaylistsService),
       generationLimiter: moduleRef.get(GenerationLimiterService),
       geminiBudget: moduleRef.get(GeminiBudgetService),
+      shutdown: moduleRef.get(AppShutdownService),
     };
   }
 
@@ -169,6 +173,7 @@ describe('PlaylistsService', () => {
     const created = await createService();
     service = created.service;
     generationLimiter = created.generationLimiter;
+    shutdown = created.shutdown;
   });
 
   afterEach(() => {
@@ -632,6 +637,174 @@ describe('PlaylistsService', () => {
       ).resolves.toBe(playlist);
       expect(runMock).toHaveBeenCalledTimes(1);
       expect(localLimiter.inFlight).toBe(0);
+    });
+  });
+
+  describe('shutdown drain and cancellation (CA-3)', () => {
+    it('CA-3: rejects new generations immediately with 503 SERVICE_UNAVAILABLE during shutdown without invoking graphRunner or acquiring permits', async () => {
+      await shutdown.beginShutdown('SIGTERM');
+
+      const caught: unknown = await service
+        .generate({ prompt: 'arrives after shutdown started' })
+        .catch((err: unknown) => err);
+
+      expect(caught).toBeInstanceOf(DomainException);
+      const domainError = caught as DomainException;
+      expect(domainError.code).toBe('SERVICE_UNAVAILABLE');
+      expect(domainError.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+      expect(runMock).not.toHaveBeenCalled();
+      expect(generationLimiter.inFlight).toBe(0);
+      expect(shutdown.inFlight).toBe(0);
+    });
+
+    it('CA-3: allows an active generation to finish before drain timeout while rejecting new requests with 503 SERVICE_UNAVAILABLE', async () => {
+      const playlist = createAssembledPlaylist();
+      let resolveActive: ((value: PlaylistGraphStateType) => void) | undefined;
+
+      runMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveActive = resolve;
+          }),
+      );
+
+      const activePromise = service.generate({ prompt: 'in-flight before shutdown' });
+      expect(generationLimiter.inFlight).toBe(1);
+      expect(shutdown.inFlight).toBe(1);
+
+      const drainPromise = shutdown.beginShutdown('SIGTERM');
+
+      const rejectedDuringDrain: unknown = await service
+        .generate({ prompt: 'new request during drain' })
+        .catch((err: unknown) => err);
+
+      expect(rejectedDuringDrain).toBeInstanceOf(DomainException);
+      const domainError = rejectedDuringDrain as DomainException;
+      expect(domainError.code).toBe('SERVICE_UNAVAILABLE');
+      expect(domainError.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+      expect(runMock).toHaveBeenCalledTimes(1);
+
+      resolveActive?.(createGraphState('in-flight before shutdown', playlist));
+      await expect(activePromise).resolves.toBe(playlist);
+      await drainPromise;
+
+      expect(shutdown.abortSignal.aborted).toBe(false);
+      expect(generationLimiter.inFlight).toBe(0);
+      expect(shutdown.inFlight).toBe(0);
+    });
+
+    it('CA-3: cancels an active generation with 503 SERVICE_UNAVAILABLE when shutdown drain timeout expires and releases permits', async () => {
+      vi.useFakeTimers();
+      const created = await createService({
+        SHUTDOWN_DRAIN_TIMEOUT_MS: '200',
+        REQUEST_TIMEOUT_MS: '5000',
+      });
+      const localService = created.service;
+      const localLimiter = created.generationLimiter;
+      const localShutdown = created.shutdown;
+
+      let capturedSignal: AbortSignal | undefined;
+      let rejectLate: ((reason?: unknown) => void) | undefined;
+
+      runMock.mockImplementationOnce((_prompt, options) => {
+        capturedSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        });
+      });
+
+      let settled = false;
+      const activePromise = localService
+        .generate({ prompt: 'hangs beyond shutdown drain timeout' })
+        .catch((err: unknown) => err)
+        .finally(() => {
+          settled = true;
+        });
+
+      expect(localLimiter.inFlight).toBe(1);
+      expect(localShutdown.inFlight).toBe(1);
+
+      const drainPromise = localShutdown.beginShutdown('SIGTERM');
+
+      await vi.advanceTimersByTimeAsync(199);
+      expect(settled).toBe(false);
+      expect(localShutdown.abortSignal.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const settledBeforeRequestTimeout = settled;
+      if (!settled) {
+        // Avoid hanging before T3 is implemented; let request timeout settle the test.
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+
+      const caught = await activePromise;
+      await drainPromise;
+
+      expect(settledBeforeRequestTimeout).toBe(true);
+      expect(localShutdown.abortSignal.aborted).toBe(true);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(caught).toBeInstanceOf(DomainException);
+      const domainError = caught as DomainException;
+      expect(domainError.code).toBe('SERVICE_UNAVAILABLE');
+      expect(domainError.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+      expect(localLimiter.inFlight).toBe(0);
+      expect(localShutdown.inFlight).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      rejectLate?.(new Error('late shutdown abort'));
+      await Promise.resolve();
+    });
+
+    it('CA-3: preserves client AbortError instead of 503 SERVICE_UNAVAILABLE when client disconnects before drain timeout expires', async () => {
+      vi.useFakeTimers();
+      const created = await createService({
+        SHUTDOWN_DRAIN_TIMEOUT_MS: '500',
+        REQUEST_TIMEOUT_MS: '5000',
+      });
+      const localService = created.service;
+      const localLimiter = created.generationLimiter;
+      const localShutdown = created.shutdown;
+
+      const clientController = new AbortController();
+      let rejectLate: ((reason?: unknown) => void) | undefined;
+
+      runMock.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectLate = reject;
+          }),
+      );
+
+      const activePromise = localService
+        .generate(
+          { prompt: 'client disconnects while draining' },
+          { signal: clientController.signal },
+        )
+        .catch((err: unknown) => err);
+
+      expect(localLimiter.inFlight).toBe(1);
+      expect(localShutdown.inFlight).toBe(1);
+
+      const drainPromise = localShutdown.beginShutdown('SIGTERM');
+
+      await vi.advanceTimersByTimeAsync(50);
+      clientController.abort();
+
+      const caught = await activePromise;
+      await drainPromise;
+
+      expect(caught).toMatchObject({ name: 'AbortError' });
+      expect(caught).not.toBeInstanceOf(DomainException);
+      expect(localShutdown.abortSignal.aborted).toBe(false);
+      expect(localLimiter.inFlight).toBe(0);
+      expect(localShutdown.inFlight).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      rejectLate?.(new Error('late client abort'));
+      await Promise.resolve();
     });
   });
 });

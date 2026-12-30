@@ -17,7 +17,7 @@
   - `complejidad:` media
   - Qué cambia y por qué: Agrega `SHUTDOWN_DRAIN_TIMEOUT_MS` (`100..120000`, default `15000`) en `env.schema.ts`, `AppConfigService` y `.env.example`. Crea `AppShutdownService` con `BeforeApplicationShutdown`, seguimiento de operaciones activas, drenaje acotado y `abortSignal` al vencer el plazo; lo exporta desde `ObservabilityModule` y habilita `app.enableShutdownHooks()` en `src/main.ts`. No toca `ERROR_CODES` ni Swagger aún para mantener verde el snapshot de OpenAPI en E2E.
 
-- [ ] **T3 — Wire readiness probe `/health/ready`, playlist drain rejection/cancellation, and export OpenAPI (#122)**
+- [x] **T3 — Wire readiness probe `/health/ready`, playlist drain rejection/cancellation, and export OpenAPI (#122)**
   - `cubre:` CA-2, CA-3
   - `archivos:` `src/common/errors.ts`, `src/health/health.dto.ts`, `src/health/health.controller.ts`, `src/health/health.controller.spec.ts`, `src/health/index.ts`, `src/playlists/generation-limiter.service.ts`, `src/playlists/generation-limiter.service.spec.ts`, `src/playlists/playlists.service.ts`, `src/playlists/playlists.service.spec.ts`, `src/playlists/playlists.controller.ts`, `openapi/openapi.json`
   - `complejidad:` alta

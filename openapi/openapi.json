@@ -37,6 +37,38 @@
         ]
       }
     },
+    "/health/ready": {
+      "get": {
+        "operationId": "HealthController_getReadiness",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponseDto"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service is shutting down and not accepting new traffic",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelopeDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Service readiness probe for accepting traffic",
+        "tags": [
+          "health"
+        ]
+      }
+    },
     "/playlists/generate": {
       "post": {
         "operationId": "PlaylistsController_generate",
@@ -370,7 +402,7 @@
             }
           },
           "503": {
-            "description": "LLM, catalog, or process concurrency capacity unavailable",
+            "description": "LLM, catalog, process concurrency capacity unavailable, or service shutting down/draining",
             "headers": {
               "X-Request-Id": {
                 "description": "Correlation ID echoed from the request or generated as a UUID",
@@ -402,6 +434,16 @@
                       "error": {
                         "code": "CAPACITY_EXCEEDED",
                         "message": "Too many concurrent playlist generations in progress",
+                        "requestId": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
+                      }
+                    }
+                  },
+                  "serviceShuttingDown": {
+                    "summary": "Service is shutting down or draining in-flight generations",
+                    "value": {
+                      "error": {
+                        "code": "SERVICE_UNAVAILABLE",
+                        "message": "Service is shutting down and not accepting new playlist generations",
                         "requestId": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
                       }
                     }
@@ -492,6 +534,93 @@
           "status",
           "version",
           "uptimeSec"
+        ]
+      },
+      "ReadinessResponseDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "ready",
+            "enum": [
+              "ready"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "example": "1.0.0"
+          },
+          "uptimeSec": {
+            "type": "number",
+            "example": 42,
+            "description": "Process uptime in whole seconds"
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "uptimeSec"
+        ]
+      },
+      "ErrorDetailDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "VALIDATION_ERROR",
+              "LLM_QUOTA_EXCEEDED",
+              "LLM_UNAVAILABLE",
+              "CATALOG_UNAVAILABLE",
+              "CAPACITY_EXCEEDED",
+              "SERVICE_UNAVAILABLE",
+              "INSUFFICIENT_TRACKS",
+              "RATE_LIMITED",
+              "REQUEST_TIMEOUT",
+              "NOT_FOUND",
+              "INTERNAL_ERROR"
+            ],
+            "example": "VALIDATION_ERROR"
+          },
+          "message": {
+            "type": "string",
+            "example": "Validation failed"
+          },
+          "requestId": {
+            "type": "string",
+            "example": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
+          },
+          "details": {
+            "description": "Optional structured error details (e.g., validation error list or domain diagnostic metadata)",
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": true
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "requestId"
+        ]
+      },
+      "ErrorEnvelopeDto": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetailDto"
+          }
+        },
+        "required": [
+          "error"
         ]
       },
       "GeneratePlaylistRequestDto": {
@@ -846,66 +975,6 @@
           "attribution",
           "metrics",
           "tracks"
-        ]
-      },
-      "ErrorDetailDto": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string",
-            "enum": [
-              "VALIDATION_ERROR",
-              "LLM_QUOTA_EXCEEDED",
-              "LLM_UNAVAILABLE",
-              "CATALOG_UNAVAILABLE",
-              "CAPACITY_EXCEEDED",
-              "INSUFFICIENT_TRACKS",
-              "RATE_LIMITED",
-              "REQUEST_TIMEOUT",
-              "NOT_FOUND",
-              "INTERNAL_ERROR"
-            ],
-            "example": "VALIDATION_ERROR"
-          },
-          "message": {
-            "type": "string",
-            "example": "Validation failed"
-          },
-          "requestId": {
-            "type": "string",
-            "example": "8b2c4e2a-5f2b-4d7c-9c2a-1e8b3c4d5e6f"
-          },
-          "details": {
-            "description": "Optional structured error details (e.g., validation error list or domain diagnostic metadata)",
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": true
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            ]
-          }
-        },
-        "required": [
-          "code",
-          "message",
-          "requestId"
-        ]
-      },
-      "ErrorEnvelopeDto": {
-        "type": "object",
-        "properties": {
-          "error": {
-            "$ref": "#/components/schemas/ErrorDetailDto"
-          }
-        },
-        "required": [
-          "error"
         ]
       }
     }

@@ -5,7 +5,7 @@ import {
   runPlaylistGraphWithDeadline,
   type GeminiBudgetConsumer,
 } from '@/agent';
-import { DomainException } from '@/common';
+import { AppShutdownService, DomainException } from '@/common';
 import { AppConfigService } from '@/config';
 import type { GeneratePlaylistRequestDto } from './dto/generate-playlist-request.dto';
 import type { GeneratePlaylistResponseDto } from './dto/generate-playlist-response.dto';
@@ -19,6 +19,50 @@ function clientDisconnected(): DOMException {
   return new DOMException('Client disconnected', 'AbortError');
 }
 
+function serviceShuttingDownError(): DomainException {
+  return new DomainException(
+    'SERVICE_UNAVAILABLE',
+    'Service is shutting down and not accepting new playlist generations',
+    HttpStatus.SERVICE_UNAVAILABLE,
+  );
+}
+
+function linkAbortSignals(
+  clientSignal?: AbortSignal,
+  shutdownSignal?: AbortSignal,
+): { signal?: AbortSignal; cleanup: () => void } {
+  if (!clientSignal && !shutdownSignal) {
+    return { signal: undefined, cleanup: () => undefined };
+  }
+  if (!shutdownSignal) {
+    return { signal: clientSignal, cleanup: () => undefined };
+  }
+  if (!clientSignal) {
+    return { signal: shutdownSignal, cleanup: () => undefined };
+  }
+
+  const controller = new AbortController();
+  const onClientAbort = () => controller.abort(clientSignal.reason);
+  const onShutdownAbort = () => controller.abort(shutdownSignal.reason);
+
+  if (clientSignal.aborted) {
+    onClientAbort();
+  } else if (shutdownSignal.aborted) {
+    onShutdownAbort();
+  } else {
+    clientSignal.addEventListener('abort', onClientAbort, { once: true });
+    shutdownSignal.addEventListener('abort', onShutdownAbort, { once: true });
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clientSignal.removeEventListener('abort', onClientAbort);
+      shutdownSignal.removeEventListener('abort', onShutdownAbort);
+    },
+  };
+}
+
 @Injectable()
 export class PlaylistsService {
   constructor(
@@ -29,23 +73,35 @@ export class PlaylistsService {
     @Optional()
     @Inject(GeminiBudgetService)
     private readonly geminiBudget?: GeminiBudgetConsumer,
+    @Optional()
+    @Inject(AppShutdownService)
+    private readonly shutdown?: AppShutdownService,
   ) {}
 
   async generate(
     dto: GeneratePlaylistRequestDto,
     options?: GeneratePlaylistOptions,
   ): Promise<GeneratePlaylistResponseDto> {
+    if (this.shutdown?.isShuttingDown) {
+      throw serviceShuttingDownError();
+    }
+
     const signal = options?.signal;
     if (signal?.aborted) throw clientDisconnected();
 
     const release = this.generationLimiter.tryAcquire();
     if (!release) {
+      if (this.shutdown?.isShuttingDown) {
+        throw serviceShuttingDownError();
+      }
       throw new DomainException(
         'CAPACITY_EXCEEDED',
         'Too many concurrent playlist generations in progress',
         HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
+
+    const linked = linkAbortSignals(signal, this.shutdown?.abortSignal);
 
     try {
       const budgetCheck = this.geminiBudget?.checkAvailability();
@@ -59,8 +115,18 @@ export class PlaylistsService {
         );
       }
 
-      return await this.runWithTimeoutAndCancellation(dto.prompt, signal);
+      return await this.runWithTimeoutAndCancellation(dto.prompt, linked.signal);
+    } catch (error) {
+      if (this.shutdown?.abortSignal.aborted && !signal?.aborted) {
+        throw new DomainException(
+          'SERVICE_UNAVAILABLE',
+          'Playlist generation cancelled due to application shutdown',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
+      throw error;
     } finally {
+      linked.cleanup();
       release();
     }
   }
