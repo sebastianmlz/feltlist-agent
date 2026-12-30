@@ -23,10 +23,27 @@ function normalize(value: unknown): unknown {
   return isRecord(value) ? normalizeObject(value) : value;
 }
 
+// Gemini's constrained decoding rejects schemas whose length/range/pattern bounds explode FSM states;
+// all of these bounds are still enforced locally by Zod in validateStructuredOutput.
+const GEMINI_STRIPPED_SCHEMA_KEYS = new Set([
+  '$schema',
+  'additionalProperties',
+  'minLength',
+  'maxLength',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'minItems',
+  'maxItems',
+  'pattern',
+  'format',
+]);
+
 function normalizeObject(node: JsonRecord): JsonRecord {
   const normalized = Object.fromEntries(
     Object.entries(node)
-      .filter(([key]) => key !== '$schema' && key !== 'additionalProperties')
+      .filter(([key]) => !GEMINI_STRIPPED_SCHEMA_KEYS.has(key))
       .map(([key, value]) => [key, normalize(value)] as const),
   );
   const { anyOf, type } = normalized;

@@ -172,8 +172,8 @@ describe('GeminiLlmProvider', () => {
     expect(passedSchema).toEqual({
       type: 'object',
       properties: {
-        mood: { type: 'string', minLength: 1 },
-        trackCount: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        mood: { type: 'string' },
+        trackCount: { type: 'integer' },
       },
       required: ['mood', 'trackCount'],
     });
