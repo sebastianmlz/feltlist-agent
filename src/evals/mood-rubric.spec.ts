@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { EVAL_DATASET_VERSION, PLAYLIST_EVAL_DATASET } from './dataset';
@@ -623,5 +625,53 @@ describe('mood rubric public types', () => {
       [report: HumanReviewReport, options?: SummarizeHumanReviewOptions | undefined]
     >();
     expectTypeOf(summarizeHumanReviewReport).returns.toEqualTypeOf<HumanReviewSummary>();
+  });
+});
+
+describe('docs/mood-relevance-rubric.md', () => {
+  let globalFetchSpy: MockInstance<typeof globalThis.fetch>;
+
+  beforeEach(() => {
+    globalFetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected network call in mood-rubric.spec.ts'));
+  });
+
+  afterEach(() => {
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('CA-1 & CA-4: documents rubric/dataset versions, all 3 dimensions, disagreement policy, and the contrasted structural-tie example', () => {
+    const docPath = resolve(__dirname, '../../docs/mood-relevance-rubric.md');
+    const doc = readFileSync(docPath, 'utf8');
+
+    // Dataset and rubric versions
+    expect(doc).toContain(EVAL_DATASET_VERSION);
+    expect(doc).toMatch(/EVAL_DATASET_VERSION|datasetVersion|versión del dataset/i);
+    expect(doc).toContain(MOOD_RELEVANCE_RUBRIC_VERSION);
+    expect(doc).toMatch(/MOOD_RELEVANCE_RUBRIC_VERSION|rubricVersion|versión de la rúbrica/i);
+
+    // All 3 rubric dimensions
+    for (const dimension of HUMAN_RUBRIC_DIMENSIONS) {
+      expect(doc).toContain(dimension);
+    }
+
+    // Disagreement policy and default spread threshold
+    expect(doc).toMatch(/desacuerdos?|disagreements?/i);
+    expect(doc).toMatch(/disagreementThreshold|DEFAULT_DISAGREEMENT_SPREAD_THRESHOLD/);
+    expect(doc).toContain('disagreementNote');
+    expect(doc).toMatch(new RegExp(`\\b${DEFAULT_DISAGREEMENT_SPREAD_THRESHOLD}\\b`));
+
+    // Contrasted structural-tie example with differing human relevance
+    const pair = MOOD_RELEVANCE_SYNTHETIC_EXAMPLES.filter(
+      (example) => example.pairGroupId === 'focus-30min-structural-tie',
+    );
+    expect(pair).toHaveLength(2);
+    expect(doc).toContain('focus-30min-structural-tie');
+    expect(doc).toContain('duration-30min-focus-en');
+    expect(doc).toMatch(/high-relevance/i);
+    expect(doc).toMatch(/low-relevance/i);
+    expect(doc).toMatch(/empate estructural|structural[- ]tie/i);
   });
 });

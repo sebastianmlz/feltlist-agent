@@ -21,7 +21,7 @@
     - **Tester:** crea `src/evals/mood-rubric-compare.spec.ts` incluyendo la prueba con dobles locales (`runPlaylistEvalSuite` + `createTrackingLlmProvider`) de dos playlists con idénticas métricas estructurales (`1.0000` en los 5 evaluadores, `llmCalls: 1`) y relevancia humana distinta, verificando delta técnico `0`, deltas humanos por dimensión, detección en `structuralTieRelevanceDiffCaseIds`, formato separado en `formatSideBySideComparisonReport` y cero llamadas adicionales a Gemini; además cubre `dataset_version_mismatch`, `rubric_version_mismatch`, `eval_run_id_mismatch`, `human_dataset_version_mismatch`, `caseFingerprint` (`compatible`/`modified`/`unverified`), `includeIncompatible` y cero casos comunes/compatibles. Extiende `src/evals/eval-cli.spec.ts` con pruebas de `--baseline-human` / `--candidate-human` y las nuevas exportaciones del barrel `src/evals/index.ts`.
     - **Implementador:** implementa `src/evals/mood-rubric-compare.ts`, añade soporte opcional de `--baseline-human` y `--candidate-human` + `readHumanReviewReport` en `src/evals/eval-compare.cli.ts` sin romper el uso previo de `pnpm eval:compare`, y re-exporta los nuevos módulos de librería en `src/evals/index.ts`.
 
-- [ ] **T3 — Documentación de la rúbrica, criterios, desacuerdos y versión del dataset**
+- [x] **T3 — Documentación de la rúbrica, criterios, desacuerdos y versión del dataset**
   - `cubre:` CA-1, CA-4
   - `archivos:` `docs/mood-relevance-rubric.md`, `README.md`, `src/evals/mood-rubric.spec.ts`
   - `complejidad:` baja
