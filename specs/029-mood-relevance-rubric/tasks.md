@@ -28,3 +28,9 @@
   - Qué cambia y por qué:
     - **Tester:** añade en `src/evals/mood-rubric.spec.ts` una prueba offline que lee `docs/mood-relevance-rubric.md` y verifica que documenta `EVAL_DATASET_VERSION`, `MOOD_RELEVANCE_RUBRIC_VERSION`, las 3 dimensiones (`moodFit`, `activityFit`, `coherence`), la política de desacuerdos y el ejemplo contrastado de empate estructural con relevancia diferente.
     - **Implementador:** redacta `docs/mood-relevance-rubric.md` con criterios, anclas `1..5`, ejemplos sintéticos, reglas de registro y resolución de desacuerdos, versión del dataset y guía de uso de `pnpm eval:compare` con revisiones humanas, y enlaza el documento en `README.md`.
+
+- [x] **T4 — Validar `caseId` y `caseFingerprint` humanos contra el `EvalRunReport` enlazado en `collectLinkageWarnings` (Gate 2 hallazgo #2)**
+  - `cubre:` CA-2, CA-5
+  - `archivos:` `src/evals/mood-rubric.types.ts`, `src/evals/mood-rubric-compare.ts`, `src/evals/mood-rubric-compare.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: Hallazgo #2 de la auditoría de rama: en `collectLinkageWarnings` (invocado por `compareTechnicalAndHumanReports`), validar además por cada `caseId` presente en el reporte humano (baseline y candidate): (a) si el `caseId` humano no existe en `technical.cases`, emitir una advertencia estructurada `human_case_missing_in_technical` (sin romper la comparación); (b) si tanto la revisión humana como el caso técnico tienen `caseFingerprint` definido y difieren, emitir una advertencia estructurada `human_case_fingerprint_mismatch`. Agregar ambos códigos al union `HumanComparisonWarningCode` en `src/evals/mood-rubric.types.ts` y cubrir ambos casos en `src/evals/mood-rubric-compare.spec.ts`.

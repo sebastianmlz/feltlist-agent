@@ -215,6 +215,40 @@ function collectLinkageWarnings(
         message: `${label} human review datasetVersion (${pair.human.datasetVersion}) does not match technical datasetVersion (${pair.technical.datasetVersion}).`,
       });
     }
+
+    const techCasesById = new Map(pair.technical.cases.map((c) => [c.caseId, c]));
+    const missingInTechnical = new Set<string>();
+    const fingerprintMismatch = new Set<string>();
+
+    for (const review of pair.human.reviews) {
+      const techCase = techCasesById.get(review.caseId);
+      if (!techCase) {
+        missingInTechnical.add(review.caseId);
+        continue;
+      }
+      if (
+        review.caseFingerprint !== undefined &&
+        techCase.caseFingerprint !== undefined &&
+        review.caseFingerprint !== techCase.caseFingerprint
+      ) {
+        fingerprintMismatch.add(review.caseId);
+      }
+    }
+
+    if (missingInTechnical.size > 0) {
+      warnings.push({
+        code: 'human_case_missing_in_technical',
+        message: `${label} human review contains cases missing from the technical report.`,
+        caseIds: [...missingInTechnical],
+      });
+    }
+    if (fingerprintMismatch.size > 0) {
+      warnings.push({
+        code: 'human_case_fingerprint_mismatch',
+        message: `${label} human review case fingerprints do not match the technical report.`,
+        caseIds: [...fingerprintMismatch],
+      });
+    }
   }
 
   return warnings;

@@ -119,7 +119,9 @@ export type HumanComparisonWarningCode =
   | 'no_common_cases'
   | 'no_compatible_cases'
   | 'eval_run_id_mismatch'
-  | 'human_dataset_version_mismatch';
+  | 'human_dataset_version_mismatch'
+  | 'human_case_missing_in_technical'
+  | 'human_case_fingerprint_mismatch';
 
 export interface HumanComparisonWarning {
   code: HumanComparisonWarningCode;

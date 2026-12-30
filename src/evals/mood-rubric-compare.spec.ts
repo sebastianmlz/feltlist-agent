@@ -549,6 +549,283 @@ describe('compareTechnicalAndHumanReports (structural tie vs mood relevance)', (
     );
     expect(included.structuralTieRelevanceDiffCaseIds).toEqual(['changed-fp']);
   });
+
+  it('CA-2 & CA-5: emits human_case_missing_in_technical for baseline and candidate human cases absent from technical.cases without breaking comparison', () => {
+    const baseTech = createTechnicalReport(
+      [
+        createTechnicalCaseResult('shared-case', uniformScores(1), { caseFingerprint: FP_A }),
+        createTechnicalCaseResult('only-in-tech', uniformScores(1), { caseFingerprint: FP_C }),
+      ],
+      { runId: 'tech-base-link', datasetVersion: EVAL_DATASET_VERSION },
+    );
+    const candTech = createTechnicalReport(
+      [
+        createTechnicalCaseResult('shared-case', uniformScores(1), { caseFingerprint: FP_A }),
+        createTechnicalCaseResult('only-in-tech', uniformScores(1), { caseFingerprint: FP_C }),
+      ],
+      { runId: 'tech-cand-link', datasetVersion: EVAL_DATASET_VERSION },
+    );
+
+    const baseHuman = createHumanReport(
+      [
+        {
+          caseId: 'shared-case',
+          caseFingerprint: FP_A,
+          reviewerId: 'r1',
+          scores: { moodFit: 2, activityFit: 2, coherence: 2 },
+          rationale: 'Low fit on shared case.',
+        },
+        {
+          caseId: 'missing-in-base-tech',
+          caseFingerprint: FP_B,
+          reviewerId: 'r1',
+          scores: { moodFit: 4, activityFit: 4, coherence: 4 },
+          rationale: 'Absent from baseline technical report.',
+        },
+      ],
+      {
+        reviewId: 'human-base-link',
+        evalRunId: baseTech.runId,
+        datasetVersion: EVAL_DATASET_VERSION,
+      },
+    );
+    const candHuman = createHumanReport(
+      [
+        {
+          caseId: 'shared-case',
+          caseFingerprint: FP_A,
+          reviewerId: 'r1',
+          scores: { moodFit: 5, activityFit: 5, coherence: 5 },
+          rationale: 'High fit on shared case.',
+        },
+        {
+          caseId: 'missing-in-cand-tech',
+          caseFingerprint: FP_B,
+          reviewerId: 'r1',
+          scores: { moodFit: 1, activityFit: 1, coherence: 1 },
+          rationale: 'Absent from candidate technical report.',
+        },
+      ],
+      {
+        reviewId: 'human-cand-link',
+        evalRunId: candTech.runId,
+        datasetVersion: EVAL_DATASET_VERSION,
+      },
+    );
+
+    const sideBySide = compareTechnicalAndHumanReports(
+      { technical: baseTech, human: baseHuman },
+      { technical: candTech, human: candHuman },
+    );
+
+    // Comparison keeps working cleanly for the shared case.
+    expect(sideBySide.technical.overall).toEqual({ baseline: 1, candidate: 1, delta: 0 });
+    expect(sideBySide.human.overallHuman).toEqual({ baseline: 2, candidate: 5, delta: 3 });
+    expect(sideBySide.structuralTieRelevanceDiffCaseIds).toEqual(['shared-case']);
+
+    const missingWarnings = sideBySide.linkageWarnings.filter(
+      (w) => w.code === 'human_case_missing_in_technical',
+    );
+    expect(missingWarnings.some((w) => w.caseIds?.includes('missing-in-base-tech'))).toBe(true);
+    expect(missingWarnings.some((w) => w.caseIds?.includes('missing-in-cand-tech'))).toBe(true);
+    expect(missingWarnings.flatMap((w) => w.caseIds ?? [])).not.toContain('shared-case');
+    expect(missingWarnings.flatMap((w) => w.caseIds ?? [])).not.toContain('only-in-tech');
+    expect(
+      sideBySide.linkageWarnings.every((w) => w.code === 'human_case_missing_in_technical'),
+    ).toBe(true);
+
+    const formatted = formatSideBySideComparisonReport(sideBySide);
+    expect(formatted).toContain('Linkage warnings');
+    expect(formatted).toContain('human_case_missing_in_technical');
+    expect(formatted).toContain('missing-in-base-tech');
+    expect(formatted).toContain('missing-in-cand-tech');
+  });
+
+  it('CA-2 & CA-5: emits human_case_fingerprint_mismatch when both human and technical caseFingerprint are defined and differ on baseline or candidate', () => {
+    const baseTech = createTechnicalReport(
+      [
+        createTechnicalCaseResult('base-mismatch', uniformScores(1), { caseFingerprint: FP_A }),
+        createTechnicalCaseResult('cand-mismatch', uniformScores(1), { caseFingerprint: FP_A }),
+        createTechnicalCaseResult('matched-case', uniformScores(1), { caseFingerprint: FP_C }),
+      ],
+      { runId: 'tech-base-fp', datasetVersion: EVAL_DATASET_VERSION },
+    );
+    const candTech = createTechnicalReport(
+      [
+        createTechnicalCaseResult('base-mismatch', uniformScores(1), { caseFingerprint: FP_B }),
+        createTechnicalCaseResult('cand-mismatch', uniformScores(1), { caseFingerprint: FP_A }),
+        createTechnicalCaseResult('matched-case', uniformScores(1), { caseFingerprint: FP_C }),
+      ],
+      { runId: 'tech-cand-fp', datasetVersion: EVAL_DATASET_VERSION },
+    );
+
+    const baseHuman = createHumanReport(
+      [
+        {
+          caseId: 'base-mismatch',
+          caseFingerprint: FP_B,
+          reviewerId: 'r1',
+          scores: { moodFit: 2, activityFit: 2, coherence: 2 },
+          rationale: 'Differs from baseline technical fingerprint.',
+        },
+        {
+          caseId: 'cand-mismatch',
+          caseFingerprint: FP_A,
+          reviewerId: 'r1',
+          scores: { moodFit: 3, activityFit: 3, coherence: 3 },
+          rationale: 'Matches baseline technical fingerprint.',
+        },
+        {
+          caseId: 'matched-case',
+          caseFingerprint: FP_C,
+          reviewerId: 'r1',
+          scores: { moodFit: 4, activityFit: 4, coherence: 4 },
+          rationale: 'Matches both technical fingerprints.',
+        },
+      ],
+      {
+        reviewId: 'human-base-fp',
+        evalRunId: baseTech.runId,
+        datasetVersion: EVAL_DATASET_VERSION,
+      },
+    );
+    const candHuman = createHumanReport(
+      [
+        {
+          caseId: 'base-mismatch',
+          caseFingerprint: FP_B,
+          reviewerId: 'r1',
+          scores: { moodFit: 4, activityFit: 4, coherence: 4 },
+          rationale: 'Matches candidate technical fingerprint.',
+        },
+        {
+          caseId: 'cand-mismatch',
+          caseFingerprint: FP_C,
+          reviewerId: 'r1',
+          scores: { moodFit: 5, activityFit: 5, coherence: 5 },
+          rationale: 'Differs from candidate technical fingerprint.',
+        },
+        {
+          caseId: 'matched-case',
+          caseFingerprint: FP_C,
+          reviewerId: 'r1',
+          scores: { moodFit: 4, activityFit: 4, coherence: 4 },
+          rationale: 'Matches both technical fingerprints.',
+        },
+      ],
+      {
+        reviewId: 'human-cand-fp',
+        evalRunId: candTech.runId,
+        datasetVersion: EVAL_DATASET_VERSION,
+      },
+    );
+
+    const sideBySide = compareTechnicalAndHumanReports(
+      { technical: baseTech, human: baseHuman },
+      { technical: candTech, human: candHuman },
+    );
+
+    expect(sideBySide.human.cases).toHaveLength(3);
+
+    const fpWarnings = sideBySide.linkageWarnings.filter(
+      (w) => w.code === 'human_case_fingerprint_mismatch',
+    );
+    expect(fpWarnings.some((w) => w.caseIds?.includes('base-mismatch'))).toBe(true);
+    expect(fpWarnings.some((w) => w.caseIds?.includes('cand-mismatch'))).toBe(true);
+    expect(fpWarnings.flatMap((w) => w.caseIds ?? [])).not.toContain('matched-case');
+    expect(
+      sideBySide.linkageWarnings.every((w) => w.code === 'human_case_fingerprint_mismatch'),
+    ).toBe(true);
+
+    const formatted = formatSideBySideComparisonReport(sideBySide);
+    expect(formatted).toContain('Linkage warnings');
+    expect(formatted).toContain('human_case_fingerprint_mismatch');
+    expect(formatted).toContain('base-mismatch');
+    expect(formatted).toContain('cand-mismatch');
+  });
+
+  it('CA-5: does not emit human_case_fingerprint_mismatch when either human or technical caseFingerprint is undefined', () => {
+    const baseTech = createTechnicalReport(
+      [
+        createTechnicalCaseResult('human-no-fp', uniformScores(1), { caseFingerprint: FP_A }),
+        createTechnicalCaseResult('tech-no-fp', uniformScores(1)),
+        createTechnicalCaseResult('both-no-fp', uniformScores(1)),
+      ],
+      { runId: 'tech-base-nofp', datasetVersion: EVAL_DATASET_VERSION },
+    );
+    const candTech = createTechnicalReport(
+      [
+        createTechnicalCaseResult('human-no-fp', uniformScores(1), { caseFingerprint: FP_A }),
+        createTechnicalCaseResult('tech-no-fp', uniformScores(1)),
+        createTechnicalCaseResult('both-no-fp', uniformScores(1)),
+      ],
+      { runId: 'tech-cand-nofp', datasetVersion: EVAL_DATASET_VERSION },
+    );
+
+    const baseHuman = createHumanReport(
+      [
+        {
+          caseId: 'human-no-fp',
+          reviewerId: 'r1',
+          scores: { moodFit: 3, activityFit: 3, coherence: 3 },
+          rationale: 'Human omits fingerprint.',
+        },
+        {
+          caseId: 'tech-no-fp',
+          caseFingerprint: FP_A,
+          reviewerId: 'r1',
+          scores: { moodFit: 3, activityFit: 3, coherence: 3 },
+          rationale: 'Technical omits fingerprint.',
+        },
+        {
+          caseId: 'both-no-fp',
+          reviewerId: 'r1',
+          scores: { moodFit: 3, activityFit: 3, coherence: 3 },
+          rationale: 'Both omit fingerprint.',
+        },
+      ],
+      {
+        reviewId: 'human-base-nofp',
+        evalRunId: baseTech.runId,
+        datasetVersion: EVAL_DATASET_VERSION,
+      },
+    );
+    const candHuman = createHumanReport(
+      [
+        {
+          caseId: 'human-no-fp',
+          reviewerId: 'r1',
+          scores: { moodFit: 4, activityFit: 4, coherence: 4 },
+          rationale: 'Human omits fingerprint.',
+        },
+        {
+          caseId: 'tech-no-fp',
+          caseFingerprint: FP_A,
+          reviewerId: 'r1',
+          scores: { moodFit: 4, activityFit: 4, coherence: 4 },
+          rationale: 'Technical omits fingerprint.',
+        },
+        {
+          caseId: 'both-no-fp',
+          reviewerId: 'r1',
+          scores: { moodFit: 4, activityFit: 4, coherence: 4 },
+          rationale: 'Both omit fingerprint.',
+        },
+      ],
+      {
+        reviewId: 'human-cand-nofp',
+        evalRunId: candTech.runId,
+        datasetVersion: EVAL_DATASET_VERSION,
+      },
+    );
+
+    const sideBySide = compareTechnicalAndHumanReports(
+      { technical: baseTech, human: baseHuman },
+      { technical: candTech, human: candHuman },
+    );
+
+    expect(sideBySide.linkageWarnings).toEqual([]);
+  });
 });
 
 describe('compareHumanReviewReports compatibility, warnings, and formatting', () => {
