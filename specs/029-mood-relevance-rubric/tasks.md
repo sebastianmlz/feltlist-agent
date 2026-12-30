@@ -13,7 +13,7 @@
     - **Tester:** crea `src/evals/mood-rubric.spec.ts` (100% offline con `globalThis.fetch` bloqueado) cubriendo: (a) estructura de `MOOD_RELEVANCE_RUBRIC` (3 dimensiones, escala `1..5`, 5 anclas no vacías por dimensión, alineado a `EVAL_DATASET_VERSION`) y `MOOD_RELEVANCE_SYNTHETIC_EXAMPLES` (cobertura de ánimo, actividad, coherencia, `es`/`en` y par contrastado en el mismo `caseId` con `pairGroupId`); (b) `parseHumanReviewReport` con casos válidos y rechazos (esquema, puntajes fuera de rango o decimales, `rationale` vacío, `(caseId, reviewerId)` duplicado, `caseFingerprint` conflictivo o inválido, `reviews` vacío); (c) `summarizeHumanReviewReport` (promedios en `[1, 5]` sin sesgo por cantidad de revisores, detección de desacuerdos con umbral default `2` y personalizado, preservación de `disagreementNote` y rechazo de umbral inválido); (d) verificación de tipos con `expectTypeOf`.
     - **Implementador:** implementa `src/evals/mood-rubric.types.ts` y `src/evals/mood-rubric.ts` cumpliendo exactamente los contratos de `design.md`, manteniendo total separación respecto a `EVALUATOR_NAMES` y `EvalRunReport`, sin dependencias nuevas ni llamadas a Gemini.
 
-- [ ] **T2 — Comparación lado a lado (estructural vs relevancia humana), integración CLI `eval:compare` y barrel**
+- [x] **T2 — Comparación lado a lado (estructural vs relevancia humana), integración CLI `eval:compare` y barrel**
   - `cubre:` CA-2, CA-3, CA-5
   - `archivos:` `src/evals/mood-rubric-compare.ts`, `src/evals/mood-rubric-compare.spec.ts`, `src/evals/eval-compare.cli.ts`, `src/evals/eval-cli.spec.ts`, `src/evals/index.ts`
   - `complejidad:` media

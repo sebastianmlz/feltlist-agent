@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { EVAL_DATASET_VERSION } from './dataset';
@@ -15,17 +18,42 @@ import {
 } from './eval.types';
 import { DEFAULT_EVAL_DELAY_MS } from './eval-runner';
 import { formatEvalSummary, parseEvalCliArgs, resolveEvalExitCode } from './eval-playlists.cli';
-import { parseCompareCliArgs } from './eval-compare.cli';
+import { parseCompareCliArgs, readHumanReviewReport } from './eval-compare.cli';
+import {
+  DEFAULT_DISAGREEMENT_SPREAD_THRESHOLD,
+  MOOD_RELEVANCE_RUBRIC_VERSION,
+} from './mood-rubric';
+import { HUMAN_RUBRIC_DIMENSIONS } from './mood-rubric.types';
 import * as evalsBarrel from './index';
 import type {
   CaseComparison,
+  CompareHumanReviewsOptions,
   EvalComparisonReport,
   EvalGraphExecutor,
   EvalTracerFactory,
   EvalTracerFactoryInput,
   EvalTracingConfig,
   EvaluatorDelta,
+  HumanCaseComparison,
+  HumanCaseReview,
+  HumanCaseSummary,
+  HumanComparisonWarning,
+  HumanComparisonWarningCode,
+  HumanDimensionAverages,
+  HumanDimensionDisagreement,
+  HumanDimensionScores,
+  HumanReviewComparisonReport,
+  HumanReviewReport,
+  HumanReviewSummary,
+  HumanRubricDimension,
+  HumanRubricRating,
+  MoodRelevanceRubricDefinition,
+  RubricDimensionDefinition,
+  RubricLevelAnchor,
   RunPlaylistEvalSuiteOptions,
+  SideBySideEvalComparisonReport,
+  SummarizeHumanReviewOptions,
+  SyntheticRubricExample,
 } from './index';
 
 function createSampleReport(overrides: Partial<EvalRunReport> = {}): EvalRunReport {
@@ -373,6 +401,139 @@ describe('eval-compare.cli', () => {
       /unknown|usage|arguments/i,
     );
   });
+
+  it('CA-5: parseCompareCliArgs parses paired --baseline-human and --candidate-human in any order with or without --include-incompatible', () => {
+    expect(
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--baseline-human',
+        '.evals/baseline-human.json',
+        '--candidate-human',
+        '.evals/candidate-human.json',
+      ]),
+    ).toEqual({
+      baselinePath: '.evals/baseline.json',
+      candidatePath: '.evals/candidate.json',
+      baselineHumanPath: '.evals/baseline-human.json',
+      candidateHumanPath: '.evals/candidate-human.json',
+    });
+
+    expect(
+      parseCompareCliArgs([
+        '--candidate-human',
+        '.evals/candidate-human.json',
+        '--include-incompatible',
+        '.evals/baseline.json',
+        '--baseline-human',
+        '.evals/baseline-human.json',
+        '.evals/candidate.json',
+      ]),
+    ).toEqual({
+      baselinePath: '.evals/baseline.json',
+      candidatePath: '.evals/candidate.json',
+      includeIncompatible: true,
+      baselineHumanPath: '.evals/baseline-human.json',
+      candidateHumanPath: '.evals/candidate-human.json',
+    });
+  });
+
+  it('CA-5: parseCompareCliArgs rejects unpaired, duplicate, missing, or blank human flags', () => {
+    expect(() =>
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--baseline-human',
+        '.evals/baseline-human.json',
+      ]),
+    ).toThrow(/baseline-human|candidate-human|usage/i);
+
+    expect(() =>
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--candidate-human',
+        '.evals/candidate-human.json',
+      ]),
+    ).toThrow(/baseline-human|candidate-human|usage/i);
+
+    expect(() =>
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--baseline-human',
+        '--candidate-human',
+        '.evals/candidate-human.json',
+      ]),
+    ).toThrow(/baseline-human|usage/i);
+
+    expect(() =>
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--baseline-human',
+        '   ',
+        '--candidate-human',
+        '.evals/candidate-human.json',
+      ]),
+    ).toThrow(/baseline-human|usage|empty/i);
+
+    expect(() =>
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--baseline-human',
+        '.evals/baseline-human.json',
+        '--candidate-human',
+      ]),
+    ).toThrow(/candidate-human|usage/i);
+
+    expect(() =>
+      parseCompareCliArgs([
+        '.evals/baseline.json',
+        '.evals/candidate.json',
+        '--baseline-human',
+        'h1.json',
+        '--baseline-human',
+        'h2.json',
+        '--candidate-human',
+        'c1.json',
+      ]),
+    ).toThrow(/baseline-human|duplicate|usage/i);
+  });
+
+  it('CA-2 & CA-5: readHumanReviewReport parses a valid human review JSON file and throws descriptive errors for invalid or missing files', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'feltlist-human-cli-'));
+    try {
+      const validPath = join(tempDir, 'valid-human.json');
+      const invalidPath = join(tempDir, 'invalid-human.json');
+      const validPayload = {
+        schemaVersion: 1,
+        reviewId: 'cli-review-1',
+        rubricVersion: MOOD_RELEVANCE_RUBRIC_VERSION,
+        datasetVersion: EVAL_DATASET_VERSION,
+        evalRunId: 'run-cli-001',
+        reviewedAt: '2026-12-29T18:00:00.000Z',
+        reviews: [
+          {
+            caseId: 'duration-30min-focus-en',
+            reviewerId: 'reviewer-1',
+            scores: { moodFit: 5, activityFit: 4, coherence: 5 },
+            rationale: 'Matches focused study mood.',
+          },
+        ],
+      };
+
+      writeFileSync(validPath, JSON.stringify(validPayload), 'utf8');
+      writeFileSync(invalidPath, JSON.stringify({ schemaVersion: 99 }), 'utf8');
+
+      expect(readHumanReviewReport(validPath)).toEqual(validPayload);
+      expect(() => readHumanReviewReport(invalidPath)).toThrow(/invalid-human\.json/i);
+      expect(() => readHumanReviewReport(join(tempDir, 'missing.json'))).toThrow(/missing\.json/i);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('evals barrel (src/evals/index.ts)', () => {
@@ -412,9 +573,27 @@ describe('evals barrel (src/evals/index.ts)', () => {
     expect(typeof evalsBarrel.compareEvalReports).toBe('function');
     expect(typeof evalsBarrel.formatComparisonReport).toBe('function');
 
+    expect(evalsBarrel.HUMAN_RUBRIC_DIMENSIONS).toBe(HUMAN_RUBRIC_DIMENSIONS);
+    expect(evalsBarrel.MOOD_RELEVANCE_RUBRIC_VERSION).toBe(MOOD_RELEVANCE_RUBRIC_VERSION);
+    expect(evalsBarrel.DEFAULT_DISAGREEMENT_SPREAD_THRESHOLD).toBe(
+      DEFAULT_DISAGREEMENT_SPREAD_THRESHOLD,
+    );
+    expect(evalsBarrel.MOOD_RELEVANCE_RUBRIC).toBeDefined();
+    expect(evalsBarrel.MOOD_RELEVANCE_SYNTHETIC_EXAMPLES).toBeDefined();
+    expect(evalsBarrel.humanReviewReportSchema).toBeDefined();
+    expect(typeof evalsBarrel.parseHumanReviewReport).toBe('function');
+    expect(typeof evalsBarrel.summarizeHumanReviewReport).toBe('function');
+    expect(typeof evalsBarrel.compareHumanReviewReports).toBe('function');
+    expect(typeof evalsBarrel.compareTechnicalAndHumanReports).toBe('function');
+    expect(typeof evalsBarrel.formatHumanReviewComparisonReport).toBe('function');
+    expect(typeof evalsBarrel.formatSideBySideComparisonReport).toBe('function');
+
     expect('parseEvalCliArgs' in evalsBarrel).toBe(false);
     expect('formatEvalSummary' in evalsBarrel).toBe(false);
     expect('parseCompareCliArgs' in evalsBarrel).toBe(false);
+    expect('readEvalReport' in evalsBarrel).toBe(false);
+    expect('readHumanReviewReport' in evalsBarrel).toBe(false);
+    expect('runCli' in evalsBarrel).toBe(false);
   });
 
   it('CA-1 & CA-2: re-exports library TypeScript types', () => {
@@ -441,6 +620,35 @@ describe('evals barrel (src/evals/index.ts)', () => {
     expectTypeOf<EvalComparisonReport>().toExtend<{
       onlyInBaseline: string[];
       onlyInCandidate: string[];
+    }>();
+    expectTypeOf<HumanRubricDimension>().toEqualTypeOf<'moodFit' | 'activityFit' | 'coherence'>();
+    expectTypeOf<HumanRubricRating>().toEqualTypeOf<1 | 2 | 3 | 4 | 5>();
+    expectTypeOf<HumanDimensionScores>().toEqualTypeOf<
+      Record<HumanRubricDimension, HumanRubricRating>
+    >();
+    expectTypeOf<HumanDimensionAverages>().toEqualTypeOf<Record<HumanRubricDimension, number>>();
+    expectTypeOf<RubricLevelAnchor>().toExtend<{ score: HumanRubricRating; label: string }>();
+    expectTypeOf<RubricDimensionDefinition>().toExtend<{ id: HumanRubricDimension }>();
+    expectTypeOf<MoodRelevanceRubricDefinition>().toExtend<{ version: string }>();
+    expectTypeOf<SyntheticRubricExample>().toExtend<{ caseId: string }>();
+    expectTypeOf<HumanCaseReview>().toExtend<{ reviewerId: string }>();
+    expectTypeOf<HumanReviewReport>().toExtend<{ schemaVersion: 1 }>();
+    expectTypeOf<HumanDimensionDisagreement>().toExtend<{ spread: number }>();
+    expectTypeOf<HumanCaseSummary>().toExtend<{ overallHumanScore: number }>();
+    expectTypeOf<HumanReviewSummary>().toExtend<{ disagreementCount: number }>();
+    expectTypeOf<HumanComparisonWarningCode>().toBeString();
+    expectTypeOf<HumanComparisonWarning>().toExtend<{ code: HumanComparisonWarningCode }>();
+    expectTypeOf<HumanCaseComparison>().toExtend<{ caseId: string }>();
+    expectTypeOf<HumanReviewComparisonReport>().toExtend<{ overallHuman: EvaluatorDelta }>();
+    expectTypeOf<SideBySideEvalComparisonReport>().toExtend<{
+      structuralTieRelevanceDiffCaseIds: string[];
+    }>();
+    expectTypeOf<SummarizeHumanReviewOptions>().toEqualTypeOf<{
+      disagreementThreshold?: number;
+    }>();
+    expectTypeOf<CompareHumanReviewsOptions>().toEqualTypeOf<{
+      includeIncompatible?: boolean;
+      disagreementThreshold?: number;
     }>();
   });
 });
