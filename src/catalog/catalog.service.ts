@@ -284,12 +284,14 @@ export class CatalogService {
 
     const { rank, ...track } = match.candidate;
     const previewUrl = normalizeUrl(track.previewUrl);
+    const coverUrl = normalizeUrl(track.coverUrl);
     return {
       ...track,
       popularityRank: rank,
       previewUrl,
       previewSource: previewUrl ? 'deezer' : 'none',
-      coverUrl: normalizeUrl(track.coverUrl),
+      coverUrl,
+      coverSource: coverUrl ? 'deezer' : 'none',
       ...(reason !== undefined ? { reason } : {}),
     };
   }
@@ -374,6 +376,7 @@ export class CatalogService {
     }
     track.coverUrl ??= normalizeUrl(fallback.coverUrl);
     if (!previewUrl && track.previewUrl) track.previewSource = 'itunes';
+    if (!coverUrl && track.coverUrl) track.coverSource = 'itunes';
     return track.previewUrl !== previewUrl || track.coverUrl !== coverUrl;
   }
 }

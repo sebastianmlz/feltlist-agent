@@ -15,6 +15,7 @@ export {
   RequestIdMiddleware,
   type RequestWithId,
 } from './request-id.middleware';
+export { AppShutdownService, SHUTDOWN_DRAIN_SETTLE_MS } from './shutdown.service';
 export {
   LOG_PROVIDERS,
   LOG_STAGES,

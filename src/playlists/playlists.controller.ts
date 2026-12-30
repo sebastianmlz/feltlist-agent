@@ -268,7 +268,8 @@ export class PlaylistsController {
   })
   @ApiServiceUnavailableResponse({
     type: ErrorEnvelopeDto,
-    description: 'LLM, catalog, or process concurrency capacity unavailable',
+    description:
+      'LLM, catalog, process concurrency capacity unavailable, or service shutting down/draining',
     headers: RESPONSE_REQUEST_ID_HEADER,
     examples: {
       llmUnavailable: {
@@ -287,6 +288,16 @@ export class PlaylistsController {
           error: {
             code: 'CAPACITY_EXCEEDED',
             message: 'Too many concurrent playlist generations in progress',
+            requestId: EXAMPLE_REQUEST_ID,
+          },
+        },
+      },
+      serviceShuttingDown: {
+        summary: 'Service is shutting down or draining in-flight generations',
+        value: {
+          error: {
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Service is shutting down and not accepting new playlist generations',
             requestId: EXAMPLE_REQUEST_ID,
           },
         },

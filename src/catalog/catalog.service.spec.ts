@@ -603,6 +603,7 @@ describe('CatalogService', () => {
           explicit: deezerTrack.explicit,
           popularityRank: deezerTrack.rank,
           coverUrl: deezerTrack.coverUrl,
+          coverSource: 'deezer',
           previewUrl: deezerTrack.previewUrl,
           previewSource: 'deezer',
           externalUrl: deezerTrack.externalUrl,
@@ -4656,6 +4657,259 @@ describe('CatalogService', () => {
       } finally {
         await close();
       }
+    });
+  });
+
+  describe('CA-4: internal coverSource tracking (028-operational-maturity-and-attribution)', () => {
+    it('CA-4: sets coverSource="deezer" and previewSource="deezer" when Deezer provides both URLs', async () => {
+      const deezerTrack = createDeezerTrack({
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).not.toHaveBeenCalled();
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: DEEZER_PREVIEW_URL,
+        previewSource: 'deezer',
+        coverUrl: DEEZER_COVER_URL,
+        coverSource: 'deezer',
+      });
+      expect(result.stats.fallbackUsedCount).toBe(0);
+    });
+
+    it('CA-4: sets coverSource="none" and previewSource="none" when Deezer lacks both URLs and no fallback succeeds', async () => {
+      const deezerTrack = createDeezerTrack({
+        previewUrl: '   ',
+        coverUrl: null,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () => Promise.resolve(null),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: null,
+        coverSource: 'none',
+      });
+      expect(result.stats.fallbackUsedCount).toBe(0);
+      expect(result.stats.missingPreviewCount).toBe(1);
+    });
+
+    it('CA-4: sets coverSource="itunes" and previewSource="deezer" when iTunes fills only missing coverUrl', async () => {
+      const deezerTrack = createDeezerTrack({
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: null,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: ITUNES_PREVIEW_URL,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: DEEZER_PREVIEW_URL,
+        previewSource: 'deezer',
+        coverUrl: ITUNES_COVER_URL,
+        coverSource: 'itunes',
+      });
+      expect(result.stats.fallbackUsedCount).toBe(1);
+    });
+
+    it('CA-4: sets previewSource="itunes" and coverSource="deezer" when iTunes fills only missing previewUrl', async () => {
+      const deezerTrack = createDeezerTrack({
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: ITUNES_PREVIEW_URL,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(1);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: ITUNES_PREVIEW_URL,
+        previewSource: 'itunes',
+        coverUrl: DEEZER_COVER_URL,
+        coverSource: 'deezer',
+      });
+      expect(result.stats.fallbackUsedCount).toBe(1);
+    });
+
+    it('CA-4: sets coverSource="itunes" and previewSource="none" when iTunes fills only coverUrl and leaves previewUrl null', async () => {
+      const deezerTrack = createDeezerTrack({
+        previewUrl: null,
+        coverUrl: null,
+      });
+      const { service } = createService({
+        searchTracks: () => Promise.resolve([deezerTrack]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              previewUrl: null,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Daft Punk', title: 'Harder, Better, Faster, Stronger' },
+      ]);
+
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: ITUNES_COVER_URL,
+        coverSource: 'itunes',
+      });
+      expect(result.stats.fallbackUsedCount).toBe(1);
+    });
+
+    it('CA-4: keeps coverSource and previewSource unchanged with fallbackUsedCount=0 when iTunes fallback is explicit-filtered', async () => {
+      const missingCover = createDeezerTrack({
+        deezerTrackId: '101',
+        isrc: 'USFL26000101',
+        artist: 'Artist One',
+        title: 'Clean Track Missing Cover',
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: null,
+        explicit: false,
+      });
+      const missingPreview = createDeezerTrack({
+        deezerTrackId: '102',
+        isrc: 'USFL26000102',
+        artist: 'Artist Two',
+        title: 'Clean Track Missing Preview',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+        explicit: false,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve([query.artist === 'Artist One' ? missingCover : missingPreview]),
+        findFallback: () =>
+          Promise.resolve(
+            createItunesFallback({
+              explicit: true,
+              previewUrl: ITUNES_PREVIEW_URL,
+              coverUrl: ITUNES_COVER_URL,
+            }),
+          ),
+      });
+
+      const result = await service.resolveBatch(
+        [
+          { artist: 'Artist One', title: 'Clean Track Missing Cover' },
+          { artist: 'Artist Two', title: 'Clean Track Missing Preview' },
+        ],
+        { allowExplicit: false },
+      );
+
+      expect(findFallback).toHaveBeenCalledTimes(2);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: DEEZER_PREVIEW_URL,
+        previewSource: 'deezer',
+        coverUrl: null,
+        coverSource: 'none',
+      });
+      expect(result.tracks[1]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+        coverSource: 'deezer',
+      });
+      expect(result.stats.fallbackUsedCount).toBe(0);
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
+    });
+
+    it('CA-4: keeps coverSource and previewSource unchanged with fallbackUsedCount=0 when iTunes degrades on 429 or timeout', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const missingCover = createDeezerTrack({
+        deezerTrackId: '201',
+        isrc: 'USFL26000201',
+        artist: 'Artist Alpha',
+        title: 'Track Missing Cover',
+        previewUrl: DEEZER_PREVIEW_URL,
+        coverUrl: null,
+      });
+      const missingPreview = createDeezerTrack({
+        deezerTrackId: '202',
+        isrc: 'USFL26000202',
+        artist: 'Artist Beta',
+        title: 'Track Missing Preview',
+        previewUrl: null,
+        coverUrl: DEEZER_COVER_URL,
+      });
+      const { service, findFallback } = createService({
+        searchTracks: (query) =>
+          Promise.resolve([query.artist === 'Artist Alpha' ? missingCover : missingPreview]),
+        findFallback: (query) =>
+          query.artist === 'Artist Alpha'
+            ? Promise.resolve(null)
+            : Promise.reject(new Error('iTunes request timed out')),
+      });
+
+      const result = await service.resolveBatch([
+        { artist: 'Artist Alpha', title: 'Track Missing Cover' },
+        { artist: 'Artist Beta', title: 'Track Missing Preview' },
+      ]);
+
+      expect(findFallback).toHaveBeenCalledTimes(2);
+      expect(result.tracks[0]).toMatchObject({
+        previewUrl: DEEZER_PREVIEW_URL,
+        previewSource: 'deezer',
+        coverUrl: null,
+        coverSource: 'none',
+      });
+      expect(result.tracks[1]).toMatchObject({
+        previewUrl: null,
+        previewSource: 'none',
+        coverUrl: DEEZER_COVER_URL,
+        coverSource: 'deezer',
+      });
+      expect(result.stats.fallbackUsedCount).toBe(0);
+      expect(result.attribution).toEqual({
+        providers: ['deezer'],
+        deezer: DEEZER_ATTRIBUTION,
+      });
+      expect('itunes' in result.attribution).toBe(false);
     });
   });
 });

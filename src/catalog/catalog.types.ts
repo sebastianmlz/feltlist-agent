@@ -11,6 +11,9 @@ export const CATALOG_ITUNES_RESERVE_MS = 500;
 export const PREVIEW_SOURCES = ['deezer', 'itunes', 'none'] as const;
 export type PreviewSource = (typeof PREVIEW_SOURCES)[number];
 
+export const COVER_SOURCES = ['deezer', 'itunes', 'none'] as const;
+export type CoverSource = (typeof COVER_SOURCES)[number];
+
 export const CATALOG_PROVIDERS = ['deezer', 'itunes'] as const;
 export type CatalogProvider = (typeof CATALOG_PROVIDERS)[number];
 
@@ -70,6 +73,7 @@ export interface ResolvedCatalogTrack {
   explicit: boolean;
   popularityRank: number;
   coverUrl: string | null;
+  coverSource?: CoverSource;
   previewUrl: string | null;
   previewSource: PreviewSource;
   externalUrl: string;
