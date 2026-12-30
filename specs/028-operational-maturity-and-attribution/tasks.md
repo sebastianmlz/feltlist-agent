@@ -28,3 +28,9 @@
   - `archivos:` `test/app.e2e-spec.ts`, `test/playlists.e2e-spec.ts`
   - `complejidad:` media
   - Qué cambia y por qué: Agrega pruebas E2E offline en `test/app.e2e-spec.ts` para `GET /health/ready` (200 vs 503), contratos OpenAPI actualizados y simulación de `app.close()` con generación activa (finalización ordenada y cancelación por timeout con liberación de `GenerationLimiterService`), y en `test/playlists.e2e-spec.ts` para iTunes solo en portada, solo en preview y solo en pista descartada preservando `metrics.fallbackUsedCount` y créditos visibles.
+
+- [x] **T5 — Preserve non-cancellation errors in `PlaylistsService.generate` during shutdown drain (Gate 2 finding #1)**
+  - `cubre:` CA-3
+  - `archivos:` `src/playlists/playlists.service.ts`, `src/playlists/playlists.service.spec.ts`
+  - `complejidad:` baja
+  - Qué cambia y por qué: Hallazgo #1 de la auditoría de rama: en el `catch` de `PlaylistsService.generate`, reescribir el error a `DomainException('SERVICE_UNAVAILABLE', ..., 503)` únicamente cuando el error sea una cancelación/timeout originado por el drenaje de apagado (`AbortError` o `DomainException` con código `REQUEST_TIMEOUT` mientras `this.shutdown?.abortSignal.aborted && !signal?.aborted`), relanzando sin modificar cualquier otro error real de negocio o proveedor (p. ej. `GEMINI_UNAVAILABLE`, `NO_MATCHING_TRACKS`, validación). Incluye tests unitarios verificando que `AbortError` y `REQUEST_TIMEOUT` durante shutdown mapean a `503 SERVICE_UNAVAILABLE` mientras `GEMINI_UNAVAILABLE` / errores de dominio se propagan intactos.

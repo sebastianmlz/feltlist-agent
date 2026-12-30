@@ -806,5 +806,164 @@ describe('PlaylistsService', () => {
       rejectLate?.(new Error('late client abort'));
       await Promise.resolve();
     });
+
+    it('CA-3: maps REQUEST_TIMEOUT to 503 SERVICE_UNAVAILABLE when shutdown drain aborts as the request deadline expires', async () => {
+      vi.useFakeTimers();
+      const created = await createService({
+        SHUTDOWN_DRAIN_TIMEOUT_MS: '1200',
+        REQUEST_TIMEOUT_MS: '1000',
+      });
+      const localService = created.service;
+      const localLimiter = created.generationLimiter;
+      const localShutdown = created.shutdown;
+
+      const originalRemoveEventListener = localShutdown.abortSignal.removeEventListener.bind(
+        localShutdown.abortSignal,
+      );
+      let triggeredShutdownAbort = false;
+      vi.spyOn(localShutdown.abortSignal, 'removeEventListener').mockImplementation(
+        (type, listener, options) => {
+          originalRemoveEventListener(type, listener, options);
+          if (!triggeredShutdownAbort && type === 'abort') {
+            triggeredShutdownAbort = true;
+            // Simula que el drenaje vence entre el catch de runPlaylistGraphWithDeadline
+            // (que ya lanzó REQUEST_TIMEOUT) y el catch de PlaylistsService.generate.
+            vi.advanceTimersByTime(200);
+          }
+        },
+      );
+
+      let rejectLate: ((reason?: unknown) => void) | undefined;
+      runMock.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectLate = reject;
+          }),
+      );
+
+      const activePromise = localService
+        .generate({ prompt: 'times out right as shutdown aborts' })
+        .catch((err: unknown) => err);
+
+      const drainPromise = localShutdown.beginShutdown('SIGTERM');
+
+      await vi.advanceTimersByTimeAsync(1000);
+      const caught = await activePromise;
+      await drainPromise;
+
+      expect(triggeredShutdownAbort).toBe(true);
+      expect(localShutdown.abortSignal.aborted).toBe(true);
+      expect(caught).toBeInstanceOf(DomainException);
+      const domainError = caught as DomainException;
+      expect(domainError.code).toBe('SERVICE_UNAVAILABLE');
+      expect(domainError.getStatus()).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+      expect(localLimiter.inFlight).toBe(0);
+      expect(localShutdown.inFlight).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      rejectLate?.(new Error('late timeout abort'));
+      await Promise.resolve();
+    });
+
+    it.each([
+      {
+        label: '503 LLM_UNAVAILABLE',
+        error: new DomainException(
+          'LLM_UNAVAILABLE',
+          'Gemini service unavailable',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+      },
+      {
+        label: '429 LLM_QUOTA_EXCEEDED',
+        error: new DomainException(
+          'LLM_QUOTA_EXCEEDED',
+          'Gemini quota exceeded',
+          HttpStatus.TOO_MANY_REQUESTS,
+        ),
+      },
+      {
+        label: '422 INSUFFICIENT_TRACKS',
+        error: new DomainException(
+          'INSUFFICIENT_TRACKS',
+          'No matching tracks could be assembled',
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          { found: 0 },
+        ),
+      },
+      {
+        label: '503 CATALOG_UNAVAILABLE',
+        error: new DomainException(
+          'CATALOG_UNAVAILABLE',
+          'Catalog service unavailable',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        ),
+      },
+      {
+        label: '400 VALIDATION_ERROR',
+        error: new DomainException(
+          'VALIDATION_ERROR',
+          'Invalid prompt constraints',
+          HttpStatus.BAD_REQUEST,
+        ),
+      },
+      {
+        label: 'unexpected Error',
+        error: new Error('Unexpected provider failure'),
+      },
+    ])(
+      'CA-3: propagates non-cancellation error unchanged during shutdown drain ($label)',
+      async ({ error }) => {
+        vi.useFakeTimers();
+        const created = await createService({
+          SHUTDOWN_DRAIN_TIMEOUT_MS: '200',
+          REQUEST_TIMEOUT_MS: '5000',
+        });
+        const localService = created.service;
+        const localLimiter = created.generationLimiter;
+        const localShutdown = created.shutdown;
+
+        const originalRemoveEventListener = localShutdown.abortSignal.removeEventListener.bind(
+          localShutdown.abortSignal,
+        );
+        let triggeredShutdownAbort = false;
+        vi.spyOn(localShutdown.abortSignal, 'removeEventListener').mockImplementation(
+          (type, listener, options) => {
+            originalRemoveEventListener(type, listener, options);
+            if (!triggeredShutdownAbort && type === 'abort') {
+              triggeredShutdownAbort = true;
+              // Simula que el drenaje vence entre el catch de runPlaylistGraphWithDeadline
+              // y el catch de PlaylistsService.generate.
+              vi.advanceTimersByTime(200);
+            }
+          },
+        );
+
+        let rejectRun: ((reason?: unknown) => void) | undefined;
+        runMock.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectRun = reject;
+            }),
+        );
+
+        const activePromise = localService
+          .generate({ prompt: 'fails with real error while shutdown aborts' })
+          .catch((err: unknown) => err);
+
+        const drainPromise = localShutdown.beginShutdown('SIGTERM');
+
+        rejectRun?.(error);
+        const caught = await activePromise;
+        await drainPromise;
+
+        expect(triggeredShutdownAbort).toBe(true);
+        expect(localShutdown.abortSignal.aborted).toBe(true);
+        expect(caught).toBe(error);
+        expect(localLimiter.inFlight).toBe(0);
+        expect(localShutdown.inFlight).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
   });
 });

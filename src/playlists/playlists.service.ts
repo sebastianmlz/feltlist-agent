@@ -27,6 +27,13 @@ function serviceShuttingDownError(): DomainException {
   );
 }
 
+function isShutdownCancellationError(error: unknown): boolean {
+  if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
+    return true;
+  }
+  return error instanceof DomainException && error.code === 'REQUEST_TIMEOUT';
+}
+
 function linkAbortSignals(
   clientSignal?: AbortSignal,
   shutdownSignal?: AbortSignal,
@@ -117,7 +124,11 @@ export class PlaylistsService {
 
       return await this.runWithTimeoutAndCancellation(dto.prompt, linked.signal);
     } catch (error) {
-      if (this.shutdown?.abortSignal.aborted && !signal?.aborted) {
+      if (
+        this.shutdown?.abortSignal.aborted &&
+        !signal?.aborted &&
+        isShutdownCancellationError(error)
+      ) {
         throw new DomainException(
           'SERVICE_UNAVAILABLE',
           'Playlist generation cancelled due to application shutdown',
