@@ -23,7 +23,7 @@
   - `complejidad:` alta
   - Qué cambia y por qué: Agrega `'SERVICE_UNAVAILABLE'` a `ERROR_CODES`. Añade `GET /health/ready` (`ReadinessResponseDto` 200 / `ErrorEnvelopeDto` 503 en apagado) manteniendo `GET /health` en 200 sin sondeos externos. Conecta `GenerationLimiterService` y `PlaylistsService` con `AppShutdownService` para rechazar nuevas generaciones con `503 SERVICE_UNAVAILABLE`, permitir terminar las activas o cancelarlas al vencer el drenaje liberando permisos. Documenta el `503` en Swagger y regenera `openapi/openapi.json` ejecutando `pnpm openapi:export`.
 
-- [ ] **T4 — Add offline E2E tests for shutdown drain, readiness probe, and final media attribution (#122, #123)**
+- [x] **T4 — Add offline E2E tests for shutdown drain, readiness probe, and final media attribution (#122, #123)**
   - `cubre:` CA-2, CA-3, CA-4, CA-5
   - `archivos:` `test/app.e2e-spec.ts`, `test/playlists.e2e-spec.ts`
   - `complejidad:` media

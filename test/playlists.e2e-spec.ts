@@ -722,4 +722,197 @@ describe('POST /playlists/generate (e2e offline flows)', () => {
     expect(harness.itunesRequests).toHaveLength(0);
     expect(globalFetchSpy).not.toHaveBeenCalled();
   });
+
+  it('CA-4 & CA-5: includes iTunes attribution when iTunes enriches only coverUrl, preserves metrics.fallbackUsedCount, and omits internal coverSource', async () => {
+    const seeds = createTrackSeeds(12, {
+      startId: 8001,
+      prefix: 'CoverOnly',
+      durationSec: 200,
+    });
+    const coverFallbackSeed = seeds[0]!;
+    coverFallbackSeed.deezerCover = null;
+
+    const catalog = createCatalogHandlers(seeds);
+    const planOutput = buildDefaultPlanOutput(seeds, {
+      title: 'Cover Fallback Mix',
+      moodSummary: 'Deezer previews with one cover image enriched by iTunes.',
+      constraints: {
+        targetTrackCount: 12,
+        moodTags: ['indie', 'focus'],
+      },
+    });
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca4-ca5-itunes-cover-only')
+      .send({ prompt: '12 indie focus tracks with complete artwork' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca4-ca5-itunes-cover-only');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.trackCount).toBe(12);
+    expect(body.tracks).toHaveLength(12);
+
+    const enrichedTrack = body.tracks.find(
+      (track) => track.deezerTrackId === String(coverFallbackSeed.id),
+    );
+    expect(enrichedTrack).toBeDefined();
+    expect(enrichedTrack?.previewSource).toBe('deezer');
+    expect(enrichedTrack?.previewUrl).toContain(`track-${coverFallbackSeed.id}.mp3`);
+    expect(enrichedTrack?.coverUrl).toContain('mzstatic.com');
+
+    for (const track of body.tracks) {
+      expect('coverSource' in track).toBe(false);
+    }
+
+    expect(body.metrics.fallbackUsedCount).toBe(1);
+    expect(body.attribution).toEqual({
+      providers: ['deezer', 'itunes'],
+      deezer: DEEZER_ATTRIBUTION,
+      itunes: ITUNES_ATTRIBUTION,
+    });
+    expect(body.attribution.itunes?.notice).toBe('provided courtesy of iTunes');
+
+    expect(harness.itunesRequests).toHaveLength(1);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-4 & CA-5: includes iTunes attribution when iTunes enriches only previewUrl while Deezer provides coverUrl', async () => {
+    const seeds = createTrackSeeds(12, {
+      startId: 8101,
+      prefix: 'PreviewOnly',
+      durationSec: 200,
+      missingDeezerPreviewIndices: [0],
+    });
+    const previewFallbackSeed = seeds[0]!;
+
+    const catalog = createCatalogHandlers(seeds);
+    const planOutput = buildDefaultPlanOutput(seeds, {
+      title: 'Preview Fallback Mix',
+      moodSummary: 'Deezer covers with one preview clip enriched by iTunes.',
+      constraints: {
+        targetTrackCount: 12,
+        moodTags: ['electronic', 'focus'],
+      },
+    });
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca4-ca5-itunes-preview-only')
+      .send({ prompt: '12 electronic focus tracks with audio previews' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca4-ca5-itunes-preview-only');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.trackCount).toBe(12);
+    expect(body.tracks).toHaveLength(12);
+
+    const enrichedTrack = body.tracks.find(
+      (track) => track.deezerTrackId === String(previewFallbackSeed.id),
+    );
+    expect(enrichedTrack).toBeDefined();
+    expect(enrichedTrack?.previewSource).toBe('itunes');
+    expect(enrichedTrack?.previewUrl).toContain(`mzaf_${previewFallbackSeed.id}`);
+    expect(enrichedTrack?.coverUrl).toContain('dzcdn.net');
+
+    for (const track of body.tracks) {
+      expect('coverSource' in track).toBe(false);
+    }
+
+    expect(body.metrics.fallbackUsedCount).toBe(1);
+    expect(body.attribution).toEqual({
+      providers: ['deezer', 'itunes'],
+      deezer: DEEZER_ATTRIBUTION,
+      itunes: ITUNES_ATTRIBUTION,
+    });
+    expect(body.attribution.itunes?.notice).toBe('provided courtesy of iTunes');
+
+    expect(harness.itunesRequests).toHaveLength(1);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('CA-5: omits iTunes from final attribution when iTunes only enriched discarded tracks while preserving metrics.fallbackUsedCount', async () => {
+    const seeds = createTrackSeeds(12, {
+      startId: 8201,
+      prefix: 'DiscardedFallback',
+      durationSec: 200,
+      missingDeezerPreviewIndices: [0],
+    });
+    const discardedPreviewSeed = seeds[0]!;
+    const discardedCoverSeed = seeds[1]!;
+    discardedCoverSeed.deezerCover = null;
+
+    const catalog = createCatalogHandlers(seeds);
+    const planOutput = buildDefaultPlanOutput(seeds, {
+      title: 'Deezer Survivors Only',
+      moodSummary: 'Ten surviving Deezer tracks after discarding iTunes-enriched excluded artists.',
+      constraints: {
+        targetTrackCount: 10,
+        excludedArtists: [discardedPreviewSeed.artist, discardedCoverSeed.artist],
+        moodTags: ['ambient', 'calm'],
+      },
+    });
+
+    harness.setDeezerHandler(catalog.deezerFetch);
+    harness.setItunesHandler(catalog.itunesFetch);
+    harness.setLlmHandler((invocation) => {
+      if (invocation.schemaName === PLAN_AND_PROPOSE_SCHEMA_NAME) {
+        return planOutput;
+      }
+      throw new Error(`Unexpected LLM schema invocation: ${String(invocation.schemaName)}`);
+    });
+
+    const response = await request(harness.app.getHttpServer())
+      .post('/playlists/generate')
+      .set(REQUEST_ID_HEADER, 'e2e-ca5-itunes-discarded')
+      .send({ prompt: '10 calm ambient tracks excluding two specific artists' })
+      .expect(200);
+
+    expect(response.headers[REQUEST_ID_HEADER]).toBe('e2e-ca5-itunes-discarded');
+
+    const body = response.body as AssembledPlaylist;
+    expect(body.trackCount).toBe(10);
+    expect(body.tracks).toHaveLength(10);
+
+    const survivingIds = new Set(body.tracks.map((track) => track.deezerTrackId));
+    expect(survivingIds.has(String(discardedPreviewSeed.id))).toBe(false);
+    expect(survivingIds.has(String(discardedCoverSeed.id))).toBe(false);
+
+    for (const track of body.tracks) {
+      expect(track.previewSource).toBe('deezer');
+      expect(track.coverUrl).toContain('dzcdn.net');
+      expect('coverSource' in track).toBe(false);
+    }
+
+    expect(body.metrics.fallbackUsedCount).toBe(2);
+    expect(body.attribution).toEqual({
+      providers: ['deezer'],
+      deezer: DEEZER_ATTRIBUTION,
+    });
+    expect('itunes' in body.attribution).toBe(false);
+    expect(body.attribution.itunes).toBeUndefined();
+
+    expect(harness.itunesRequests).toHaveLength(2);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
+  });
 });
