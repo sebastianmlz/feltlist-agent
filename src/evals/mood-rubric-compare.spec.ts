@@ -1196,9 +1196,9 @@ describe('compareHumanReviewReports compatibility, warnings, and formatting', ()
     expect(strictResult.candidate.disagreementCount).toBe(1);
     expect(strictResult.cases[0]?.baselineHasDisagreement).toBe(true);
 
-    expect(() => compareHumanReviewReports(baseline, candidate, { disagreementThreshold: 5 })).toThrow(
-      Error,
-    );
+    expect(() =>
+      compareHumanReviewReports(baseline, candidate, { disagreementThreshold: 5 }),
+    ).toThrow(Error);
   });
 
   it('CA-2 & CA-5: exposes expected comparator function and option types', () => {
